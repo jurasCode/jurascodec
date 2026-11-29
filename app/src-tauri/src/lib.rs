@@ -1,0 +1,134 @@
+//! Нативная оболочка JurasCodec.
+//!
+//! Сейчас: окно приложения, нативное меню macOS с системными сочетаниями (⌘N, ⌘O, ⌘S…),
+//! которые браузер перехватить не даёт. Пункты меню отправляются во фронтенд событием `menu`
+//! с id команды из реестра `app/src/lib/hotkeys.ts`.
+//! Дальше сюда переедут: медиадвижок (VideoToolbox), рендер (Metal), экспорт.
+
+mod updates;
+
+use tauri::menu::{MenuBuilder, MenuItemBuilder, SubmenuBuilder};
+use tauri::{Emitter, Manager};
+
+/// Пункт меню: (id команды, подпись, сочетание).
+const FILE_ITEMS: &[(&str, &str, &str)] = &[
+    ("project.new", "Новый проект", "CmdOrCtrl+N"),
+    ("project.open", "Открыть проект…", "CmdOrCtrl+O"),
+    ("project.save", "Сохранить", "CmdOrCtrl+S"),
+    ("project.saveAs", "Сохранить как…", "CmdOrCtrl+Shift+S"),
+    ("project.import", "Импорт медиа…", "CmdOrCtrl+I"),
+    ("project.render", "Рендер как…", "CmdOrCtrl+Shift+R"),
+    ("project.props", "Свойства проекта…", "Alt+Enter"),
+];
+
+const VIEW_ITEMS: &[(&str, &str, &str)] = &[
+    ("help.shortcuts", "Горячие клавиши", "F1"),
+];
+
+/// Запись файла, выбранного в нативном диалоге. Тело запроса — сырые байты,
+/// путь передаётся в заголовке `x-path` (URI-кодирование, чтобы поддержать кириллицу).
+#[tauri::command]
+fn save_file(request: tauri::ipc::Request<'_>) -> Result<(), String> {
+    let tauri::ipc::InvokeBody::Raw(data) = request.body() else {
+        return Err("ожидались двоичные данные".into());
+    };
+    let raw = request
+        .headers()
+        .get("x-path")
+        .and_then(|v| v.to_str().ok())
+        .ok_or("не указан путь")?;
+    let path = percent_encoding::percent_decode_str(raw)
+        .decode_utf8()
+        .map_err(|e| e.to_string())?;
+    std::fs::write(path.as_ref(), data).map_err(|e| format!("не удалось записать файл: {e}"))
+}
+
+#[tauri::command]
+fn app_version() -> String {
+    env!("CARGO_PKG_VERSION").to_string()
+}
+
+pub fn run() {
+    tauri::Builder::default()
+        .plugin(tauri_plugin_dialog::init())
+        .plugin(tauri_plugin_updater::Builder::new().build())
+        .manage(updates::Pending::default())
+        .invoke_handler(tauri::generate_handler![
+            app_version,
+            save_file,
+            updates::check_update,
+            updates::install_update,
+            updates::restart_app
+        ])
+        .setup(|app| {
+            let handle = app.handle();
+
+            let app_menu = SubmenuBuilder::new(handle, "JurasCodec")
+                .about(None)
+                .item(&MenuItemBuilder::with_id("app.checkUpdates", "Проверить обновления…").build(handle)?)
+                .separator()
+                .services()
+                .separator()
+                .hide()
+                .hide_others()
+                .show_all()
+                .separator()
+                .quit()
+                .build()?;
+
+            let mut file = SubmenuBuilder::new(handle, "Файл");
+            for (id, label, acc) in FILE_ITEMS {
+                file = file.item(&MenuItemBuilder::with_id(*id, *label).accelerator(*acc).build(handle)?);
+            }
+            let file = file.separator().close_window().build()?;
+
+            // Стандартное меню «Правка» нужно, чтобы ⌘C/⌘V/⌘Z работали в полях ввода WebView.
+            let edit = SubmenuBuilder::new(handle, "Правка")
+                .undo()
+                .redo()
+                .separator()
+                .cut()
+                .copy()
+                .paste()
+                .select_all()
+                .build()?;
+
+            let mut view = SubmenuBuilder::new(handle, "Вид");
+            for (id, label, acc) in VIEW_ITEMS {
+                view = view.item(&MenuItemBuilder::with_id(*id, *label).accelerator(*acc).build(handle)?);
+            }
+            let view = view.separator().fullscreen().build()?;
+
+            let window = SubmenuBuilder::new(handle, "Окно").minimize().maximize().build()?;
+
+            let menu = MenuBuilder::new(handle)
+                .items(&[&app_menu, &file, &edit, &view, &window])
+                .build()?;
+            app.set_menu(menu)?;
+
+            app.on_menu_event(|app, event| {
+                let _ = app.emit("menu", event.id().0.as_str());
+            });
+
+            if let Some(w) = app.get_webview_window("main") {
+                let _ = w.set_title("JurasCodec");
+                // JC_SELFTEST=/папка — самопроверка рендера, JC_UPDATETEST=/папка — обновлений (app/src/lib/selftest.ts)
+                let test = std::env::var("JC_SELFTEST").map(|d| format!("selftest={d}"))
+                    .or_else(|_| std::env::var("JC_UPDATETEST").map(|d| format!("updatetest={d}")));
+                if let Ok(hash) = test {
+                    let js = format!(
+                        "location.hash = {}; location.reload()",
+                        serde_json::to_string(&hash).unwrap_or_default()
+                    );
+                    let w2 = w.clone();
+                    std::thread::spawn(move || {
+                        std::thread::sleep(std::time::Duration::from_secs(3));
+                        let _ = w2.eval(&js);
+                    });
+                }
+            }
+            Ok(())
+        })
+        .run(tauri::generate_context!())
+        .expect("не удалось запустить JurasCodec");
+}

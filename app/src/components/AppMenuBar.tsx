@@ -1,0 +1,210 @@
+import {
+  Menubar,
+  MenubarCheckboxItem,
+  MenubarContent,
+  MenubarItem,
+  MenubarMenu,
+  MenubarSeparator,
+  MenubarShortcut,
+  MenubarSub,
+  MenubarSubContent,
+  MenubarSubTrigger,
+  MenubarTrigger,
+} from '@/components/ui/menubar'
+import { commandById, shortcutOf } from '@/lib/hotkeys'
+import { useEditor } from '@/store/editor'
+import { placeGenerator } from '@/store/editor'
+import type { EditorState } from '@/store/editor'
+
+function Item({ cmd, label, disabled }: { cmd: string; label?: string; disabled?: boolean }) {
+  const c = commandById(cmd)
+  return (
+    <MenubarItem disabled={disabled} onSelect={() => c.run()}>
+      {label ?? c.label}
+      <MenubarShortcut>{shortcutOf(cmd)}</MenubarShortcut>
+    </MenubarItem>
+  )
+}
+
+type Flag = 'snap' | 'autoRipple' | 'ignoreGrouping' | 'autoCrossfade' | 'quantizeFrames' | 'loop' | 'wheelZoom' | 'overlays'
+
+function Check({ flag, label, cmd }: { flag: Flag; label: string; cmd?: string }) {
+  const v = useEditor((s: EditorState) => s[flag])
+  return (
+    <MenubarCheckboxItem checked={v} onCheckedChange={(c) => useEditor.setState({ [flag]: !!c })}>
+      {label}
+      {cmd && <MenubarShortcut>{shortcutOf(cmd)}</MenubarShortcut>}
+    </MenubarCheckboxItem>
+  )
+}
+
+export function AppMenuBar() {
+  const canUndo = useEditor((s) => s.past.length > 0)
+  const canRedo = useEditor((s) => s.future.length > 0)
+  const undoLabel = useEditor((s) => s.past[s.past.length - 1]?.label)
+  const cursor = useEditor((s) => s.cursor)
+
+  return (
+    <Menubar className="h-7 rounded-none border-0 border-b bg-card px-1 shadow-none">
+      <MenubarMenu>
+        <MenubarTrigger className="px-2 py-0.5 text-xs">Файл</MenubarTrigger>
+        <MenubarContent>
+          <Item cmd="project.new" />
+          <Item cmd="project.open" />
+          <MenubarSeparator />
+          <Item cmd="project.save" />
+          <Item cmd="project.saveAs" />
+          <MenubarSeparator />
+          <Item cmd="project.import" />
+          <Item cmd="project.render" />
+          <MenubarSeparator />
+          <Item cmd="project.props" />
+        </MenubarContent>
+      </MenubarMenu>
+
+      <MenubarMenu>
+        <MenubarTrigger className="px-2 py-0.5 text-xs">Правка</MenubarTrigger>
+        <MenubarContent>
+          <Item cmd="edit.undo" label={undoLabel ? `Отменить: ${undoLabel}` : 'Отменить'} disabled={!canUndo} />
+          <Item cmd="edit.redo" disabled={!canRedo} />
+          <MenubarSeparator />
+          <Item cmd="edit.cut" />
+          <Item cmd="edit.copy" />
+          <Item cmd="edit.paste" />
+          <Item cmd="edit.delete" />
+          <MenubarSeparator />
+          <Item cmd="ev.props" />
+          <Item cmd="ev.split" />
+          <Item cmd="edit.trimSel" />
+          <Item cmd="ev.trimStart" />
+          <Item cmd="ev.trimEnd" />
+          <MenubarSeparator />
+          <MenubarSub>
+            <MenubarSubTrigger>Группа</MenubarSubTrigger>
+            <MenubarSubContent>
+              <Item cmd="ev.group" />
+              <Item cmd="ev.ungroup" />
+              <Item cmd="ev.selGroup" />
+            </MenubarSubContent>
+          </MenubarSub>
+          <MenubarSub>
+            <MenubarSubTrigger>Выделение</MenubarSubTrigger>
+            <MenubarSubContent>
+              <Item cmd="edit.selectAll" />
+              <Item cmd="edit.deselect" />
+              <Item cmd="cur.in" />
+              <Item cmd="cur.out" />
+            </MenubarSubContent>
+          </MenubarSub>
+          <MenubarSub>
+            <MenubarSubTrigger>Навигация</MenubarSubTrigger>
+            <MenubarSubContent>
+              <Item cmd="cur.goto" />
+              <Item cmd="cur.start" />
+              <Item cmd="cur.end" />
+              <Item cmd="cur.prevMarker" />
+              <Item cmd="cur.nextMarker" />
+              <Item cmd="cur.prevEdit" />
+              <Item cmd="cur.nextEdit" />
+            </MenubarSubContent>
+          </MenubarSub>
+        </MenubarContent>
+      </MenubarMenu>
+
+      <MenubarMenu>
+        <MenubarTrigger className="px-2 py-0.5 text-xs">Вид</MenubarTrigger>
+        <MenubarContent>
+          <Item cmd="win.trimmer" />
+          <Item cmd="win.explorer" />
+          <Item cmd="win.media" />
+          <Item cmd="win.notes" />
+          <Item cmd="win.transitions" />
+          <Item cmd="win.fx" />
+          <Item cmd="win.generators" />
+          <MenubarSeparator />
+          <Item cmd="view.zoomIn" />
+          <Item cmd="view.zoomOut" />
+          <Item cmd="view.zoomOutBig" label="Весь проект" />
+          <Item cmd="view.center" />
+          <MenubarSeparator />
+          <Item cmd="tr.taller" />
+          <Item cmd="tr.shorter" />
+          <Item cmd="tr.resetHeight" />
+          <MenubarSeparator />
+          <Check flag="overlays" label="Сетка и безопасные зоны в превью" />
+        </MenubarContent>
+      </MenubarMenu>
+
+      <MenubarMenu>
+        <MenubarTrigger className="px-2 py-0.5 text-xs">Вставка</MenubarTrigger>
+        <MenubarContent>
+          <Item cmd="tr.audio" />
+          <Item cmd="tr.video" />
+          <MenubarSeparator />
+          <Item cmd="mk.marker" />
+          <Item cmd="mk.region" />
+          <MenubarSeparator />
+          <MenubarItem
+            onSelect={() =>
+              placeGenerator({ type: 'text', color: '#ffffff', color2: '#000000', text: 'Заголовок' }, 'Текст', cursor)
+            }
+          >
+            Текст в позиции курсора
+          </MenubarItem>
+          <MenubarItem
+            onSelect={() => placeGenerator({ type: 'solid', color: '#000000', color2: '#000000', text: '' }, 'Сплошной цвет', cursor)}
+          >
+            Сплошной цвет
+          </MenubarItem>
+        </MenubarContent>
+      </MenubarMenu>
+
+      <MenubarMenu>
+        <MenubarTrigger className="px-2 py-0.5 text-xs">Инструменты</MenubarTrigger>
+        <MenubarContent>
+          <Item cmd="play.toggle" />
+          <Item cmd="play.fromStart" />
+          <Item cmd="play.loop" />
+          <MenubarSeparator />
+          <Item cmd="tr.mute" />
+          <Item cmd="tr.solo" />
+          <MenubarSeparator />
+          <Item cmd="ev.panCrop" />
+          <Item cmd="tr.motion" />
+          <MenubarSeparator />
+          <Item cmd="env.level" />
+          <Item cmd="env.pan" />
+          <Item cmd="env.show" />
+          <MenubarSeparator />
+          <MenubarItem disabled>Видеоскопы (скоро)</MenubarItem>
+          <MenubarItem disabled>Цветокоррекция (скоро)</MenubarItem>
+          <MenubarItem disabled>Стабилизация (скоро)</MenubarItem>
+        </MenubarContent>
+      </MenubarMenu>
+
+      <MenubarMenu>
+        <MenubarTrigger className="px-2 py-0.5 text-xs">Параметры</MenubarTrigger>
+        <MenubarContent>
+          <Check flag="snap" label="Привязка" cmd="tr.snap" />
+          <Check flag="quantizeFrames" label="Квантовать по кадрам" cmd="tr.quantize" />
+          <Check flag="autoRipple" label="Автосдвиг (Auto Ripple)" cmd="tr.ripple" />
+          <Check flag="autoCrossfade" label="Автоматические кроссфейды" cmd="tr.xfade" />
+          <Check flag="ignoreGrouping" label="Игнорировать группировку" cmd="ev.ignoreGroup" />
+          <Check flag="loop" label="Циклическое воспроизведение" cmd="play.loop" />
+          <MenubarSeparator />
+          <Check flag="wheelZoom" label="Колесо мыши масштабирует таймлайн" />
+        </MenubarContent>
+      </MenubarMenu>
+
+      <MenubarMenu>
+        <MenubarTrigger className="px-2 py-0.5 text-xs">Справка</MenubarTrigger>
+        <MenubarContent>
+          <Item cmd="help.shortcuts" />
+          <Item cmd="app.checkUpdates" />
+          <MenubarSeparator />
+          <MenubarItem onSelect={() => useEditor.setState({ aboutOpen: true })}>О программе JurasCodec</MenubarItem>
+        </MenubarContent>
+      </MenubarMenu>
+    </Menubar>
+  )
+}

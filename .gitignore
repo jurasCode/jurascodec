@@ -1,0 +1,14 @@
+# зависимости и сборки
+node_modules/
+app/dist/
+app/src-tauri/target/
+app/src-tauri/gen/schemas/
+releases/
+
+# локальное
+.DS_Store
+.claude/settings.local.json
+*.log
+
+# ключи подписи никогда не коммитим (лежат в ~/.tauri)
+*.key

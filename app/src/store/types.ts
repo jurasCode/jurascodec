@@ -1,0 +1,139 @@
+export type TrackKind = 'video' | 'audio'
+export type MediaKind = 'video' | 'audio' | 'image'
+
+export interface MediaItem {
+  id: string
+  name: string
+  kind: MediaKind
+  url: string | null // null — медиа офлайн (файл не найден после загрузки проекта)
+  size: number
+  mime: string
+  duration: number // сек; для изображений — Infinity
+  width: number
+  height: number
+  hasVideo: boolean
+  hasAudio: boolean
+  thumbs: { t: number; src: string }[]
+  peaks: Float32Array | null // абсолютные пики, peaksRate значений в секунду
+  peaksRate: number
+  status: 'loading' | 'ready' | 'error' | 'offline'
+}
+
+export type GeneratorType = 'solid' | 'gradient' | 'text' | 'checker' | 'bars' | 'noise'
+
+export interface Generator {
+  type: GeneratorType
+  color: string
+  color2: string
+  text: string
+}
+
+export type FxType =
+  | 'brightness'
+  | 'contrast'
+  | 'saturate'
+  | 'grayscale'
+  | 'sepia'
+  | 'blur'
+  | 'invert'
+  | 'hue'
+
+export interface Fx {
+  id: string
+  type: FxType
+  amount: number
+}
+
+export type TransitionType = 'fade' | 'dip' | 'wipe' | 'iris'
+
+export interface TLEvent {
+  id: string
+  trackId: string
+  kind: TrackKind
+  mediaId: string | null
+  gen: Generator | null
+  name: string
+  start: number // позиция на таймлайне, сек
+  length: number // длительность на таймлайне, сек
+  offset: number // смещение внутри исходника, сек
+  fadeIn: number
+  fadeOut: number
+  fadeInType: TransitionType
+  fadeOutType: TransitionType
+  level: number // громкость (аудио) или непрозрачность (видео), 0..1
+  fx: Fx[]
+  groupId: string | null
+  mute: boolean
+  panCrop?: Keyframe[] // Pan/Crop события: ключевые кадры (пусто — без трансформации)
+}
+
+/** Точка огибающей: t — время таймлайна (сек), v — значение. */
+export interface EnvPoint {
+  t: number
+  v: number
+}
+
+/** Трансформация кадра: x, y — смещение в долях кадра, scale — масштаб, rotation — градусы. */
+export interface Motion {
+  x: number
+  y: number
+  scale: number
+  rotation: number
+  cropL?: number // обрезка слева/сверху/справа/снизу, доли исходного кадра 0..1
+  cropT?: number
+  cropR?: number
+  cropB?: number
+}
+
+export interface Keyframe extends Motion {
+  t: number // локальное время внутри события
+}
+
+export interface Track {
+  id: string
+  kind: TrackKind
+  name: string
+  mute: boolean
+  solo: boolean
+  level: number // громкость / композитный уровень 0..1
+  pan: number // -1..1 (только аудио)
+  color: string
+  height: number
+  levelEnv?: EnvPoint[] | null // огибающая громкости (аудио) или композитного уровня (видео)
+  panEnv?: EnvPoint[] | null // огибающая панорамы (аудио)
+  motion?: Motion // Track Motion (видео)
+}
+
+export interface Marker {
+  id: string
+  time: number
+  label: string
+}
+
+export interface Region {
+  id: string
+  start: number
+  end: number
+  label: string
+}
+
+/** Часть состояния, которая попадает в undo/redo и в файл проекта. */
+export interface Doc {
+  tracks: Track[]
+  events: TLEvent[]
+  markers: Marker[]
+  regions: Region[]
+}
+
+export interface ProjectSettings {
+  name: string
+  width: number
+  height: number
+  fps: number
+  sampleRate: number
+}
+
+export type PreviewQuality = 'draft' | 'preview' | 'good' | 'best'
+export type PreviewSize = 'auto' | 'full' | 'half' | 'quarter'
+
+export type DockTab = 'media' | 'trimmer' | 'explorer' | 'transitions' | 'fx' | 'generators' | 'notes'

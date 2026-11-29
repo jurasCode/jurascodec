@@ -1,0 +1,125 @@
+// Самопроверка рендера внутри настольной версии (WebKit).
+// Запуск: окно с адресом …#selftest=/папка/для/отчёта — собирает тестовый проект,
+// рендерит его в H.264 и HEVC, переимпортирует результат и пишет selftest.json.
+
+import { canEncodeAudio, canEncodeVideo } from 'mediabunny'
+import { exportProject } from '@/engine/export'
+import { importFiles } from '@/engine/media'
+import { addFx, newProject, placeGenerator, placeMedia, projectEnd, useEditor } from '@/store/editor'
+
+function sineWav(seconds: number, freq: number, rate = 48000) {
+  const n = Math.round(seconds * rate)
+  const buf = new ArrayBuffer(44 + n * 4)
+  const v = new DataView(buf)
+  const str = (o: number, s: string) => [...s].forEach((c, i) => v.setUint8(o + i, c.charCodeAt(0)))
+  str(0, 'RIFF'); v.setUint32(4, 36 + n * 4, true); str(8, 'WAVE'); str(12, 'fmt ')
+  v.setUint32(16, 16, true); v.setUint16(20, 1, true); v.setUint16(22, 2, true); v.setUint32(24, rate, true)
+  v.setUint32(28, rate * 4, true); v.setUint16(32, 4, true); v.setUint16(34, 16, true); str(36, 'data'); v.setUint32(40, n * 4, true)
+  for (let i = 0; i < n; i++) {
+    const s = Math.round(Math.sin((2 * Math.PI * freq * i) / rate) * 8000)
+    v.setInt16(44 + i * 4, s, true)
+    v.setInt16(46 + i * 4, s, true)
+  }
+  return new File([buf], 'tone.wav', { type: 'audio/wav' })
+}
+
+async function write(path: string, data: Uint8Array) {
+  const { invoke } = await import('@tauri-apps/api/core')
+  await invoke('save_file', data, { headers: { 'x-path': encodeURIComponent(path) } })
+}
+
+export async function runSelfTest(dir: string) {
+  const report: Record<string, unknown> = { ua: navigator.userAgent, steps: [] as string[] }
+  const step = (s: string) => (report.steps as string[]).push(s)
+  try {
+    const ctx = document.createElement('canvas').getContext('2d')!
+    report.features = {
+      canvasFilter: 'filter' in ctx,
+      VideoEncoder: typeof VideoEncoder !== 'undefined',
+      VideoDecoder: typeof VideoDecoder !== 'undefined',
+      AudioEncoder: typeof AudioEncoder !== 'undefined',
+      AudioDecoder: typeof AudioDecoder !== 'undefined',
+      avc: await canEncodeVideo('avc').catch(() => false),
+      hevc: await canEncodeVideo('hevc').catch(() => false),
+      av1: await canEncodeVideo('av1').catch(() => false),
+      vp9: await canEncodeVideo('vp9').catch(() => false),
+      aac: await canEncodeAudio('aac').catch(() => false),
+      opus: await canEncodeAudio('opus').catch(() => false),
+    }
+
+    newProject()
+    useEditor.setState({ media: [] })
+    placeGenerator({ type: 'gradient', color: '#1e3a8a', color2: '#10b981', text: '' }, 'Градиент', 0)
+    const gen = useEditor.getState().doc.events[0]
+    addFx([gen.id], 'brightness')
+    const [toneId] = await importFiles([sineWav(3, 440)])
+    placeMedia(toneId, 0)
+    {
+      // эффекты: средняя яркость кадра с эффектом «Яркость ×1.3» и без него
+      const { player } = await import("@/engine/player")
+      const lum = () => {
+        const c = document.createElement("canvas")
+        player.render(c, { time: 1, size: { w: 160, h: 90 } })
+        const d = c.getContext("2d")!.getImageData(0, 0, 160, 90).data
+        let s = 0
+        for (let i = 0; i < d.length; i += 4) s += d[i] + d[i + 1] + d[i + 2]
+        return s / (d.length / 4) / 3
+      }
+      const withFx = lum()
+      const fx = useEditor.getState().doc.events.find((x) => x.id === gen.id)!.fx
+      useEditor.setState((s) => ({ doc: { ...s.doc, events: s.doc.events.map((x) => (x.id === gen.id ? { ...x, fx: [] } : x)) } }))
+      const noFx = lum()
+      useEditor.setState((s) => ({ doc: { ...s.doc, events: s.doc.events.map((x) => (x.id === gen.id ? { ...x, fx } : x)) } }))
+      step(`эффекты: яркость кадра ${noFx.toFixed(1)} → ${withFx.toFixed(1)} (×${(withFx / noFx).toFixed(2)})`)
+    }
+    step(`проект: ${useEditor.getState().doc.events.length} событий, конец ${projectEnd().toFixed(2)} с`)
+
+    const t0 = performance.now()
+    const a = await exportProject({
+      preset: 'h264', quality: 'medium', scale: 0.5, range: { start: 0, end: 3 }, audio: true,
+      signal: new AbortController().signal, onProgress: () => {},
+    })
+    await write(`${dir}/selftest-h264.mp4`, new Uint8Array(await a.arrayBuffer()))
+    step(`h264: ${a.size} байт за ${Math.round(performance.now() - t0)} мс`)
+
+    // переимпорт — проверка декода видео в WebKit и рендера с реальным видеоисточником
+    const [vid] = await importFiles([new File([a], 'selftest-h264.mp4', { type: 'video/mp4' })])
+    const m = useEditor.getState().media.find((x) => x.id === vid)
+    step(`переимпорт: ${m?.status}, ${m?.width}×${m?.height}, ${m?.duration?.toFixed(2)} с, звук ${m?.hasAudio}`)
+    newProject()
+    placeMedia(vid, 0)
+    const t1 = performance.now()
+    const b = await exportProject({
+      preset: 'hevc', quality: 'medium', scale: 0.5, range: { start: 0, end: projectEnd() }, audio: true,
+      signal: new AbortController().signal, onProgress: () => {},
+    })
+    await write(`${dir}/selftest-hevc.mp4`, new Uint8Array(await b.arrayBuffer()))
+    step(`hevc из видеоисточника: ${b.size} байт за ${Math.round(performance.now() - t1)} мс`)
+    report.ok = true
+  } catch (e) {
+    report.ok = false
+    report.error = `${(e as Error).name}: ${(e as Error).message}\n${(e as Error).stack ?? ''}`
+  }
+  await write(`${dir}/selftest.json`, new TextEncoder().encode(JSON.stringify(report, null, 2)))
+}
+
+/** Самопроверка обновления: проверить манифест, скачать и установить (без перезапуска). */
+export async function runUpdateTest(dir: string) {
+  const { appVersion, checkForUpdate, installUpdate, getUpdateUrl } = await import('@/lib/updates')
+  const report: Record<string, unknown> = { url: getUpdateUrl(), before: await appVersion() }
+  try {
+    const info = await checkForUpdate()
+    report.found = info
+    if (info) {
+      let last = 0
+      await installUpdate((_, bytes) => (last = bytes))
+      report.downloadedBytes = last
+      report.installed = true
+    }
+    report.ok = true
+  } catch (e) {
+    report.ok = false
+    report.error = String(e)
+  }
+  await write(`${dir}/updatetest.json`, new TextEncoder().encode(JSON.stringify(report, null, 2)))
+}

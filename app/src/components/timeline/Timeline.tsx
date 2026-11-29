@@ -1,0 +1,719 @@
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import {
+  ContextMenu,
+  ContextMenuCheckboxItem,
+  ContextMenuContent,
+  ContextMenuItem,
+  ContextMenuSeparator,
+  ContextMenuShortcut,
+  ContextMenuSub,
+  ContextMenuSubContent,
+  ContextMenuSubTrigger,
+  ContextMenuTrigger,
+} from '@/components/ui/context-menu'
+import { importFiles } from '@/engine/media'
+import { DND, TRANSITIONS } from '@/lib/dnd'
+import { effectiveFades } from '@/lib/fades'
+import { commandById, isMac, shortcutOf } from '@/lib/hotkeys'
+import { formatTimecode } from '@/lib/time'
+import {
+  addFx,
+  beginGesture,
+  endGesture,
+  expandGroups,
+  insertMarker,
+  insertTrack,
+  liveUpdate,
+  placeGenerator,
+  placeMedia,
+  projectEnd,
+  q,
+  selectEvents,
+  setCursor,
+  setTimeSel,
+  setTransition,
+  sourceLimit,
+  updateEvents,
+  useEditor,
+  zoom,
+} from '@/store/editor'
+import type { FxType, TLEvent, TransitionType } from '@/store/types'
+import { EDGE_PX, EventView } from './EventView'
+import { EnvelopeLayer } from "./EnvelopeLayer"
+import { Ruler } from './Ruler'
+import { RULER_H } from './rulerMath'
+import { HEADER_W, TrackHeader } from './TrackHeader'
+import { TimelineToolbar } from './TimelineToolbar'
+
+const get = useEditor.getState
+const SNAP_PX = 8
+const isMod = (e: { metaKey: boolean; ctrlKey: boolean }) => (isMac ? e.metaKey : e.ctrlKey)
+
+type DragMode = 'move' | 'trim-start' | 'trim-end' | 'fade-in' | 'fade-out'
+
+export function Timeline() {
+  const doc = useEditor((s) => s.doc)
+  const media = useEditor((s) => s.media)
+  const pps = useEditor((s) => s.pxPerSec)
+  const selectedIds = useEditor((s) => s.selectedIds)
+  const autoXf = useEditor((s) => s.autoCrossfade)
+
+  const scroller = useRef<HTMLDivElement>(null)
+  const content = useRef<HTMLDivElement>(null)
+  const [view, setView] = useState({ left: 0, width: 1200 })
+  const [snapT, setSnapT] = useState<number | null>(null)
+  const [ctxEvent, setCtxEvent] = useState<string | null>(null)
+  const zoomAnchor = useRef<{ t: number; offset: number } | null>(null)
+  const prevPps = useRef(pps)
+
+  const laneW = Math.max(100, view.width - HEADER_W)
+  const end = projectEnd(doc)
+  const contentW = Math.ceil(Math.max(laneW, (end + Math.max(30, (laneW / pps) * 0.5)) * pps))
+  const tracksH = doc.tracks.reduce((a, t) => a + t.height, 0)
+  const selSet = useMemo(() => new Set(selectedIds), [selectedIds])
+  const mediaMap = useMemo(() => new Map(media.map((m) => [m.id, m])), [media])
+  const byTrack = useMemo(() => {
+    const m = new Map<string, TLEvent[]>()
+    for (const t of doc.tracks) m.set(t.id, [])
+    for (const e of doc.events) m.get(e.trackId)?.push(e)
+    return m
+  }, [doc])
+
+  // ------------------------------------------------------------ координаты
+
+  const timeAt = useCallback((clientX: number) => {
+    const r = content.current!.getBoundingClientRect()
+    return (clientX - r.left - HEADER_W) / get().pxPerSec
+  }, [])
+
+  const trackAt = useCallback((clientY: number) => {
+    const r = content.current!.getBoundingClientRect()
+    let y = clientY - r.top - RULER_H
+    const tracks = get().doc.tracks
+    for (let i = 0; i < tracks.length; i++) {
+      if (y < tracks[i].height) return y < 0 ? -1 : i
+      y -= tracks[i].height
+    }
+    return -1
+  }, [])
+
+  // ------------------------------------------------------------ прокрутка и масштаб
+
+  useEffect(() => {
+    const el = scroller.current!
+    const update = () => setView({ left: el.scrollLeft, width: el.clientWidth })
+    update()
+    let raf = 0
+    const onScroll = () => {
+      cancelAnimationFrame(raf)
+      raf = requestAnimationFrame(update)
+    }
+    el.addEventListener('scroll', onScroll)
+    const ro = new ResizeObserver(update)
+    ro.observe(el)
+
+    const onWheel = (e: WheelEvent) => {
+      const s = get()
+      const pinch = e.ctrlKey && isMac
+      const wantZoom = pinch || (s.wheelZoom && !e.shiftKey && !isMod(e) && Math.abs(e.deltaY) > Math.abs(e.deltaX))
+      if (wantZoom) {
+        e.preventDefault()
+        const r = el.getBoundingClientRect()
+        const offset = e.clientX - r.left - HEADER_W
+        zoomAnchor.current = { t: (el.scrollLeft + offset) / s.pxPerSec, offset }
+        zoom(Math.exp(-e.deltaY * (pinch ? 0.01 : 0.0025)))
+      } else if (e.shiftKey && Math.abs(e.deltaY) > Math.abs(e.deltaX)) {
+        e.preventDefault()
+        el.scrollLeft += e.deltaY
+      }
+    }
+    el.addEventListener('wheel', onWheel, { passive: false })
+
+    const onFit = () => {
+      const w = el.clientWidth - HEADER_W
+      useEditor.setState({ pxPerSec: Math.max(0.5, (w * 0.95) / Math.max(10, projectEnd())) })
+      zoomAnchor.current = { t: 0, offset: 0 }
+    }
+    const onCenter = () => {
+      el.scrollLeft = get().cursor * get().pxPerSec - (el.clientWidth - HEADER_W) / 2
+    }
+    window.addEventListener('jc:zoom-fit', onFit)
+    window.addEventListener('jc:center', onCenter)
+    return () => {
+      el.removeEventListener('scroll', onScroll)
+      el.removeEventListener('wheel', onWheel)
+      window.removeEventListener('jc:zoom-fit', onFit)
+      window.removeEventListener('jc:center', onCenter)
+      ro.disconnect()
+    }
+  }, [])
+
+  // после смены масштаба сохраняем точку привязки (мышь или курсор) на месте
+  useLayoutEffect(() => {
+    const el = scroller.current!
+    if (prevPps.current === pps) return
+    const a = zoomAnchor.current
+    if (a) el.scrollLeft = a.t * pps - a.offset
+    else {
+      const c = get().cursor
+      const off = c * prevPps.current - el.scrollLeft
+      el.scrollLeft = c * pps - (off >= 0 && off <= el.clientWidth - HEADER_W ? off : (el.clientWidth - HEADER_W) / 2)
+    }
+    zoomAnchor.current = null
+    prevPps.current = pps
+  }, [pps])
+
+  // автопрокрутка за курсором
+  useEffect(
+    () =>
+      useEditor.subscribe((s, p) => {
+        if (s.cursor === p.cursor) return
+        const el = scroller.current
+        if (!el) return
+        const x = s.cursor * s.pxPerSec
+        const w = el.clientWidth - HEADER_W
+        if (x > el.scrollLeft + w - 4) el.scrollLeft = s.playing ? x - w * 0.1 : x - w + 40
+        else if (x < el.scrollLeft) el.scrollLeft = s.playing ? x - w * 0.1 : x - 40
+      }),
+    [],
+  )
+
+  // ------------------------------------------------------------ привязка
+
+  const snapPoints = (exclude: Set<string>) => {
+    const s = get()
+    const pts = [0, s.cursor, ...s.doc.markers.map((m) => m.time)]
+    for (const r of s.doc.regions) pts.push(r.start, r.end)
+    if (s.timeSel) pts.push(s.timeSel.start, s.timeSel.end)
+    for (const e of s.doc.events) if (!exclude.has(e.id)) pts.push(e.start, e.start + e.length)
+    return pts
+  }
+
+  const snapDelta = (cands: number[], pts: number[]) => {
+    const p = get().pxPerSec
+    let best: { d: number; at: number } | null = null
+    for (const c of cands)
+      for (const pt of pts) {
+        const d = pt - c
+        if (Math.abs(d) * p <= SNAP_PX && (!best || Math.abs(d) < Math.abs(best.d))) best = { d, at: pt }
+      }
+    return best
+  }
+
+  // ------------------------------------------------------------ перетаскивание событий
+
+  const startEventDrag = (mode: DragMode, e0: TLEvent, down: React.PointerEvent, t0: number) => {
+    const s = get()
+    const startDoc = s.doc
+    const tracks = startDoc.tracks
+    const ti0 = tracks.findIndex((t) => t.id === e0.trackId)
+    const frame = 1 / s.project.fps
+    let ids: Set<string>
+    if (mode === 'move') ids = new Set(expandGroups(s.selectedIds.includes(e0.id) ? s.selectedIds : [e0.id]))
+    else {
+      // обрезка затрагивает и события группы с тем же краем
+      const edge = (x: TLEvent) => (mode === 'trim-start' ? x.start : x.start + x.length)
+      ids = new Set(
+        expandGroups([e0.id]).filter((id) => {
+          const x = startDoc.events.find((y) => y.id === id)!
+          return mode.startsWith('fade') ? id === e0.id : Math.abs(edge(x) - edge(e0)) < 1e-6
+        }),
+      )
+    }
+    const pts = snapPoints(ids)
+    let moved = false
+    beginGesture()
+
+    const onMove = (pe: PointerEvent) => {
+      if (!moved && Math.abs(pe.clientX - down.clientX) < 3 && Math.abs(pe.clientY - down.clientY) < 3) return
+      moved = true
+      const st = get()
+      const snapOn = st.snap !== pe.shiftKey
+      let dt = timeAt(pe.clientX) - t0
+      let snapAt: number | null = null
+
+      if (mode === 'move') {
+        const evs = startDoc.events.filter((x) => ids.has(x.id))
+        const minStart = Math.min(...evs.map((x) => x.start))
+        dt = Math.max(dt, -minStart)
+        dt = q(minStart + dt) - minStart
+        if (snapOn) {
+          const b = snapDelta(evs.flatMap((x) => [x.start + dt, x.start + x.length + dt]), pts)
+          if (b) {
+            dt = Math.max(-minStart, dt + b.d)
+            snapAt = b.at
+          }
+        }
+        const ti = trackAt(pe.clientY)
+        let dTrack = ti >= 0 ? ti - ti0 : 0
+        const idx = (x: TLEvent) => tracks.findIndex((t) => t.id === x.trackId)
+        const same = evs.filter((x) => x.kind === e0.kind)
+        if (dTrack && !same.every((x) => tracks[idx(x) + dTrack]?.kind === x.kind)) dTrack = 0
+        liveUpdate(() => ({
+          ...startDoc,
+          events: startDoc.events.map((x) =>
+            ids.has(x.id)
+              ? {
+                  ...x,
+                  start: x.start + dt,
+                  trackId: dTrack && x.kind === e0.kind ? tracks[idx(x) + dTrack].id : x.trackId,
+                }
+              : x,
+          ),
+        }))
+      } else if (mode === 'trim-start' || mode === 'trim-end') {
+        const edge0 = mode === 'trim-start' ? e0.start : e0.start + e0.length
+        dt = q(edge0 + dt) - edge0
+        if (snapOn) {
+          const b = snapDelta([edge0 + dt], pts)
+          if (b) {
+            dt += b.d
+            snapAt = b.at
+          }
+        }
+        const ripple = st.autoRipple && mode === 'trim-end'
+        let rippleDelta = 0
+        const events = startDoc.events.map((x) => {
+          if (!ids.has(x.id)) return x
+          const limit = sourceLimit(x)
+          if (mode === 'trim-start') {
+            let d = Math.min(dt, x.length - frame)
+            d = Math.max(d, -x.start)
+            if (Number.isFinite(limit)) d = Math.max(d, -x.offset)
+            return { ...x, start: x.start + d, length: x.length - d, offset: x.offset + d, fadeIn: Math.min(x.fadeIn, x.length - d) }
+          }
+          let d = Math.max(dt, frame - x.length)
+          if (Number.isFinite(limit)) d = Math.min(d, limit - x.offset - x.length)
+          rippleDelta = d
+          return { ...x, length: x.length + d, fadeOut: Math.min(x.fadeOut, x.length + d) }
+        })
+        const tracksHit = new Set(startDoc.events.filter((x) => ids.has(x.id)).map((x) => x.trackId))
+        const oldEnd = e0.start + e0.length
+        liveUpdate(() => ({
+          ...startDoc,
+          events: ripple
+            ? events.map((x) =>
+                !ids.has(x.id) && tracksHit.has(x.trackId) && x.start >= oldEnd - 1e-6 ? { ...x, start: x.start + rippleDelta } : x,
+              )
+            : events,
+        }))
+      } else {
+        const t = q(timeAt(pe.clientX))
+        liveUpdate(() => ({
+          ...startDoc,
+          events: startDoc.events.map((x) => {
+            if (x.id !== e0.id) return x
+            if (mode === 'fade-in') return { ...x, fadeIn: Math.max(0, Math.min(x.length - x.fadeOut, t - x.start)) }
+            return { ...x, fadeOut: Math.max(0, Math.min(x.length - x.fadeIn, x.start + x.length - t)) }
+          }),
+        }))
+      }
+      setSnapT(snapAt)
+    }
+
+    const onUp = () => {
+      window.removeEventListener('pointermove', onMove)
+      window.removeEventListener('pointerup', onUp)
+      setSnapT(null)
+      const labels: Record<DragMode, string> = {
+        move: 'Перемещение',
+        'trim-start': 'Обрезка начала',
+        'trim-end': 'Обрезка конца',
+        'fade-in': 'Фейд на входе',
+        'fade-out': 'Фейд на выходе',
+      }
+      endGesture(labels[mode])
+      if (!moved && mode === 'move') setCursor(t0)
+    }
+    window.addEventListener('pointermove', onMove)
+    window.addEventListener('pointerup', onUp)
+  }
+
+  // ------------------------------------------------------------ выделение времени
+
+  const startTimeSel = (down: React.PointerEvent, anchor: number, extend: boolean) => {
+    let moved = false
+    const onMove = (pe: PointerEvent) => {
+      if (!moved && Math.abs(pe.clientX - down.clientX) < 3) return
+      moved = true
+      const t = Math.max(0, timeAt(pe.clientX))
+      setTimeSel(anchor, t)
+      setCursor(t, { keepSel: true })
+    }
+    const onUp = (pe: PointerEvent) => {
+      window.removeEventListener('pointermove', onMove)
+      window.removeEventListener('pointerup', onUp)
+      if (!moved) {
+        if (extend) setTimeSel(anchor, Math.max(0, timeAt(pe.clientX)))
+        else setTimeSel(null)
+        setCursor(Math.max(0, timeAt(pe.clientX)), { keepSel: extend })
+      } else {
+        const sel = get().timeSel
+        if (sel) setCursor(sel.start, { keepSel: true })
+      }
+    }
+    window.addEventListener('pointermove', onMove)
+    window.addEventListener('pointerup', onUp)
+  }
+
+  // ------------------------------------------------------------ обработчики
+
+  const onLanesDown = (ev: React.PointerEvent) => {
+    if (ev.button !== 0) return
+    const s = get()
+    useEditor.setState({ focusedArea: 'timeline' })
+    const t = Math.max(0, timeAt(ev.clientX))
+    const ti = trackAt(ev.clientY)
+    const target = (ev.target as HTMLElement).closest<HTMLElement>('[data-event-id]')
+
+    if (!target) {
+      if (ti >= 0) useEditor.setState({ selectedTrackId: s.doc.tracks[ti].id })
+      if (!isMod(ev) && !ev.shiftKey) selectEvents([])
+      const anchor = ev.shiftKey ? (s.timeSel ? s.timeSel.start : s.cursor) : t
+      startTimeSel(ev, anchor, ev.shiftKey)
+      return
+    }
+
+    const id = target.dataset.eventId!
+    const e = s.doc.events.find((x) => x.id === id)!
+    const r = target.getBoundingClientRect()
+    const lx = ev.clientX - r.left
+    const ly = ev.clientY - r.top
+    const p = s.pxPerSec
+    let mode: DragMode = 'move'
+    if (ly < 9 && lx < r.width / 2 && Math.abs(lx - e.fadeIn * p) < 9) mode = 'fade-in'
+    else if (ly < 9 && lx >= r.width / 2 && Math.abs(r.width - lx - e.fadeOut * p) < 9) mode = 'fade-out'
+    else if (lx < EDGE_PX && r.width > EDGE_PX * 3) mode = 'trim-start'
+    else if (lx > r.width - EDGE_PX && r.width > EDGE_PX * 3) mode = 'trim-end'
+
+    useEditor.setState({ selectedTrackId: e.trackId })
+    if (isMod(ev)) {
+      selectEvents([id], 'toggle')
+      if (!get().selectedIds.includes(id)) return
+    } else if (ev.shiftKey) selectEvents([id], 'add')
+    else if (!s.selectedIds.includes(id)) selectEvents([id])
+    startEventDrag(mode, e, ev, t)
+  }
+
+  const onLanesMove = (ev: React.PointerEvent) => {
+    if (ev.buttons) return
+    const target = (ev.target as HTMLElement).closest<HTMLElement>('[data-event-id]')
+    const el = ev.currentTarget as HTMLElement
+    if (!target) {
+      el.style.cursor = 'default'
+      return
+    }
+    const r = target.getBoundingClientRect()
+    const lx = ev.clientX - r.left
+    const ly = ev.clientY - r.top
+    const e = get().doc.events.find((x) => x.id === target.dataset.eventId)
+    const p = get().pxPerSec
+    let c = 'default'
+    if (e && ly < 9 && (Math.abs(lx - e.fadeIn * p) < 9 || Math.abs(r.width - lx - e.fadeOut * p) < 9)) c = 'ns-resize'
+    else if (r.width > EDGE_PX * 3 && (lx < EDGE_PX || lx > r.width - EDGE_PX)) c = 'ew-resize'
+    el.style.cursor = c
+  }
+
+  const onRulerDown = (ev: React.PointerEvent) => {
+    if (ev.button !== 0) return
+    setCursor(Math.max(0, timeAt(ev.clientX)))
+    const move = (pe: PointerEvent) => setCursor(Math.max(0, timeAt(pe.clientX)))
+    const up = () => {
+      window.removeEventListener('pointermove', move)
+      window.removeEventListener('pointerup', up)
+    }
+    window.addEventListener('pointermove', move)
+    window.addEventListener('pointerup', up)
+  }
+
+  const onMarkerBarDown = (ev: React.PointerEvent) => {
+    if (ev.button !== 0) return
+    startTimeSel(ev, Math.max(0, timeAt(ev.clientX)), false)
+  }
+
+  // ------------------------------------------------------------ drag & drop
+
+  const accepts = (dt: DataTransfer) => [...Object.values(DND), 'Files'].some((t) => dt.types.includes(t))
+
+  const onDrop = async (ev: React.DragEvent) => {
+    ev.preventDefault()
+    const dt = ev.dataTransfer
+    const t = Math.max(0, timeAt(ev.clientX))
+    const ti = trackAt(ev.clientY)
+    const trackId = ti >= 0 ? get().doc.tracks[ti].id : null
+    const evEl = (ev.target as HTMLElement).closest<HTMLElement>('[data-event-id]')
+    const target = evEl ? get().doc.events.find((x) => x.id === evEl.dataset.eventId) : undefined
+
+    if (dt.types.includes(DND.media)) placeMedia(dt.getData(DND.media), t, trackId)
+    else if (dt.types.includes(DND.generator)) {
+      const g = JSON.parse(dt.getData(DND.generator))
+      placeGenerator(g.gen, g.label, t, trackId)
+    } else if (dt.types.includes(DND.fx)) {
+      if (target) addFx(expandGroups([target.id]).filter((id) => get().doc.events.find((x) => x.id === id)?.kind === 'video'), dt.getData(DND.fx) as FxType)
+    } else if (dt.types.includes(DND.transition)) {
+      if (target) setTransition(target.id, t - target.start < target.length / 2 ? 'in' : 'out', dt.getData(DND.transition) as TransitionType)
+    } else if (dt.files.length) {
+      const ids = await importFiles([...dt.files])
+      let at = t
+      for (const id of ids) {
+        const m = get().media.find((x) => x.id === id)
+        if (m?.status !== 'ready') continue
+        placeMedia(id, at, trackId)
+        at += m.kind === 'image' ? 5 : m.duration
+      }
+    }
+  }
+
+  // ------------------------------------------------------------ контекстное меню
+
+  const ctx = ctxEvent ? doc.events.find((e) => e.id === ctxEvent) : undefined
+  const onContextMenu = (ev: React.MouseEvent) => {
+    const el = (ev.target as HTMLElement).closest<HTMLElement>('[data-event-id]')
+    const id = el?.dataset.eventId ?? null
+    setCtxEvent(id)
+    if (id && !get().selectedIds.includes(id)) selectEvents([id])
+    if (!id) setCursor(Math.max(0, timeAt(ev.clientX)))
+  }
+
+  // ------------------------------------------------------------ разметка
+
+  const rows = doc.tracks.map((track, i) => {
+    const evs = byTrack.get(track.id) ?? []
+    return (
+      <div key={track.id} className="flex" style={{ height: track.height }}>
+        <TrackHeader track={track} index={i} />
+        <div
+          className={
+            track.kind === 'video'
+              ? 'relative border-b border-black/40 bg-[oklch(0.205_0.005_265)]'
+              : 'relative border-b border-black/40 bg-[oklch(0.195_0.005_200)]'
+          }
+          style={{ width: contentW }}
+        >
+          {evs.map((e) => (
+            <EventView
+              key={e.id}
+              e={e}
+              track={track}
+              media={e.mediaId ? mediaMap.get(e.mediaId) : undefined}
+              pps={pps}
+              selected={selSet.has(e.id)}
+              fades={effectiveFades(e, evs, autoXf)}
+              viewLeft={view.left}
+              viewRight={view.left + laneW}
+            />
+          ))}
+          <EnvelopeLayer track={track} pps={pps} width={contentW} />
+        </div>
+      </div>
+    )
+  })
+
+  return (
+    <div className="flex h-full flex-col bg-background">
+      <ContextMenu>
+        <ContextMenuTrigger asChild>
+          <div
+            ref={scroller}
+            className="relative min-h-0 flex-1 overflow-auto"
+            onDragOver={(e) => {
+              if (accepts(e.dataTransfer)) {
+                e.preventDefault()
+                e.dataTransfer.dropEffect = 'copy'
+              }
+            }}
+            onDrop={onDrop}
+            onContextMenu={onContextMenu}
+          >
+            <div ref={content} className="relative" style={{ width: HEADER_W + contentW, minHeight: '100%' }}>
+              {/* верхняя строка: таймкод + линейка */}
+              <div className="sticky top-0 z-20 flex border-b border-black/50">
+                <CornerTime />
+                <Ruler
+                  width={contentW}
+                  pps={pps}
+                  viewLeft={view.left}
+                  viewRight={view.left + laneW}
+                  onRulerDown={onRulerDown}
+                  onMarkerBarDown={onMarkerBarDown}
+                />
+              </div>
+
+              <div onPointerDown={onLanesDown} onPointerMove={onLanesMove}>
+                {rows}
+                {/* пустая область под дорожками */}
+                <div className="flex" style={{ minHeight: 120 }}>
+                  <div className="sticky left-0 z-[16] shrink-0 border-r border-black/40 bg-[oklch(0.215_0.005_265)]" style={{ width: HEADER_W }}>
+                    {doc.tracks.length === 0 && (
+                      <p className="p-3 text-[11px] text-muted-foreground">
+                        Перетащите медиа сюда или нажмите {shortcutOf('tr.video')} / {shortcutOf('tr.audio')}, чтобы
+                        добавить дорожку.
+                      </p>
+                    )}
+                  </div>
+                  <div style={{ width: contentW }} />
+                </div>
+              </div>
+
+              {/* оверлеи поверх дорожек */}
+              <div
+                className="pointer-events-none absolute z-[15]"
+                style={{ left: HEADER_W, width: contentW, top: RULER_H, height: Math.max(tracksH, 0) }}
+              >
+                <TimeSelOverlay pps={pps} />
+                <MarkerLines pps={pps} />
+                {snapT !== null && <div className="absolute inset-y-0 w-px bg-sky-300" style={{ left: snapT * pps }} />}
+              </div>
+              <CursorLine pps={pps} height={RULER_H + tracksH} viewLeft={view.left} />
+            </div>
+          </div>
+        </ContextMenuTrigger>
+        <ContextMenuContent className="w-64">
+          {ctx ? (
+            <>
+              <CtxItem cmd="edit.cut" />
+              <CtxItem cmd="edit.copy" />
+              <CtxItem cmd="edit.delete" />
+              <ContextMenuSeparator />
+              <CtxItem cmd="ev.props" />
+              <CtxItem cmd="ev.split" />
+              <CtxItem cmd="ev.trimStart" />
+              <CtxItem cmd="ev.trimEnd" />
+              <ContextMenuSeparator />
+              <CtxItem cmd="ev.group" />
+              <CtxItem cmd="ev.ungroup" />
+              <ContextMenuCheckboxItem
+                checked={ctx.mute}
+                onCheckedChange={(v) => updateEvents(get().selectedIds, (e) => ({ ...e, mute: !!v }), 'Заглушить событие')}
+              >
+                Отключить событие
+              </ContextMenuCheckboxItem>
+              {ctx.kind === 'video' && (
+                <>
+                  <CtxItem cmd="ev.panCrop" />
+                  <ContextMenuSub>
+                    <ContextMenuSubTrigger>Переход на входе</ContextMenuSubTrigger>
+                    <ContextMenuSubContent>
+                      {TRANSITIONS.map((t) => (
+                        <ContextMenuItem key={t.type} onSelect={() => setTransition(ctx.id, 'in', t.type)}>
+                          {t.label}
+                        </ContextMenuItem>
+                      ))}
+                    </ContextMenuSubContent>
+                  </ContextMenuSub>
+                  <ContextMenuSub>
+                    <ContextMenuSubTrigger>Переход на выходе</ContextMenuSubTrigger>
+                    <ContextMenuSubContent>
+                      {TRANSITIONS.map((t) => (
+                        <ContextMenuItem key={t.type} onSelect={() => setTransition(ctx.id, 'out', t.type)}>
+                          {t.label}
+                        </ContextMenuItem>
+                      ))}
+                    </ContextMenuSubContent>
+                  </ContextMenuSub>
+                  <ContextMenuItem
+                    disabled={!ctx.fx.length}
+                    onSelect={() => updateEvents([ctx.id], (e) => ({ ...e, fx: [] }), 'Удаление эффектов')}
+                  >
+                    Удалить все эффекты
+                  </ContextMenuItem>
+                </>
+              )}
+              <ContextMenuItem
+                onSelect={() => updateEvents([ctx.id], (e) => ({ ...e, fadeIn: 0, fadeOut: 0 }), 'Сброс фейдов')}
+              >
+                Убрать фейды
+              </ContextMenuItem>
+            </>
+          ) : (
+            <>
+              <CtxItem cmd="edit.paste" />
+              <ContextMenuSeparator />
+              <ContextMenuItem onSelect={() => insertTrack('video')}>
+                Вставить видеодорожку<ContextMenuShortcut>{shortcutOf('tr.video')}</ContextMenuShortcut>
+              </ContextMenuItem>
+              <ContextMenuItem onSelect={() => insertTrack('audio')}>
+                Вставить аудиодорожку<ContextMenuShortcut>{shortcutOf('tr.audio')}</ContextMenuShortcut>
+              </ContextMenuItem>
+              <ContextMenuItem onSelect={insertMarker}>
+                Вставить маркер<ContextMenuShortcut>{shortcutOf('mk.marker')}</ContextMenuShortcut>
+              </ContextMenuItem>
+              <CtxItem cmd="mk.region" />
+            </>
+          )}
+        </ContextMenuContent>
+      </ContextMenu>
+      <TimelineToolbar />
+    </div>
+  )
+}
+
+function CtxItem({ cmd }: { cmd: string }) {
+  const c = commandById(cmd)
+  return (
+    <ContextMenuItem onSelect={() => c.run()}>
+      {c.label}
+      <ContextMenuShortcut>{shortcutOf(cmd)}</ContextMenuShortcut>
+    </ContextMenuItem>
+  )
+}
+
+function CornerTime() {
+  const cursor = useEditor((s) => s.cursor)
+  const fps = useEditor((s) => s.project.fps)
+  const sel = useEditor((s) => s.timeSel)
+  return (
+    <div
+      className="sticky left-0 z-30 flex shrink-0 flex-col justify-center border-r border-black/50 bg-[oklch(0.215_0.005_265)] px-3"
+      style={{ width: HEADER_W, height: RULER_H }}
+    >
+      <span className="font-tc text-[19px] leading-none font-medium text-sky-300">{formatTimecode(cursor, fps)}</span>
+      {sel && (
+        <span className="font-tc mt-0.5 text-[10px] leading-none text-muted-foreground">
+          выд. {formatTimecode(sel.end - sel.start, fps)}
+        </span>
+      )}
+    </div>
+  )
+}
+
+function CursorLine({ pps, height, viewLeft }: { pps: number; height: number; viewLeft: number }) {
+  const cursor = useEditor((s) => s.cursor)
+  const playing = useEditor((s) => s.playing)
+  // курсор, ушедший под заголовки дорожек, не рисуем
+  if (cursor * pps < viewLeft - 1) return null
+  return (
+    <div
+      className="pointer-events-none absolute top-0 z-[21]"
+      style={{ left: HEADER_W + cursor * pps, height: Math.max(height, RULER_H) }}
+    >
+      <div className={playing ? 'absolute inset-y-0 w-px bg-white' : 'absolute inset-y-0 w-px bg-white/85'} />
+      <div
+        className="absolute -left-[5px] border-x-[5.5px] border-t-[7px] border-x-transparent border-t-white"
+        style={{ top: RULER_H - 26 }}
+      />
+    </div>
+  )
+}
+
+function TimeSelOverlay({ pps }: { pps: number }) {
+  const sel = useEditor((s) => s.timeSel)
+  if (!sel) return null
+  return (
+    <div
+      className="absolute inset-y-0 border-x border-white/40 bg-white/12"
+      style={{ left: sel.start * pps, width: (sel.end - sel.start) * pps }}
+    />
+  )
+}
+
+function MarkerLines({ pps }: { pps: number }) {
+  const markers = useEditor((s) => s.doc.markers)
+  return (
+    <>
+      {markers.map((m) => (
+        <div key={m.id} className="absolute inset-y-0 border-l border-dashed border-orange-400/60" style={{ left: m.time * pps }} />
+      ))}
+    </>
+  )
+}

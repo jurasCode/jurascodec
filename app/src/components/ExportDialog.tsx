@@ -1,0 +1,266 @@
+import { useEffect, useRef, useState } from 'react'
+import { Cpu, Zap } from 'lucide-react'
+import { toast } from 'sonner'
+import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog'
+import { Button } from '@/components/ui/button'
+import { Input } from '@/components/ui/input'
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
+import { defaultRange, exportProject, PRESETS, supportedPresets, type ExportPreset, type ExportQuality } from '@/engine/export'
+import { saveBlob } from '@/lib/saveFile'
+import { formatTimecode } from '@/lib/time'
+import { cn } from '@/lib/utils'
+import { projectEnd, useEditor } from '@/store/editor'
+
+const QUALITY_LABEL: Record<ExportQuality, string> = {
+  low: 'Низкое',
+  medium: 'Среднее',
+  high: 'Высокое',
+  'very-high': 'Очень высокое',
+}
+
+const CARDS: Record<ExportPreset, { title: string; sub: string }> = {
+  h264: { title: 'H.264', sub: 'MP4 · совместимость' },
+  hevc: { title: 'HEVC', sub: 'MP4 · меньше размер' },
+  av1: { title: 'AV1', sub: 'MP4 · макс. сжатие' },
+  vp9: { title: 'VP9', sub: 'WebM · для веба' },
+}
+
+// ориентировочный битрейт для 1080p, Мбит/с, и поправка кодека
+const MBPS: Record<ExportQuality, number> = { low: 2.5, medium: 6, high: 12, 'very-high': 20 }
+const CODEC_K: Record<ExportPreset, number> = { h264: 1, hevc: 0.6, av1: 0.5, vp9: 0.7 }
+
+function Row({ label, children }: { label: string; children: React.ReactNode }) {
+  return (
+    <>
+      <span className="pt-2 text-muted-foreground">{label}</span>
+      <div className="min-w-0">{children}</div>
+    </>
+  )
+}
+
+/** «Рендер как…» — экспорт проекта или выделения в видеофайл. */
+export function ExportDialog() {
+  const open = useEditor((s) => s.renderOpen)
+  const [busy, setBusy] = useState(false)
+  return (
+    <Dialog open={open} onOpenChange={(v) => !busy && useEditor.setState({ renderOpen: v })}>
+      <DialogContent className="gap-0 p-0 sm:max-w-[560px]">
+        {/* форма монтируется при каждом открытии и берёт актуальные имя проекта и выделение */}
+        <ExportForm busy={busy} setBusy={setBusy} />
+      </DialogContent>
+    </Dialog>
+  )
+}
+
+function ExportForm({ busy, setBusy }: { busy: boolean; setBusy: (b: boolean) => void }) {
+  const project = useEditor((s) => s.project)
+  const hasSel = useEditor((s) => !!s.timeSel)
+  const [name, setName] = useState(() => useEditor.getState().project.name)
+  const [preset, setPreset] = useState<ExportPreset>('h264')
+  const [quality, setQuality] = useState<ExportQuality>('high')
+  const [scale, setScale] = useState('1')
+  const [range, setRange] = useState<'all' | 'sel'>(() => (useEditor.getState().timeSel ? 'sel' : 'all'))
+  const [audio, setAudio] = useState(true)
+  const [support, setSupport] = useState<Record<ExportPreset, boolean> | null>(null)
+  const [progress, setProgress] = useState({ p: 0, frame: 0, total: 0, eta: '' })
+  const abort = useRef<AbortController | null>(null)
+
+  useEffect(() => {
+    let alive = true
+    void supportedPresets().then((s) => {
+      if (!alive) return
+      setSupport(s)
+      setPreset((p) => (s[p] ? p : ((Object.keys(s) as ExportPreset[]).find((k) => s[k]) ?? p)))
+    })
+    return () => {
+      alive = false
+    }
+  }, [])
+
+  const r = range === 'sel' ? defaultRange() : { start: 0, end: projectEnd() }
+  const dur = Math.max(0, r.end - r.start)
+  const k = +scale
+  const outW = Math.round((project.width * k) / 2) * 2
+  const outH = Math.round((project.height * k) / 2) * 2
+  const estMB = ((MBPS[quality] * CODEC_K[preset] * ((outW * outH) / (1920 * 1080)) + (audio ? 0.19 : 0)) * dur) / 8
+  const ext = PRESETS[preset].ext
+
+  const run = async () => {
+    if (dur <= 0) return toast.error('Нечего рендерить: таймлайн пуст')
+    setBusy(true)
+    abort.current = new AbortController()
+    const t0 = performance.now()
+    try {
+      const blob = await exportProject({
+        preset,
+        quality,
+        scale: k,
+        range: r,
+        audio,
+        signal: abort.current.signal,
+        onProgress: (p, frame, total) => {
+          const el = (performance.now() - t0) / 1000
+          const eta = p > 0.02 ? Math.max(0, el / p - el) : NaN
+          setProgress({ p, frame, total, eta: Number.isFinite(eta) ? `${Math.ceil(eta)} с` : '…' })
+        },
+      })
+      const secs = ((performance.now() - t0) / 1000).toFixed(1)
+      const saved = await saveBlob(blob, `${name || 'render'}.${ext}`, ext)
+      if (saved) toast.success(`Готово за ${secs} с — ${(blob.size / 1048576).toFixed(1)} МБ`, { description: saved })
+      useEditor.setState({ renderOpen: false })
+    } catch (e) {
+      if ((e as Error).name === 'AbortError') toast.info('Рендер отменён')
+      else toast.error(`Ошибка рендера: ${(e as Error).message}`)
+    } finally {
+      setBusy(false)
+      setProgress({ p: 0, frame: 0, total: 0, eta: '' })
+    }
+  }
+
+  return (
+    <>
+        <DialogHeader className="border-b px-5 pt-4 pb-3">
+          <DialogTitle>Рендер как…</DialogTitle>
+          <DialogDescription className="text-xs">
+            Проект {project.width}×{project.height}, {project.fps.toFixed(3).replace('.', ',')} к/с
+          </DialogDescription>
+        </DialogHeader>
+
+        <div className="space-y-4 px-5 py-4">
+          {/* формат — карточки */}
+          <div className="grid grid-cols-4 gap-2">
+            {(Object.keys(PRESETS) as ExportPreset[]).map((p) => {
+              const ok = support ? support[p] : true
+              const active = preset === p
+              return (
+                <button
+                  key={p}
+                  disabled={!ok || busy}
+                  onClick={() => setPreset(p)}
+                  title={ok ? PRESETS[p].label : 'Этот движок не умеет кодировать формат'}
+                  className={cn(
+                    'relative flex flex-col items-start gap-0.5 rounded-lg border px-2.5 py-2 text-left transition-colors',
+                    active ? 'border-primary bg-primary/12 ring-1 ring-primary' : 'border-border hover:border-foreground/30 hover:bg-accent/40',
+                    !ok && 'cursor-not-allowed opacity-40 hover:border-border hover:bg-transparent',
+                  )}
+                >
+                  <span className="flex w-full items-center gap-1 text-sm font-semibold">
+                    {CARDS[p].title}
+                    {PRESETS[p].hw ? (
+                      <Zap className="ml-auto size-3 text-amber-400" aria-label="аппаратно" />
+                    ) : (
+                      <Cpu className="ml-auto size-3 text-muted-foreground" aria-label="процессор" />
+                    )}
+                  </span>
+                  <span className="text-[10.5px] leading-tight text-muted-foreground">{ok ? CARDS[p].sub : 'недоступно'}</span>
+                </button>
+              )
+            })}
+          </div>
+
+          <div className="grid grid-cols-[96px_1fr] gap-x-3 gap-y-2.5 text-xs">
+            <Row label="Имя файла">
+              <div className="flex items-center gap-1.5">
+                <Input value={name} disabled={busy} onChange={(e) => setName(e.target.value)} className="h-8" />
+                <span className="shrink-0 text-muted-foreground">.{ext}</span>
+              </div>
+            </Row>
+
+            <Row label="Качество">
+              <div className="grid grid-cols-2 gap-2">
+                <Select value={quality} disabled={busy} onValueChange={(v) => setQuality(v as ExportQuality)}>
+                  <SelectTrigger className="h-8 w-full">
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent>
+                    {(Object.keys(QUALITY_LABEL) as ExportQuality[]).map((q) => (
+                      <SelectItem key={q} value={q}>
+                        {QUALITY_LABEL[q]}
+                      </SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+                <Select value={scale} disabled={busy} onValueChange={setScale}>
+                  <SelectTrigger className="h-8 w-full">
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent>
+                    {['1', '0.5', '0.25'].map((s) => (
+                      <SelectItem key={s} value={s}>
+                        {Math.round(project.width * +s)}×{Math.round(project.height * +s)}
+                      </SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+              </div>
+            </Row>
+
+            <Row label="Диапазон">
+              <div className="grid grid-cols-2 gap-1 rounded-md bg-muted p-0.5">
+                {(['all', 'sel'] as const).map((v) => (
+                  <button
+                    key={v}
+                    disabled={busy || (v === 'sel' && !hasSel)}
+                    onClick={() => setRange(v)}
+                    className={cn(
+                      'h-7 rounded-[5px] text-xs transition-colors disabled:opacity-40',
+                      range === v ? 'bg-background text-foreground shadow-sm' : 'text-muted-foreground hover:text-foreground',
+                    )}
+                  >
+                    {v === 'all' ? 'Весь проект' : 'Выделение / цикл'}
+                  </button>
+                ))}
+              </div>
+            </Row>
+
+            <Row label="Звук">
+              <label className="flex h-8 items-center gap-2">
+                <input type="checkbox" className="accent-primary" checked={audio} disabled={busy} onChange={(e) => setAudio(e.target.checked)} />
+                Включить аудио ({preset === 'vp9' ? 'Opus' : 'AAC'}, стерео)
+              </label>
+            </Row>
+          </div>
+
+          <div className="flex items-center justify-between rounded-md border bg-muted/40 px-3 py-2 text-[11px] text-muted-foreground">
+            <span className="font-tc text-foreground/85">{formatTimecode(dur, project.fps)}</span>
+            <span>{Math.round(dur * project.fps)} кадров</span>
+            <span>
+              {outW}×{outH}
+            </span>
+            <span>≈ {estMB < 1 ? estMB.toFixed(2) : estMB.toFixed(0)} МБ</span>
+          </div>
+
+          {busy && (
+            <div className="space-y-1.5">
+              <div className="h-1.5 overflow-hidden rounded-full bg-muted">
+                <div className="h-full bg-primary transition-[width]" style={{ width: `${progress.p * 100}%` }} />
+              </div>
+              <div className="flex justify-between text-[11px] text-muted-foreground tabular">
+                <span>
+                  Кадр {progress.frame} из {progress.total} · {Math.round(progress.p * 100)}%
+                </span>
+                <span>Осталось ≈ {progress.eta}</span>
+              </div>
+            </div>
+          )}
+        </div>
+
+        <DialogFooter className="mx-0 mb-0 rounded-b-xl border-t px-5 py-3">
+          {busy ? (
+            <Button variant="destructive" onClick={() => abort.current?.abort()}>
+              Отменить
+            </Button>
+          ) : (
+            <>
+              <Button variant="ghost" onClick={() => useEditor.setState({ renderOpen: false })}>
+                Закрыть
+              </Button>
+              <Button onClick={run} disabled={dur <= 0}>
+                Рендер
+              </Button>
+            </>
+          )}
+        </DialogFooter>
+    </>
+  )
+}
