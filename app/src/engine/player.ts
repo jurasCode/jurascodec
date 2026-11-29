@@ -5,6 +5,7 @@
 import { envAt, IDENTITY, isIdentity, motionAt } from "@/lib/automation"
 import { effectiveFades, fadeProgress } from "@/lib/fades"
 import { applyFxPixels, canvasFilterSupported } from "@/lib/pixelfx"
+import { imageObjectUrl } from "@/engine/media"
 import { mediaById, projectEnd, setCursor, useEditor } from '@/store/editor'
 import type { Fx, Generator, Motion, TLEvent, Track } from '@/store/types'
 
@@ -195,9 +196,11 @@ class Player {
     if (!m?.url) return null
     let img = this.images.get(mediaId)
     if (!img) {
-      img = new Image()
-      img.src = m.url
-      img.onload = () => this.requestRender()
+      // локальная копия в памяти: картинку с диска WebKit иначе считает «чужой» и запрещает её читать
+      const el = new Image()
+      el.onload = () => this.requestRender()
+      void imageObjectUrl(mediaId, m.url).then((u) => (el.src = u))
+      img = el
       this.images.set(mediaId, img)
     }
     return img

@@ -73,47 +73,106 @@ function once<T extends keyof HTMLMediaElementEventMap>(el: HTMLMediaElement, ev
   })
 }
 
-async function probeVideo(id: string, url: string) {
+/** Метаданные видео: длительность и размер кадра (быстро — только заголовок файла). */
+async function probeVideoMeta(id: string, url: string) {
   const v = document.createElement('video')
   v.muted = true
-  v.preload = 'auto'
+  v.preload = 'metadata'
   v.src = url
   await once(v, 'loadedmetadata')
-  const duration = v.duration
-  const width = v.videoWidth
-  const height = v.videoHeight
-  patchMedia(id, { duration, width, height, hasVideo: width > 0 })
-
-  // миниатюры: примерно одна на 2 секунды, не больше 40
-  const count = Math.max(1, Math.min(40, Math.ceil(duration / 2)))
-  const tw = 160
-  const th = Math.max(1, Math.round((tw * height) / Math.max(1, width)))
-  const canvas = document.createElement('canvas')
-  canvas.width = tw
-  canvas.height = th
-  const ctx = canvas.getContext('2d')!
-  const thumbs: { t: number; src: string }[] = []
-  for (let i = 0; i < count; i++) {
-    const t = Math.min(duration - 0.05, (i / count) * duration + 0.01)
-    v.currentTime = Math.max(0, t)
-    try {
-      await once(v, 'seeked', 5000)
-    } catch {
-      break
-    }
-    ctx.drawImage(v, 0, 0, tw, th)
-    thumbs.push({ t, src: canvas.toDataURL('image/jpeg', 0.7) })
-    if (i === 0 || i % 5 === 4) patchMedia(id, { thumbs: [...thumbs] })
-  }
-  patchMedia(id, { thumbs })
+  if (!Number.isFinite(v.duration) || v.duration <= 0) throw new Error('не удалось определить длительность видео')
+  patchMedia(id, { duration: v.duration, width: v.videoWidth, height: v.videoHeight, hasVideo: v.videoWidth > 0 })
   v.removeAttribute('src')
   v.load()
 }
 
+/** Миниатюры видео в фоне: примерно одна на 2 секунды, не больше 40. */
+async function probeVideoThumbs(id: string, url: string) {
+  const m = useEditor.getState().media.find((x) => x.id === id)
+  if (!m || !m.width) return
+  const v = document.createElement('video')
+  v.muted = true
+  v.preload = 'auto'
+  v.src = url
+  try {
+    await once(v, 'loadeddata')
+    const count = Math.max(1, Math.min(40, Math.ceil(m.duration / 2)))
+    const tw = 160
+    const th = Math.max(1, Math.round((tw * m.height) / Math.max(1, m.width)))
+    const canvas = document.createElement('canvas')
+    canvas.width = tw
+    canvas.height = th
+    const ctx = canvas.getContext('2d')!
+    const thumbs: { t: number; src: string }[] = []
+    for (let i = 0; i < count; i++) {
+      const t = Math.min(m.duration - 0.05, (i / count) * m.duration + 0.01)
+      v.currentTime = Math.max(0, t)
+      await once(v, 'seeked', 5000)
+      ctx.drawImage(v, 0, 0, tw, th)
+      thumbs.push({ t, src: canvas.toDataURL('image/jpeg', 0.7) })
+      if (i === 0 || i % 5 === 4) patchMedia(id, { thumbs: [...thumbs] })
+    }
+    patchMedia(id, { thumbs })
+  } catch {
+    /* без миниатюр — не ошибка */
+  } finally {
+    v.removeAttribute('src')
+    v.load()
+  }
+}
+
+/** Длительность аудио по заголовку файла. */
+async function probeAudioMeta(url: string) {
+  const a = document.createElement('audio')
+  a.preload = 'metadata'
+  a.src = url
+  await once(a, 'loadedmetadata')
+  const d = a.duration
+  a.removeAttribute('src')
+  a.load()
+  if (!Number.isFinite(d) || d <= 0) throw new Error('не удалось определить длительность звука')
+  return d
+}
+
+/** Есть ли в видеофайле звуковая дорожка — по заголовку контейнера, без декодирования. */
+async function videoHasAudio(url: string): Promise<boolean | null> {
+  try {
+    const { Input, UrlSource, ALL_FORMATS } = await import('mediabunny')
+    const input = new Input({ source: new UrlSource(url), formats: ALL_FORMATS })
+    const track = await input.getPrimaryAudioTrack()
+    input.dispose?.()
+    return !!track
+  } catch {
+    return null
+  }
+}
+
+// Картинки с диска WebKit считает «чужими» и не даёт читать их пиксели (миниатюры, эффекты, рендер).
+// Поэтому картинка загружается в память и используется локальная ссылка blob:.
+const imageUrls = new Map<string, Promise<string>>()
+export function imageObjectUrl(mediaId: string, url: string): Promise<string> {
+  let p = imageUrls.get(mediaId)
+  if (!p) {
+    p = fetch(url)
+      .then((r) => {
+        if (!r.ok) throw new Error(`файл недоступен (${r.status})`)
+        return r.blob()
+      })
+      .then((b) => URL.createObjectURL(b))
+    imageUrls.set(mediaId, p)
+    p.catch(() => imageUrls.delete(mediaId))
+  }
+  return p
+}
+
 async function probeImage(id: string, url: string) {
   const img = new Image()
-  img.src = url
-  await img.decode()
+  img.src = await imageObjectUrl(id, url)
+  try {
+    await img.decode()
+  } catch {
+    throw new Error('формат изображения не поддерживается')
+  }
   const tw = 160
   const th = Math.max(1, Math.round((tw * img.naturalHeight) / Math.max(1, img.naturalWidth)))
   const c = document.createElement('canvas')
@@ -127,7 +186,6 @@ async function probeImage(id: string, url: string) {
     status: 'ready',
   })
 }
-
 
 function newItem(id: string, name: string, kind: MediaKind, url: string, size: number, mime: string, path: string | null): MediaItem {
   return {
@@ -167,11 +225,15 @@ export async function importPaths(paths: string[]): Promise<string[]> {
   const sizes = await statPaths(paths)
   const ids: string[] = []
   const jobs: Promise<void>[] = []
+  const skipped: string[] = []
   paths.forEach((path, i) => {
     const size = sizes[i]
     const name = baseName(path)
     const kind = detectKind({ name, type: '' })
-    if (size === null || !kind) return
+    if (size === null || !kind) {
+      skipped.push(size === null ? `${name} — файл не найден` : `${name} — этот тип файлов не поддерживается`)
+      return
+    }
     const s = useEditor.getState()
     const existing = s.media.find((m) => m.path === path) ?? s.media.find((m) => m.status === 'offline' && m.name === name && m.size === size)
     const id = existing?.id ?? uid()
@@ -188,7 +250,13 @@ export async function importPaths(paths: string[]): Promise<string[]> {
     )
   })
   await Promise.all(jobs)
-  return ids
+  const failed = useEditor.getState().media.filter((m) => ids.includes(m.id) && m.status === 'error')
+  if (failed.length || skipped.length) {
+    const { toast } = await import('sonner')
+    for (const msg of skipped) toast.error('Файл не добавлен', { description: msg })
+    for (const m of failed) toast.error(`Не удалось добавить «${m.name}»`, { description: m.error ?? 'формат не поддерживается' })
+  }
+  return ids.filter((id) => !failed.some((m) => m.id === id))
 }
 
 /** Подключить офлайн-медиа к файлу по пути (проверка наличия выполняется заранее). */
@@ -219,22 +287,26 @@ export async function reconnectProjectMedia(): Promise<string[]> {
   return missing
 }
 
+/**
+ * Анализ файла. Медиа становится «готовым» сразу, как только известна длительность —
+ * его можно ставить на таймлайн; миниатюры и волновая форма дорисовываются в фоне.
+ */
 async function analyze(id: string, src: Source, kind: MediaKind, url: string) {
   try {
     if (kind === 'image') return await probeImage(id, url)
-    const peaksJob = computePeaks(src)
-    if (kind === 'video') await probeVideo(id, url)
-    const p = await peaksJob
     if (kind === 'audio') {
-      if (!p) throw new Error('decode failed')
-      patchMedia(id, { duration: p.duration, peaks: p.peaks, hasAudio: true, hasVideo: false, status: 'ready' })
-    } else {
-      // нет декодируемой аудиодорожки → видео без звука (для очень больших файлов считаем, что звук есть)
-      const hasAudio = p !== null || src.size > MAX_DECODE_BYTES
-      patchMedia(id, { peaks: p?.peaks ?? null, hasAudio, status: 'ready' })
+      const duration = await probeAudioMeta(url)
+      patchMedia(id, { duration, hasAudio: true, hasVideo: false, status: 'ready' })
+      void computePeaks(src).then((p) => p && patchMedia(id, { peaks: p.peaks }))
+      return
     }
-  } catch {
-    patchMedia(id, { status: 'error' })
+    await probeVideoMeta(id, url)
+    const hasAudio = (await videoHasAudio(url)) ?? true
+    patchMedia(id, { hasAudio, status: 'ready' })
+    void probeVideoThumbs(id, url)
+    if (hasAudio) void computePeaks(src).then((p) => p && patchMedia(id, { peaks: p.peaks }))
+  } catch (e) {
+    patchMedia(id, { status: 'error', error: e instanceof Error ? e.message : String(e) })
   }
 }
 

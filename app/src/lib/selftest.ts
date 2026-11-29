@@ -163,3 +163,61 @@ export async function runUpdateTest(dir: string) {
   }
   await write(`${dir}/updatetest.json`, new TextEncoder().encode(JSON.stringify(report, null, 2)))
 }
+
+/** Самопроверка импорта: каждый файл из папки — статус, тип, размещение на таймлайне. */
+export async function runMediaTest(dir: string) {
+  const { invoke } = await import('@tauri-apps/api/core')
+  const files = ['photo.png', 'photo.jpg', 'photo.heic', 'tone.wav', 'tone.m4a', 'tone.aiff'].map((f) => `${dir}/${f}`)
+  const out: Record<string, unknown> = {}
+  for (const f of files) {
+    newProject()
+    useEditor.setState({ media: [] })
+    const [id] = await importPaths([f])
+    const m = useEditor.getState().media.find((x) => x.id === id)
+    const video = useEditor.getState().doc.tracks.find((t) => t.kind === 'video')!
+    if (m?.status === 'ready') placeMedia(id, 0, video.id)
+    const s = useEditor.getState()
+    out[f.split('/').pop()!] = {
+      status: m?.status,
+      error: m?.error,
+      kind: m?.kind,
+      v: m?.hasVideo,
+      a: m?.hasAudio,
+      dur: m?.duration,
+      size: `${m?.width}x${m?.height}`,
+      thumbs: m?.thumbs.length,
+      events: s.doc.events.map((e) => `${e.kind}→${s.doc.tracks.find((t) => t.id === e.trackId)?.kind}`),
+    }
+  }
+  // фото в кадре превью: средняя яркость центра кадра
+  {
+    newProject()
+    useEditor.setState({ media: [] })
+    const [pid] = await importPaths([`${dir}/photo.png`])
+    placeMedia(pid, 0)
+    const { player } = await import('@/engine/player')
+    player.render(document.createElement('canvas'), { time: 0.5, size: { w: 160, h: 90 } })
+    await new Promise((r) => setTimeout(r, 500)) // картинка загружается в память асинхронно
+    const c = document.createElement('canvas')
+    player.render(c, { time: 0.5, size: { w: 160, h: 90 } })
+    const d = c.getContext('2d')!.getImageData(40, 20, 80, 50).data
+    let sum = 0
+    for (let i = 0; i < d.length; i += 4) sum += d[i] + d[i + 1] + d[i + 2]
+    out.photoInPreview = { brightness: +(sum / (d.length / 4) / 3).toFixed(1) }
+  }
+  // новые дорожки при размещении выше/ниже
+  {
+    newProject()
+    useEditor.setState({ media: [] })
+    const [vid] = await importPaths([`${dir}/photo.jpg`])
+    const [aid] = await importPaths([`${dir}/tone.wav`])
+    placeMedia(vid, 0, 'new:top')
+    placeMedia(aid, 0, 'new:bottom')
+    placeMedia(vid, 3, 'new:bottom')
+    const s = useEditor.getState()
+    out.newTracks = s.doc.tracks.map((t) => `${t.kind}:${s.doc.events.filter((e) => e.trackId === t.id).length}`).join(' | ')
+  }
+  await invoke('save_file', new TextEncoder().encode(JSON.stringify(out, null, 2)), {
+    headers: { 'x-path': encodeURIComponent(`${dir}/mediatest.json`) },
+  })
+}

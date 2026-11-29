@@ -373,8 +373,26 @@ export function setAllTrackHeights(delta: number | 'reset') {
   }))
 }
 
-/** Найти дорожку нужного типа или создать её. */
+/** Куда вставлять новую дорожку при перетаскивании выше/ниже существующих. */
+export type NewTrackWhere = 'new:top' | 'new:bottom'
+
+/**
+ * Вставить новую дорожку рядом с дорожками того же типа:
+ * видео сверху — в самый верх, видео снизу — после последней видеодорожки,
+ * аудио сверху — перед первой аудиодорожкой, аудио снизу — в самый низ.
+ */
+export function insertTrackDoc(d: Doc, kind: TrackKind, where: NewTrackWhere): { doc: Doc; id: string } {
+  const t = makeTrack(kind, d.tracks.length)
+  const idxs = d.tracks.map((x, i) => (x.kind === kind ? i : -1)).filter((i) => i >= 0)
+  let at: number
+  if (where === 'new:top') at = kind === 'video' ? 0 : (idxs[0] ?? d.tracks.length)
+  else at = kind === 'video' ? (idxs.length ? idxs[idxs.length - 1] + 1 : 0) : d.tracks.length
+  return { doc: { ...d, tracks: [...d.tracks.slice(0, at), t, ...d.tracks.slice(at)] }, id: t.id }
+}
+
+/** Найти дорожку нужного типа или создать её (preferId = 'new:top' / 'new:bottom' — всегда новая). */
 function ensureTrack(d: Doc, kind: TrackKind, preferId?: string | null): { doc: Doc; id: string } {
+  if (preferId === 'new:top' || preferId === 'new:bottom') return insertTrackDoc(d, kind, preferId)
   const pref = d.tracks.find((t) => t.id === preferId && t.kind === kind)
   if (pref) return { doc: d, id: pref.id }
   const any = d.tracks.find((t) => t.kind === kind)
@@ -399,14 +417,14 @@ export function placeMedia(mediaId: string, at: number, trackId?: string | null,
     let d = d0
     const target = d.tracks.find((t) => t.id === trackId)
     if (m.hasVideo || m.kind === 'image') {
-      const r = ensureTrack(d, 'video', target?.kind === 'video' ? target.id : null)
+      const r = ensureTrack(d, 'video', trackId?.startsWith('new:') ? trackId : target?.kind === 'video' ? target.id : null)
       d = r.doc
       const e = makeEvent({ trackId: r.id, kind: 'video', mediaId, name: m.name, start, length: len, groupId, offset })
       created.push(e.id)
       d = { ...d, events: [...d.events, e] }
     }
     if (m.hasAudio) {
-      const r = ensureTrack(d, 'audio', target?.kind === 'audio' ? target.id : null)
+      const r = ensureTrack(d, 'audio', trackId?.startsWith('new:') ? trackId : target?.kind === 'audio' ? target.id : null)
       d = r.doc
       const e = makeEvent({ trackId: r.id, kind: 'audio', mediaId, name: m.name, start, length: len, groupId, offset })
       created.push(e.id)

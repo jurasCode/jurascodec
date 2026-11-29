@@ -18,6 +18,7 @@ export interface MediaItem {
   peaks: Float32Array | null // абсолютные пики, peaksRate значений в секунду
   peaksRate: number
   status: 'loading' | 'ready' | 'error' | 'offline'
+  error?: string // причина, если файл не удалось прочитать
 }
 
 export type GeneratorType = 'solid' | 'gradient' | 'text' | 'checker' | 'bars' | 'noise'

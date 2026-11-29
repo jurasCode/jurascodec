@@ -39,8 +39,10 @@ function boot() {
   void connectNativeEvents()
   // самопроверка рендера в настольной версии: #selftest=/путь
   const st = decodeURIComponent(location.hash).match(/^#selftest=(.+)$/)
-  if (st || location.hash.includes("updatetest")) useEditor.setState({ startOpen: false })
+  if (st || location.hash.includes("updatetest") || location.hash.includes("mediatest")) useEditor.setState({ startOpen: false })
   if (st) void import("@/lib/selftest").then((m) => m.runSelfTest(st[1]))
+  const mt = decodeURIComponent(location.hash).match(/^#mediatest=(.+)$/)
+  if (mt) void import("@/lib/selftest").then((m) => m.runMediaTest(mt[1]))
   const ut = decodeURIComponent(location.hash).match(/^#updatetest=(.+)$/)
   if (ut) void import("@/lib/selftest").then((m) => m.runUpdateTest(ut[1]))
   else if (!st) setTimeout(() => void autoCheckUpdates(), 4000)

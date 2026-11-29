@@ -23,6 +23,7 @@ import {
   expandGroups,
   insertMarker,
   insertTrack,
+  insertTrackDoc,
   liveUpdate,
   placeGenerator,
   placeMedia,
@@ -38,6 +39,7 @@ import {
   zoom,
 } from '@/store/editor'
 import type { FxType, TLEvent, TransitionType } from '@/store/types'
+import type { NewTrackWhere } from '@/store/editor'
 import { EDGE_PX, EventView } from './EventView'
 import { EnvelopeLayer } from "./EnvelopeLayer"
 import { Ruler } from './Ruler'
@@ -62,6 +64,7 @@ export function Timeline() {
   const content = useRef<HTMLDivElement>(null)
   const [view, setView] = useState({ left: 0, width: 1200 })
   const [snapT, setSnapT] = useState<number | null>(null)
+  const [newTrackHint, setNewTrackHint] = useState<NewTrackWhere | null>(null)
   const [ctxEvent, setCtxEvent] = useState<string | null>(null)
   const zoomAnchor = useRef<{ t: number; offset: number } | null>(null)
   const prevPps = useRef(pps)
@@ -95,6 +98,16 @@ export function Timeline() {
       y -= tracks[i].height
     }
     return -1
+  }, [])
+
+  /** Над первой дорожкой — 'new:top', под последней — 'new:bottom', иначе null. */
+  const newTrackZone = useCallback((clientY: number): NewTrackWhere | null => {
+    const r = content.current!.getBoundingClientRect()
+    const y = clientY - r.top - RULER_H
+    const total = get().doc.tracks.reduce((a, t) => a + t.height, 0)
+    if (y < 0) return 'new:top'
+    if (y >= total) return 'new:bottom'
+    return null
   }, [])
 
   // ------------------------------------------------------------ прокрутка и масштаб
@@ -188,7 +201,7 @@ export function Timeline() {
       if (x < r.left + HEADER_W || x > r.right || y < r.top || y > r.bottom) return
       let at = Math.max(0, timeAt(x))
       const ti = trackAt(y)
-      const trackId = ti >= 0 ? get().doc.tracks[ti].id : null
+      const trackId = ti >= 0 ? get().doc.tracks[ti].id : newTrackZone(y)
       for (const id of ids) {
         const m = get().media.find((mm) => mm.id === id)
         if (m?.status !== "ready") continue
@@ -198,7 +211,7 @@ export function Timeline() {
     }
     window.addEventListener("jc:native-drop", onNative)
     return () => window.removeEventListener("jc:native-drop", onNative)
-  }, [timeAt, trackAt])
+  }, [timeAt, trackAt, newTrackZone])
 
   // ------------------------------------------------------------ привязка
 
@@ -244,6 +257,7 @@ export function Timeline() {
     }
     const pts = snapPoints(ids)
     let moved = false
+    let newTrack: NewTrackWhere | null = null
     beginGesture()
 
     const onMove = (pe: PointerEvent) => {
@@ -267,7 +281,10 @@ export function Timeline() {
           }
         }
         const ti = trackAt(pe.clientY)
-        let dTrack = ti >= 0 ? ti - ti0 : 0
+        // выше первой / ниже последней дорожки — после отпускания будет создана новая дорожка
+        newTrack = newTrackZone(pe.clientY)
+        setNewTrackHint(newTrack)
+        let dTrack = ti >= 0 && !newTrack ? ti - ti0 : 0
         const idx = (x: TLEvent) => tracks.findIndex((t) => t.id === x.trackId)
         const same = evs.filter((x) => x.kind === e0.kind)
         if (dTrack && !same.every((x) => tracks[idx(x) + dTrack]?.kind === x.kind)) dTrack = 0
@@ -337,6 +354,15 @@ export function Timeline() {
       window.removeEventListener('pointermove', onMove)
       window.removeEventListener('pointerup', onUp)
       setSnapT(null)
+      setNewTrackHint(null)
+      if (moved && mode === 'move' && newTrack) {
+        const where = newTrack
+        liveUpdate((d) => {
+          const r = insertTrackDoc(d, e0.kind, where)
+          return { ...r.doc, events: r.doc.events.map((x) => (ids.has(x.id) && x.kind === e0.kind ? { ...x, trackId: r.id } : x)) }
+        })
+        useEditor.setState({ selectedTrackId: get().doc.tracks.find((t) => get().doc.events.some((x) => x.id === e0.id && x.trackId === t.id))?.id ?? null })
+      }
       const labels: Record<DragMode, string> = {
         move: 'Перемещение',
         'trim-start': 'Обрезка начала',
@@ -462,7 +488,8 @@ export function Timeline() {
     const dt = ev.dataTransfer
     const t = Math.max(0, timeAt(ev.clientX))
     const ti = trackAt(ev.clientY)
-    const trackId = ti >= 0 ? get().doc.tracks[ti].id : null
+    const trackId = ti >= 0 ? get().doc.tracks[ti].id : newTrackZone(ev.clientY)
+    setNewTrackHint(null)
     const evEl = (ev.target as HTMLElement).closest<HTMLElement>('[data-event-id]')
     const target = evEl ? get().doc.events.find((x) => x.id === evEl.dataset.eventId) : undefined
 
@@ -542,7 +569,13 @@ export function Timeline() {
               if (accepts(e.dataTransfer)) {
                 e.preventDefault()
                 e.dataTransfer.dropEffect = 'copy'
+                const fx = e.dataTransfer.types.includes(DND.fx) || e.dataTransfer.types.includes(DND.transition)
+                const z = fx ? null : newTrackZone(e.clientY)
+                if (z !== newTrackHint) setNewTrackHint(z)
               }
+            }}
+            onDragLeave={(e) => {
+              if (!e.currentTarget.contains(e.relatedTarget as Node)) setNewTrackHint(null)
             }}
             onDrop={onDrop}
             onContextMenu={onContextMenu}
@@ -586,6 +619,17 @@ export function Timeline() {
                 <MarkerLines pps={pps} />
                 {snapT !== null && <div className="absolute inset-y-0 w-px bg-sky-300" style={{ left: snapT * pps }} />}
               </div>
+              {newTrackHint && (
+                <div
+                  className="pointer-events-none absolute right-0 z-[22] flex items-center"
+                  style={{ left: HEADER_W, top: newTrackHint === 'new:top' ? RULER_H : RULER_H + tracksH, transform: 'translateY(-50%)' }}
+                >
+                  <div className="h-0.5 flex-1 bg-primary shadow-[0_0_8px_var(--color-primary)]" />
+                  <span className="sticky right-2 ml-2 rounded bg-primary px-1.5 py-0.5 text-[10px] font-medium text-primary-foreground">
+                    Новая дорожка
+                  </span>
+                </div>
+              )}
               <CursorLine pps={pps} height={RULER_H + tracksH} viewLeft={view.left} />
             </div>
           </div>

@@ -128,7 +128,8 @@ pub fn run() {
                 // JC_SELFTEST=/папка — самопроверка рендера, JC_UPDATETEST=/папка — обновлений (app/src/lib/selftest.ts)
                 let test = std::env::var("JC_SELFTEST")
                     .map(|d| format!("selftest={d}"))
-                    .or_else(|_| std::env::var("JC_UPDATETEST").map(|d| format!("updatetest={d}")));
+                    .or_else(|_| std::env::var("JC_UPDATETEST").map(|d| format!("updatetest={d}")))
+                    .or_else(|_| std::env::var("JC_MEDIATEST").map(|d| format!("mediatest={d}")));
                 if let Ok(hash) = test {
                     let js = format!(
                         "location.hash = {}; location.reload()",
