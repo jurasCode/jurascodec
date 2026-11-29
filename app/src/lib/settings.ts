@@ -23,6 +23,8 @@ export interface Settings {
   newProject: NewProjectPrefs
   updateUrl: string | null
   autoUpdate: boolean
+  /** автосохранение в файл проекта, минуты (0 — выключено) */
+  fileAutosaveMinutes: number
 }
 
 const DEFAULTS: Settings = {
@@ -30,6 +32,7 @@ const DEFAULTS: Settings = {
   newProject: { orientation: 'horizontal', res: 1, fps: 30 },
   updateUrl: null,
   autoUpdate: true,
+  fileAutosaveMinutes: 5,
 }
 
 let data: Settings = structuredClone(DEFAULTS)

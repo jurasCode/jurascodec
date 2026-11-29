@@ -55,6 +55,7 @@ pub fn run() {
         .plugin(tauri_plugin_updater::Builder::new().build())
         .manage(updates::Pending::default())
         .manage(files::PendingOpen::default())
+        .manage(files::QuitAllowed::default())
         .invoke_handler(tauri::generate_handler![
             app_version,
             save_file,
@@ -68,7 +69,9 @@ pub fn run() {
             files::locate_files,
             files::app_file_read,
             files::app_file_write,
-            files::app_file_remove
+            files::app_file_remove,
+            files::rotate_backups,
+            files::quit_app
         ])
         .setup(|app| {
             let handle = app.handle();
@@ -143,6 +146,17 @@ pub fn run() {
         .build(tauri::generate_context!())
         .expect("не удалось запустить JurasCodec")
         .run(|app, event| {
+            // ⌘Q и закрытие окна: сначала интерфейс спрашивает про несохранённые изменения
+            if let tauri::RunEvent::ExitRequested { api, .. } = &event {
+                let allowed = app
+                    .try_state::<files::QuitAllowed>()
+                    .map(|s| s.0.load(std::sync::atomic::Ordering::SeqCst))
+                    .unwrap_or(true);
+                if !allowed {
+                    api.prevent_exit();
+                    let _ = app.emit("quit-requested", ());
+                }
+            }
             // macOS: двойной щелчок по .jcproj или перетаскивание на значок в Dock
             #[cfg(target_os = "macos")]
             if let tauri::RunEvent::Opened { urls } = event {

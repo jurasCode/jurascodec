@@ -3,6 +3,8 @@ import {
   MenubarCheckboxItem,
   MenubarContent,
   MenubarItem,
+  MenubarRadioGroup,
+  MenubarRadioItem,
   MenubarMenu,
   MenubarSeparator,
   MenubarShortcut,
@@ -11,7 +13,9 @@ import {
   MenubarSubTrigger,
   MenubarTrigger,
 } from '@/components/ui/menubar'
+import { useState } from 'react'
 import { commandById, shortcutOf } from '@/lib/hotkeys'
+import { getSetting, setSetting } from '@/lib/settings'
 import { useEditor } from '@/store/editor'
 import { placeGenerator } from '@/store/editor'
 import type { EditorState } from '@/store/editor'
@@ -35,6 +39,33 @@ function Check({ flag, label, cmd }: { flag: Flag; label: string; cmd?: string }
       {label}
       {cmd && <MenubarShortcut>{shortcutOf(cmd)}</MenubarShortcut>}
     </MenubarCheckboxItem>
+  )
+}
+
+/** Параметры → Автосохранение в файл проекта: выкл / 1 / 5 / 10 / 15 минут. */
+function AutosaveMenu() {
+  const [min, setMin] = useState(() => getSetting('fileAutosaveMinutes'))
+  return (
+    <MenubarSub>
+      <MenubarSubTrigger>Автосохранение в файл: {min ? `${min} мин` : 'выкл'}</MenubarSubTrigger>
+      <MenubarSubContent>
+        <MenubarRadioGroup
+          value={String(min)}
+          onValueChange={(v) => {
+            setMin(+v)
+            setSetting('fileAutosaveMinutes', +v)
+          }}
+        >
+          {[0, 1, 5, 10, 15].map((m) => (
+            <MenubarRadioItem key={m} value={String(m)}>
+              {m ? `Каждые ${m} мин` : 'Выключено'}
+            </MenubarRadioItem>
+          ))}
+        </MenubarRadioGroup>
+        <MenubarSeparator />
+        <MenubarItem disabled>Резервных копий при сохранении: 2</MenubarItem>
+      </MenubarSubContent>
+    </MenubarSub>
   )
 }
 
@@ -193,6 +224,8 @@ export function AppMenuBar() {
           <Check flag="loop" label="Циклическое воспроизведение" cmd="play.loop" />
           <MenubarSeparator />
           <Check flag="wheelZoom" label="Колесо мыши масштабирует таймлайн" />
+          <MenubarSeparator />
+          <AutosaveMenu />
         </MenubarContent>
       </MenubarMenu>
 

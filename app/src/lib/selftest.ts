@@ -107,8 +107,26 @@ export async function runSelfTest(dir: string) {
       placeMedia(mid, 0)
       useEditor.setState({ projectPath: `${dir}/test.jcproj` })
       step(`сохранение: ${await saveProject()}`)
+      {
+        const { invoke } = await import('@tauri-apps/api/core')
+        const { markClean } = await import('@/lib/dirty')
+        markClean()
+        const st = useEditor.getState
+        placeGenerator({ type: 'solid', color: '#000', color2: '#000', text: '' }, 'изм', 5)
+        const dirtyAfterEdit = st().dirty
+        await saveProject()
+        const cleanAfterSave = !st().dirty
+        placeGenerator({ type: 'solid', color: '#111', color2: '#000', text: '' }, 'изм2', 6)
+        await saveProject()
+        placeGenerator({ type: 'solid', color: '#222', color2: '#000', text: '' }, 'изм3', 7)
+        await saveProject()
+        const b = await invoke<(number | null)[]>('stat_paths', {
+          paths: [1, 2, 3].map((n) => `${dir}/test.backup${n}.jcproj`),
+        })
+        step(`изменения: после правки dirty=${dirtyAfterEdit}, после сохранения чисто=${cleanAfterSave}; копии: ${b.map((x) => (x === null ? '—' : 'есть')).join(', ')}`)
+      }
       newProject()
-      await openProjectPath(`${dir}/test.jcproj`)
+      await openProjectPath(`${dir}/test.jcproj`, { confirmed: true })
       const after = useEditor.getState()
       step(`открытие: событий ${after.doc.events.length}, медиа ${after.media.map((x) => x.status).join(',')}, пропавших ${after.missingMedia.length}`)
       // тест не должен оставлять следов в недавних проектах и автосохранении

@@ -3,6 +3,7 @@ import { invoke } from '@tauri-apps/api/core'
 import { open, save } from '@tauri-apps/plugin-dialog'
 import { toast } from 'sonner'
 import { reconnectProjectMedia } from '@/engine/media'
+import { confirmDiscard, markClean } from '@/lib/dirty'
 import { getSetting, readAppFile, setSetting, writeAppFile, type RecentProject } from '@/lib/settings'
 import { appVersion } from '@/lib/updates'
 import { load, PROJECT_EXT, serialize, useEditor, type ProjectFile } from '@/store/editor'
@@ -36,8 +37,14 @@ const baseName = (p: string) => (p.split('/').pop() ?? p).replace(new RegExp(`\\
 
 // ---------------------------------------------------------------- сохранение
 
-/** Сохранить проект: ⌘S перезаписывает текущий файл, ⌘⇧S спрашивает путь. */
-export async function saveProject(saveAs = false): Promise<boolean> {
+export const BACKUPS_KEEP = 2
+
+/**
+ * Сохранить проект: ⌘S перезаписывает текущий файл, ⌘⇧S спрашивает путь.
+ * Перед перезаписью предыдущая версия уходит в резервную копию «Имя.backup1.jcproj»
+ * (хранится 2 копии: при появлении новой самая старая удаляется).
+ */
+export async function saveProject(saveAs = false, opts: { auto?: boolean } = {}): Promise<boolean> {
   const file = serialize(await appVersion())
   try {
     let path = useEditor.getState().projectPath
@@ -52,12 +59,18 @@ export async function saveProject(saveAs = false): Promise<boolean> {
       useEditor.setState((s) => ({ project: { ...s.project, name } }))
       file.project = { ...file.project, name }
     }
+    const saved = useEditor.getState()
+    await invoke('rotate_backups', { path, keep: BACKUPS_KEEP })
     await invoke('save_file', new TextEncoder().encode(JSON.stringify(file, null, 2)), {
       headers: { 'x-path': encodeURIComponent(path) },
     })
-    useEditor.setState({ projectPath: path, lastAction: 'Проект сохранён' })
+    // «чистым» считается именно то состояние, что записано (правки во время записи остаются несохранёнными)
+    const now = useEditor.getState()
+    useEditor.setState({ projectPath: path, lastAction: opts.auto ? 'Автосохранение' : 'Проект сохранён' })
+    if (now.doc === saved.doc && now.project.name === saved.project.name) markClean()
     addRecent(path, file)
-    toast.success('Проект сохранён', { description: path })
+    if (opts.auto) toast('Проект автосохранён', { description: path, duration: 2000 })
+    else toast.success('Проект сохранён', { description: path })
     return true
   } catch (e) {
     toast.error(`Не удалось сохранить проект: ${String(e)}`)
@@ -73,12 +86,14 @@ async function afterLoad() {
   if (missing.length) useEditor.setState({ missingMedia: missing })
 }
 
-export async function openProjectPath(path: string): Promise<boolean> {
+export async function openProjectPath(path: string, opts: { confirmed?: boolean } = {}): Promise<boolean> {
+  if (!opts.confirmed && !(await confirmDiscard('открыть другой проект'))) return false
   try {
     const file = JSON.parse(await invoke<string>('read_text', { path })) as ProjectFile
     load(file, path)
     addRecent(path, file)
     useEditor.setState({ startOpen: false, startCancelable: false })
+    markClean()
     await afterLoad()
     return true
   } catch (e) {
@@ -89,8 +104,9 @@ export async function openProjectPath(path: string): Promise<boolean> {
 
 /** Диалог «Открыть проект…». */
 export async function openProject() {
+  if (!(await confirmDiscard('открыть другой проект'))) return
   const p = await open({ multiple: false, filters: [{ name: 'Проект JurasCodec', extensions: [PROJECT_EXT] }] })
-  if (typeof p === 'string') await openProjectPath(p)
+  if (typeof p === 'string') await openProjectPath(p, { confirmed: true })
 }
 
 // ---------------------------------------------------------------- автосохранение
@@ -133,9 +149,31 @@ export async function restoreAutosave(): Promise<boolean> {
     const file = JSON.parse(autosaveText) as ProjectFile & { path?: string | null }
     load(file, file.path ?? null)
     useEditor.setState({ startOpen: false, startCancelable: false })
+    markClean()
+    // восстановленная работа не сохранена в файл проекта
+    useEditor.setState({ dirty: true })
     await afterLoad()
     return true
   } catch {
     return false
   }
+}
+
+// ---------------------------------------------------------------- автосохранение в файл проекта
+
+/** Каждые N минут (Параметры → Автосохранение) сохранять изменённый проект в его файл. */
+export function startFileAutosave() {
+  let last = Date.now()
+  window.setInterval(() => {
+    const min = getSetting('fileAutosaveMinutes')
+    const s = useEditor.getState()
+    if (!min || !s.dirty || !s.projectPath || s.startOpen || s.playing || s.gestureStart) return
+    if (Date.now() - last < min * 60_000) return
+    last = Date.now()
+    void saveProject(false, { auto: true })
+  }, 15_000)
+  // отсчёт интервала — от последнего сохранения
+  useEditor.subscribe((s, p) => {
+    if (p.dirty && !s.dirty) last = Date.now()
+  })
 }

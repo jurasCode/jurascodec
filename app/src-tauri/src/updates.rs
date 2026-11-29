@@ -71,7 +71,9 @@ pub async fn install_update(app: AppHandle, pending: State<'_, Pending>) -> Resu
         .map_err(|e| format!("не удалось установить обновление: {e}"))
 }
 
+/// Перезапуск после установки обновления (вопрос о сохранении задаётся до установки).
 #[tauri::command]
-pub fn restart_app(app: AppHandle) {
+pub fn restart_app(app: AppHandle, allowed: State<'_, crate::files::QuitAllowed>) {
+    allowed.0.store(true, std::sync::atomic::Ordering::SeqCst);
     app.restart();
 }

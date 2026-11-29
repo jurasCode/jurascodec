@@ -4,6 +4,7 @@ import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { ScrollArea } from '@/components/ui/scroll-area'
 import { invoke } from '@tauri-apps/api/core'
+import { markClean } from '@/lib/dirty'
 import { getSetting, setSetting } from '@/lib/settings'
 import { autosaveInfo, getRecents, openProject, openProjectPath, removeRecent, restoreAutosave, type RecentProject } from '@/lib/projectFile'
 import { cn } from '@/lib/utils'
@@ -78,6 +79,7 @@ function StartPanel() {
   const create = () => {
     setSetting('newProject', prefs)
     newProject({ name: name.trim() || 'Без названия', width: res.w, height: res.h, fps: prefs.fps })
+    markClean()
     useEditor.setState({ startOpen: false, startCancelable: false })
   }
 

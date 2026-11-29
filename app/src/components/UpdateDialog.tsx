@@ -143,7 +143,12 @@ function UpdatePanel() {
 
       <DialogFooter>
         {phase.k === 'ready' ? (
-          <Button onClick={() => void restartApp()}>
+          <Button
+            onClick={async () => {
+              const { confirmDiscard } = await import('@/lib/dirty')
+              if (await confirmDiscard('перезапустить программу')) void restartApp()
+            }}
+          >
             <RefreshCw /> Перезапустить
           </Button>
         ) : phase.k === 'available' ? (

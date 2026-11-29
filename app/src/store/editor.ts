@@ -107,6 +107,8 @@ export interface EditorState {
   aboutOpen: boolean
   updateOpen: boolean
   startOpen: boolean
+  dirty: boolean
+  savePrompt: { action: string; resolve: (a: 'save' | 'discard' | 'cancel') => void } | null
   startCancelable: boolean
   projectPath: string | null
   projectCreated: string | null
@@ -162,6 +164,8 @@ export const useEditor = create<EditorState>(() => ({
   aboutOpen: false,
   updateOpen: false,
   startOpen: true,
+  dirty: false,
+  savePrompt: null,
   startCancelable: false,
   projectPath: null,
   projectCreated: null,

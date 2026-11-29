@@ -61,7 +61,10 @@ const gridStep = () => {
 
 export const commands: Command[] = [
   // ---------------------------------------------------------------- проект
-  { id: "project.new", label: "Новый проект…", group: "Проект", keys: ["mod+KeyN"], run: () => useEditor.setState({ startOpen: true, startCancelable: true }) },
+  { id: "project.new", label: "Новый проект…", group: "Проект", keys: ["mod+KeyN"], run: async () => {
+    const { confirmDiscard } = await import("@/lib/dirty")
+    if (await confirmDiscard("создать новый проект")) useEditor.setState({ startOpen: true, startCancelable: true })
+  } },
   { id: 'project.open', label: 'Открыть проект…', group: 'Проект', keys: ['mod+KeyO'], run: () => void openProject() },
   { id: 'project.save', label: 'Сохранить проект', group: 'Проект', keys: ['mod+KeyS'], run: () => saveProject() },
   { id: 'project.saveAs', label: 'Сохранить как…', group: 'Проект', keys: ['mod+shift+KeyS'], run: () => saveProject(true) },

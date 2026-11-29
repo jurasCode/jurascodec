@@ -120,3 +120,35 @@ pub fn app_file_remove(app: tauri::AppHandle, name: String) -> Result<(), String
     let _ = std::fs::remove_file(p);
     Ok(())
 }
+
+/// Резервные копии перед перезаписью проекта: «Имя.backup1.jcproj» — предыдущая версия,
+/// «Имя.backup2.jcproj» — позапрошлая. Хранится не больше `keep` копий: самая старая удаляется.
+#[tauri::command]
+pub fn rotate_backups(path: String, keep: u32) -> Result<u32, String> {
+    let src = Path::new(&path);
+    if !src.is_file() || keep == 0 {
+        return Ok(0);
+    }
+    let stem = src.file_stem().map(|s| s.to_string_lossy().to_string()).unwrap_or_default();
+    let ext = src.extension().map(|s| s.to_string_lossy().to_string()).unwrap_or_default();
+    let dir = src.parent().unwrap_or(Path::new("."));
+    let backup = |n: u32| dir.join(format!("{stem}.backup{n}.{ext}"));
+    let _ = std::fs::remove_file(backup(keep));
+    for n in (1..keep).rev() {
+        if backup(n).exists() {
+            std::fs::rename(backup(n), backup(n + 1)).map_err(|e| e.to_string())?;
+        }
+    }
+    std::fs::copy(src, backup(1)).map_err(|e| format!("не удалось создать резервную копию: {e}"))?;
+    Ok((1..=keep).filter(|n| backup(*n).exists()).count() as u32)
+}
+
+/// Разрешение на выход после того, как интерфейс спросил про несохранённые изменения.
+#[derive(Default)]
+pub struct QuitAllowed(pub std::sync::atomic::AtomicBool);
+
+#[tauri::command]
+pub fn quit_app(app: tauri::AppHandle, allowed: tauri::State<'_, QuitAllowed>) {
+    allowed.0.store(true, std::sync::atomic::Ordering::SeqCst);
+    app.exit(0);
+}

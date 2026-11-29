@@ -18,7 +18,9 @@ import { MissingMediaDialog } from "@/components/MissingMediaDialog"
 import { StartScreen } from "@/components/StartScreen"
 import { autoCheckUpdates } from "@/lib/updates"
 import { useGlobalHotkeys } from '@/hooks/useGlobalHotkeys'
-import { startAutosave } from "@/lib/projectFile"
+import { startAutosave, startFileAutosave } from "@/lib/projectFile"
+import { connectQuitGuard, markClean, startDirtyTracking } from "@/lib/dirty"
+import { SavePromptDialog } from "@/components/SavePromptDialog"
 import { connectNativeEvents } from "@/lib/nativeEvents"
 import { newProject, useEditor } from "@/store/editor"
 import { connectNative } from "@/lib/native"
@@ -28,7 +30,11 @@ function boot() {
   if (booted) return
   booted = true
   newProject()
+  markClean()
+  startDirtyTracking()
   startAutosave()
+  startFileAutosave()
+  void connectQuitGuard()
   void connectNative()
   void connectNativeEvents()
   // самопроверка рендера в настольной версии: #selftest=/путь
@@ -87,6 +93,7 @@ export default function App() {
       <UpdateDialog />
       <MissingMediaDialog />
       <StartScreen />
+      <SavePromptDialog />
       <Toaster position="bottom-right" />
     </TooltipProvider>
   )
