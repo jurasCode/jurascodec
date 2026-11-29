@@ -49,7 +49,8 @@
       "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDE2M0Y5RTUzNDJENEY4NjcKUldSbitOUkNVNTQvRm42OUUwNHR6WTZrclRHM0ZGNklaK1ZlOW82Z1BTeXU2OVdST08yR1R5R2QK",
       "endpoints": [
         "https://github.com/jurasCode/jurascodec/releases/latest/download/latest.json"
-      ]
+      ],
+      "dangerousInsecureTransportProtocol": true
     }
   }
 }

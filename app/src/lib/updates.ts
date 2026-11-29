@@ -14,8 +14,21 @@ const AUTO_KEY = 'jurascodec.autoUpdate'
 /** Адрес манифеста по умолчанию — последний релиз на GitHub. Для локальных тестов: http://localhost:8787/latest.json */
 export const DEFAULT_UPDATE_URL = 'https://github.com/jurasCode/jurascodec/releases/latest/download/latest.json'
 
-export const getUpdateUrl = () => localStorage.getItem(URL_KEY) || DEFAULT_UPDATE_URL
-export const setUpdateUrl = (u: string) => localStorage.setItem(URL_KEY, u.trim())
+// адрес тестового сервера, который сохранялся в ранних сборках, — сбрасываем на GitHub
+const LEGACY_URLS = ['http://localhost:8787/latest.json']
+
+export function getUpdateUrl() {
+  const saved = localStorage.getItem(URL_KEY)
+  if (!saved || LEGACY_URLS.includes(saved)) return DEFAULT_UPDATE_URL
+  return saved
+}
+
+/** Сохраняется только адрес, отличный от стандартного. */
+export function setUpdateUrl(u: string) {
+  const v = u.trim()
+  if (!v || v === DEFAULT_UPDATE_URL) localStorage.removeItem(URL_KEY)
+  else localStorage.setItem(URL_KEY, v)
+}
 export const getAutoCheck = () => localStorage.getItem(AUTO_KEY) !== '0'
 export const setAutoCheck = (v: boolean) => localStorage.setItem(AUTO_KEY, v ? '1' : '0')
 

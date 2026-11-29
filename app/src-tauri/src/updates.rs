@@ -35,6 +35,8 @@ pub async fn check_update(app: AppHandle, pending: State<'_, Pending>, url: Stri
     if endpoint.scheme() != "https" && !is_local(&endpoint) {
         return Err("адрес обновлений должен быть https (http разрешён только для localhost)".into());
     }
+    // http допускается только для localhost (проверено выше); флаг dangerousInsecureTransportProtocol
+    // в tauri.conf.json нужен плагину, остальные адреса отсекает проверка на https.
     let updater = app
         .updater_builder()
         .endpoints(vec![endpoint])
