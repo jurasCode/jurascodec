@@ -27,6 +27,7 @@ ls -lh "$OUT"
 # публикация на GitHub Releases (пропустить: PUBLISH=0)
 if [ "${PUBLISH:-1}" = "1" ]; then
   GH="${GH_BIN:-$(command -v gh || echo "$HOME/.local/bin/gh")}"
+  git add -A && git commit -q -m "Релиз $VERSION" || true
   git tag -f "v$VERSION"
   git push -q origin HEAD "v$VERSION" --force
   "$GH" release create "v$VERSION" "$OUT"/*.dmg "$OUT"/*.tar.gz "$OUT"/*.sig "$OUT/latest.json" \
