@@ -73,6 +73,22 @@ export async function runSelfTest(dir: string) {
       const noFx = lum()
       useEditor.setState((s) => ({ doc: { ...s.doc, events: s.doc.events.map((x) => (x.id === gen.id ? { ...x, fx } : x)) } }))
       step(`эффекты: яркость кадра ${noFx.toFixed(1)} → ${withFx.toFixed(1)} (×${(withFx / noFx).toFixed(2)})`)
+      // маска Pan/Crop: эллипс в центре — угол кадра пустой, центр виден; с растушёвкой и инверсией
+      const px = (x: number, y: number) => {
+        const c = document.createElement("canvas")
+        player.render(c, { time: 1, size: { w: 160, h: 90 } })
+        const d = c.getContext("2d")!.getImageData(x, y, 1, 1).data
+        return d[0] + d[1] + d[2]
+      }
+      const setPc = (panCrop: import("@/store/types").Keyframe[] | undefined) =>
+        useEditor.setState((s) => ({ doc: { ...s.doc, events: s.doc.events.map((x) => (x.id === gen.id ? { ...x, panCrop } : x)) } }))
+      setPc([{ t: 0, mask: "ellipse", maskX: 0.5, maskY: 0.5, maskW: 0.5, maskH: 0.5, maskFeather: 0.05 }])
+      const mIn = px(80, 45), mOut = px(3, 3)
+      setPc([{ t: 0, mask: "ellipse", maskInvert: true, maskX: 0.5, maskY: 0.5, maskW: 0.5, maskH: 0.5 }])
+      const iIn = px(80, 45), iOut = px(3, 3)
+      setPc(undefined)
+      step(`маска: центр ${mIn}, угол ${mOut}; инверсия: центр ${iIn}, угол ${iOut}`)
+      if (!(mIn > 0 && mOut === 0 && iIn === 0 && iOut > 0)) throw new Error("маска Pan/Crop не работает")
     }
     step(`проект: ${useEditor.getState().doc.events.length} событий, конец ${projectEnd().toFixed(2)} с`)
 

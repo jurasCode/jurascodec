@@ -26,7 +26,7 @@ export function AboutDialog() {
           </DialogDescription>
         </div>
         <div className="space-y-2 border-t px-6 py-4 text-[11px] text-muted-foreground">
-          <p>Событийный монтаж, огибающие, Pan/Crop и Track Motion, аппаратный экспорт H.264/HEVC через VideoToolbox.</p>
+          <p>Событийный монтаж, огибающие, Pan/Crop и Track Motion, рендер собственным кодеком jurasCodec, а также H.264, HEVC, AV1 и VP9.</p>
           <p>React · shadcn/ui · Tauri · WebCodecs · mediabunny</p>
           <p>
             Все горячие клавиши — <Kbd>F1</Kbd>

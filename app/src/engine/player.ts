@@ -2,7 +2,7 @@
 // с курсором таймлайна, композитит видеодорожки в <canvas>, микширует аудио
 // через Web Audio. В нативной версии его заменит RenderEngine на Metal.
 
-import { envAt, IDENTITY, isIdentity, motionAt } from "@/lib/automation"
+import { envAt, hasMask, IDENTITY, isIdentity, motionAt } from "@/lib/automation"
 import { effectiveFades, fadeProgress } from "@/lib/fades"
 import { applyFxPixels, canvasFilterSupported } from "@/lib/pixelfx"
 import { imageObjectUrl } from "@/engine/media"
@@ -461,29 +461,76 @@ class Player {
     if (alpha <= 0.001) return ctx.restore()
     ctx.globalAlpha = alpha
 
-    if (e.fx.length && !canvasFilterSupported()) {
-      // WebKit: рисуем событие в отдельный слой, применяем эффекты попиксельно и накладываем слой
+    const pc = motionAt(e.panCrop, t - e.start)
+    const masked = hasMask(pc)
+    const pixelFx = e.fx.length > 0 && !canvasFilterSupported()
+    if (pixelFx || masked) {
+      // событие рисуется в отдельный слой: эффекты попиксельно (WebKit) и/или маска, затем слой накладывается
       if (!this.layer) this.layer = document.createElement('canvas')
       const L = this.layer
       if (L.width !== W || L.height !== H) {
         L.width = W
         L.height = H
       }
-      const lctx = L.getContext('2d', { willReadFrequently: true })!
+      const lctx = L.getContext('2d', { willReadFrequently: pixelFx })!
       lctx.setTransform(1, 0, 0, 1, 0, 0)
       lctx.clearRect(0, 0, W, H)
       lctx.imageSmoothingEnabled = ctx.imageSmoothingEnabled
       lctx.imageSmoothingQuality = ctx.imageSmoothingQuality
       lctx.save()
-      this.drawContent(lctx, e, tr, t, W, H, sources)
+      this.drawContent(lctx, e, tr, t, W, H, sources, pc)
       lctx.restore()
-      applyFxPixels(L, e.fx, scale)
+      if (pixelFx) applyFxPixels(L, e.fx, scale)
+      if (masked) this.applyMask(lctx, pc, tr, W, H)
+      if (!pixelFx) ctx.filter = fxFilter(e.fx, scale)
       ctx.drawImage(L, 0, 0)
     } else {
       ctx.filter = fxFilter(e.fx, scale)
-      this.drawContent(ctx, e, tr, t, W, H, sources)
+      this.drawContent(ctx, e, tr, t, W, H, sources, pc)
     }
     ctx.restore()
+  }
+
+  private maskLayer: HTMLCanvasElement | null = null
+
+  /**
+   * Маска Pan/Crop: фигура задаётся в координатах кадра события и движется вместе с Pan/Crop и Track Motion.
+   * Растушёвка — через размытую тень фигуры (фильтры canvas в WebKit недоступны), инверсия — вырезание.
+   */
+  private applyMask(lctx: CanvasRenderingContext2D, pc: Motion, tr: Track, W: number, H: number) {
+    if (!this.maskLayer) this.maskLayer = document.createElement('canvas')
+    const M = this.maskLayer
+    if (M.width !== W || M.height !== H) {
+      M.width = W
+      M.height = H
+    }
+    const m = M.getContext('2d')!
+    m.setTransform(1, 0, 0, 1, 0, 0)
+    m.clearRect(0, 0, W, H)
+    m.save()
+    const far = W * 3 + 1000 // фигура вне холста, на холст попадает только её размытая тень
+    const feather = (pc.maskFeather ?? 0) * Math.min(W, H)
+    m.translate(-far, 0)
+    applyMotion(m, tr.motion ?? IDENTITY, W, H)
+    applyMotion(m, pc, W, H)
+    const cx = (pc.maskX ?? 0.5) * W
+    const cy = (pc.maskY ?? 0.5) * H
+    const mw = Math.max(1, (pc.maskW ?? 0.6) * W)
+    const mh = Math.max(1, (pc.maskH ?? 0.6) * H)
+    m.beginPath()
+    if (pc.mask === 'ellipse') m.ellipse(cx, cy, mw / 2, mh / 2, 0, 0, Math.PI * 2)
+    else m.rect(cx - mw / 2, cy - mh / 2, mw, mh)
+    m.shadowColor = '#000'
+    m.shadowBlur = feather
+    m.shadowOffsetX = far
+    m.fillStyle = '#000'
+    m.fill()
+    m.restore()
+    lctx.save()
+    lctx.setTransform(1, 0, 0, 1, 0, 0)
+    lctx.globalCompositeOperation = pc.maskInvert ? 'destination-out' : 'destination-in'
+    lctx.drawImage(M, 0, 0)
+    lctx.restore()
   }
 
   private layer: HTMLCanvasElement | null = null
@@ -496,10 +543,10 @@ class Player {
     t: number,
     W: number,
     H: number,
-    sources?: Map<string, FrameSource>,
+    sources: Map<string, FrameSource> | undefined,
+    pc: Motion,
   ) {
     applyMotion(ctx, tr.motion ?? IDENTITY, W, H)
-    const pc = motionAt(e.panCrop, t - e.start)
     applyMotion(ctx, pc, W, H)
 
     if (e.gen) {

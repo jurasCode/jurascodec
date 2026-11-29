@@ -1,5 +1,6 @@
 import { memo, useEffect, useRef } from 'react'
-import { Sparkles, Type } from 'lucide-react'
+import { Crop, Sparkles, Type } from 'lucide-react'
+import { useEditor } from '@/store/editor'
 import type { Fades } from '@/lib/fades'
 import { cn } from '@/lib/utils'
 import type { MediaItem, TLEvent, Track } from '@/store/types'
@@ -50,11 +51,25 @@ export const EventView = memo(function EventView({ e, track, media, pps, selecte
         }}
       >
         {e.gen?.type === 'text' && <Type className="size-2.5 shrink-0" />}
-        {e.fx.length > 0 && <Sparkles className="size-2.5 shrink-0 text-amber-300" />}
+        {e.fx.length > 0 && w < 64 && <Sparkles className="size-2.5 shrink-0 text-amber-300" />}
         {(e.rate ?? 1) !== 1 && (
           <span className="shrink-0 rounded-sm bg-black/40 px-1 text-[9px] text-sky-200 tabular">×{(e.rate ?? 1).toFixed(2).replace(/\.?0+$/, '')}</span>
         )}
         <span className="truncate">{e.gen?.type === 'text' ? e.gen.text.split('\n')[0] || e.name : e.name}</span>
+        {isVideo && w >= 64 && (
+          <span className="pointer-events-auto ml-auto flex shrink-0 items-center gap-px">
+            <EvBtn
+              tip="Pan/Crop события"
+              active={(e.panCrop?.length ?? 0) > 0}
+              onClick={() => useEditor.setState({ motionTarget: { kind: 'event', id: e.id } })}
+            >
+              <Crop className="size-2.5" />
+            </EvBtn>
+            <EvBtn tip="Эффекты события" active={e.fx.length > 0} onClick={() => useEditor.setState({ fxTarget: e.id })}>
+              <span className="text-[8px] leading-none font-bold">FX</span>
+            </EvBtn>
+          </span>
+        )}
       </div>
 
       <div className={cn('pointer-events-none relative', offline && 'offline-hatch')} style={{ height: bodyH }}>
@@ -219,5 +234,26 @@ function FadeOverlay({ fades, pps, w, h }: { fades: Fades; pps: number; w: numbe
         </>
       )}
     </svg>
+  )
+}
+
+/** Кнопка на заголовке события (Pan/Crop, эффекты): не запускает перетаскивание события. */
+function EvBtn({ tip, active, onClick, children }: { tip: string; active: boolean; onClick: () => void; children: React.ReactNode }) {
+  return (
+    <button
+      title={tip}
+      onPointerDown={(ev) => ev.stopPropagation()}
+      onDoubleClick={(ev) => ev.stopPropagation()}
+      onClick={(ev) => {
+        ev.stopPropagation()
+        onClick()
+      }}
+      className={cn(
+        'flex h-[11px] min-w-[13px] items-center justify-center rounded-[2px] border px-0.5',
+        active ? 'border-amber-300/80 bg-amber-300/25 text-amber-200' : 'border-white/30 bg-black/30 text-white/75 hover:bg-white/20',
+      )}
+    >
+      {children}
+    </button>
   )
 }

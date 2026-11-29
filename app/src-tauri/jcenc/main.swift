@@ -109,7 +109,7 @@ _ = set(kVTCompressionPropertyKey_MaxKeyFrameIntervalDuration, 2.0)
 _ = set(kVTCompressionPropertyKey_ColorPrimaries, kCVImageBufferColorPrimaries_ITU_R_709_2)
 _ = set(kVTCompressionPropertyKey_TransferFunction, kCVImageBufferTransferFunction_ITU_R_709_2)
 _ = set(kVTCompressionPropertyKey_YCbCrMatrix, kCVImageBufferYCbCrMatrix_ITU_R_709_2)
-if #available(macOS 12.0, *) { _ = set(kVTCompressionPropertyKey_PrioritizeEncodingSpeedOverQuality, false) }
+if #available(macOS 12.0, *) { _ = set(kVTCompressionPropertyKey_PrioritizeEncodingSpeedOverQuality, opts["speed"] == "1") }
 // постоянное качество (как CRF) с потолком битрейта; если режим недоступен — средний битрейт
 let forceMode = opts["rate-mode"] ?? "quality"
 var rateMode: String
@@ -158,6 +158,18 @@ fflush(stdout)
 let frameBytes = width * height * 4
 var rgba = [UInt8](repeating: 0, count: frameBytes)
 var header = [UInt8](repeating: 0, count: 10)
+// пул кадров BGRA на IOSurface: буферы переиспользуются, без выделения памяти на каждый кадр
+let bgraPool: CVPixelBufferPool = {
+    var pool: CVPixelBufferPool?
+    let attrs: [CFString: Any] = [
+        kCVPixelBufferPixelFormatTypeKey: kCVPixelFormatType_32BGRA,
+        kCVPixelBufferWidthKey: width, kCVPixelBufferHeightKey: height,
+        kCVPixelBufferIOSurfacePropertiesKey: [:] as [String: Any],
+    ]
+    CVPixelBufferPoolCreate(nil, [kCVPixelBufferPoolMinimumBufferCountKey: 8] as CFDictionary, attrs as CFDictionary, &pool)
+    guard let pool else { fail("нет пула кадров BGRA") }
+    return pool
+}()
 var frames = 0
 let audioFormat: CMAudioFormatDescription? = {
     guard channels > 0 else { return nil }
@@ -223,8 +235,7 @@ loop: while readExact(&header, 10) {
             CVBufferSetAttachment(pb, kCVImageBufferTransferFunctionKey, kCVImageBufferTransferFunction_ITU_R_709_2, .shouldPropagate)
         } else {
         guard len == frameBytes, readExact(&rgba, len) else { fail("неверный размер кадра \(len)") }
-        CVPixelBufferCreate(nil, width, height, kCVPixelFormatType_32BGRA,
-                            [kCVPixelBufferIOSurfacePropertiesKey: [:] as [String: Any]] as CFDictionary, &pb)
+        CVPixelBufferPoolCreatePixelBuffer(nil, bgraPool, &pb)
         guard let pb else { fail("нет кадрового буфера") }
         CVPixelBufferLockBaseAddress(pb, [])
         // RGBA → BGRA на векторных инструкциях (Accelerate)

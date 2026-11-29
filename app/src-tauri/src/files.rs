@@ -199,3 +199,15 @@ pub fn find_projects() -> Vec<FoundProject> {
 }
 
 
+
+/// Открыть папку с файлом в Finder и выделить файл (щелчок по уведомлению о готовом рендере).
+#[tauri::command]
+pub fn reveal_in_finder(path: String) -> Result<(), String> {
+    let p = std::path::Path::new(&path);
+    if !p.is_absolute() {
+        return Err("нужен абсолютный путь".into());
+    }
+    let mut cmd = std::process::Command::new("/usr/bin/open");
+    if p.exists() { cmd.arg("-R").arg(p) } else { cmd.arg(p.parent().unwrap_or(p)) };
+    cmd.spawn().map(|_| ()).map_err(|e| e.to_string())
+}

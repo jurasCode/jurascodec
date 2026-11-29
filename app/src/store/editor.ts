@@ -124,6 +124,7 @@ export interface EditorState {
   eventPropsId: string | null
   trimmer: { mediaId: string; in: number; out: number } | null
   motionTarget: { kind: 'event' | 'track'; id: string } | null
+  fxTarget: string | null // событие, для которого открыто окно «Эффекты события»
 }
 
 export const useEditor = create<EditorState>(() => ({
@@ -182,6 +183,7 @@ export const useEditor = create<EditorState>(() => ({
   eventPropsId: null,
   trimmer: null,
   motionTarget: null,
+  fxTarget: null,
 }))
 
 const get = useEditor.getState

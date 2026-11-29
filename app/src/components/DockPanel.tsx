@@ -11,20 +11,19 @@ import {
   Plus,
   Trash2,
   TriangleAlert,
-  X,
 } from 'lucide-react'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { ScrollArea } from '@/components/ui/scroll-area'
-import { Slider } from '@/components/ui/slider'
 import { Input } from '@/components/ui/input'
 import { Button } from '@/components/ui/button'
 import { ToolBtn } from '@/components/ToolBtn'
 import { TrimmerTab } from "@/components/TrimmerTab"
 import { TitleControls } from "@/components/TitleControls"
+import { FxChain } from "@/components/FxChain"
 import { log } from "@/lib/log"
 import { openInTrimmer } from "@/lib/trimmer"
 import { importDropped, pickAndImport, removeMedia } from "@/engine/media"
-import { DND, FX_LIST, FX_RANGE, GENERATORS, TRANSITIONS, fxLabel } from '@/lib/dnd'
+import { DND, FX_LIST, GENERATORS, TRANSITIONS } from '@/lib/dnd'
 import { formatTimecode } from '@/lib/time'
 import { cn } from '@/lib/utils'
 import { addFx, liveUpdate, placeMedia, updateEvents, useEditor } from '@/store/editor'
@@ -356,42 +355,7 @@ function FxTab() {
           Цепочка эффектов {target ? `— ${target.name || 'событие'}` : ''}
         </div>
         {!target && <p className="p-2 text-[11px] text-muted-foreground">Выделите видеособытие на таймлайне.</p>}
-        {target && !target.fx.length && <p className="p-2 text-[11px] text-muted-foreground">Эффектов нет.</p>}
-        {target?.fx.map((f) => {
-          const [min, max, step] = FX_RANGE[f.type]
-          return (
-            <div key={f.id} className="space-y-1.5 border-b px-2 py-2">
-              <div className="flex items-center text-[11px]">
-                <span>{fxLabel(f.type)}</span>
-                <span className="ml-auto mr-1 text-muted-foreground tabular">{f.amount.toFixed(2)}</span>
-                <button
-                  className="text-muted-foreground hover:text-foreground"
-                  onClick={() =>
-                    updateEvents([target.id], (e) => ({ ...e, fx: e.fx.filter((x) => x.id !== f.id) }), 'Удаление эффекта')
-                  }
-                >
-                  <X className="size-3" />
-                </button>
-              </div>
-              <Slider
-                min={min}
-                max={max}
-                step={step}
-                value={[f.amount]}
-                onPointerDown={beginGesture}
-                onValueChange={([v]) =>
-                  liveUpdate((d) => ({
-                    ...d,
-                    events: d.events.map((e) =>
-                      e.id === target.id ? { ...e, fx: e.fx.map((x) => (x.id === f.id ? { ...x, amount: v } : x)) } : e,
-                    ),
-                  }))
-                }
-                onValueCommit={() => endGesture('Параметр эффекта')}
-              />
-            </div>
-          )
-        })}
+        {target && <FxChain e={target} />}
       </div>
     </div>
   )

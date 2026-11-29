@@ -110,16 +110,14 @@ function ExportForm({ busy, setBusy }: { busy: boolean; setBusy: (b: boolean) =>
         if (!path) return
         const res = await exportJurasCodec(opts, path)
         const secs = (performance.now() - t0) / 1000
-        toast.success(`jurasCodec: готово за ${secs.toFixed(1)} с — ${(res.bytes / 1048576).toFixed(1)} МБ, ${(res.frames / secs).toFixed(0)} кадр/с`, {
-          description: path,
-        })
+        notifyRendered(`jurasCodec: готово за ${secs.toFixed(1)} с — ${(res.bytes / 1048576).toFixed(1)} МБ, ${(res.frames / secs).toFixed(0)} кадр/с`, path)
         useEditor.setState({ renderOpen: false })
         return
       }
       const blob = await exportProject(opts)
       const secs = ((performance.now() - t0) / 1000).toFixed(1)
       const saved = await saveBlob(blob, `${name || 'render'}.${ext}`, ext)
-      if (saved) toast.success(`Готово за ${secs} с — ${(blob.size / 1048576).toFixed(1)} МБ`, { description: saved })
+      if (saved) notifyRendered(`Готово за ${secs} с — ${(blob.size / 1048576).toFixed(1)} МБ`, saved)
       useEditor.setState({ renderOpen: false })
     } catch (e) {
       if ((e as Error).name === 'AbortError') toast.info('Рендер отменён')
@@ -154,12 +152,12 @@ function ExportForm({ busy, setBusy }: { busy: boolean; setBusy: (b: boolean) =>
               <div className="flex items-center gap-2 text-sm font-semibold">
                 jurasCodec
                 <span className="rounded bg-amber-400/15 px-1.5 py-0.5 text-[10px] font-semibold tracking-wide text-amber-300 uppercase">бета</span>
-                <Zap className="ml-auto size-3.5 text-amber-400" aria-label="аппаратно" />
+                <Zap className="ml-auto size-3.5 text-amber-400" aria-label="быстро" />
               </div>
               <p className="mt-0.5 text-[11px] leading-snug text-muted-foreground">
-                Новейшая разработка JurasCodec: аппаратный HEVC на Media Engine Apple Silicon, постоянное качество вместо
-                фиксированного битрейта, ключевые кадры на склейках, звук AAC 256 кбит/с. Файл MP4 открывается везде.
-                Кодек находится в бета-тестировании.
+                Новейшая собственная разработка JurasCodec: максимальное качество при наивысшей скорости рендера,
+                адаптивное качество вместо фиксированного битрейта, ключевые кадры на склейках, чистый звук.
+                Файл MP4 открывается везде. Кодек находится в бета-тестировании.
               </p>
             </div>
           </button>
@@ -297,5 +295,18 @@ function ExportForm({ busy, setBusy }: { busy: boolean; setBusy: (b: boolean) =>
           )}
         </DialogFooter>
     </>
+  )
+}
+
+/** Уведомление о готовом рендере: щелчок по нему открывает папку с видео в Finder (файл выделен). */
+function notifyRendered(title: string, path: string) {
+  const reveal = () => import('@tauri-apps/api/core').then(({ invoke }) => invoke('reveal_in_finder', { path })).catch(() => {})
+  toast.success(
+    <button className="w-full cursor-pointer text-left" onClick={reveal} title="Показать в Finder">
+      <div>{title}</div>
+      <div className="mt-0.5 truncate text-[11px] font-normal opacity-70">{path}</div>
+      <div className="mt-0.5 text-[11px] font-normal text-primary">Щёлкните, чтобы открыть папку</div>
+    </button>,
+    { duration: 12000, action: { label: 'Показать', onClick: reveal } },
   )
 }

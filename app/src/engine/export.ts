@@ -39,7 +39,7 @@ export interface ExportOptions {
 }
 
 export const PRESETS: Record<ExportPreset, { label: string; codec: 'avc' | 'hevc' | 'av1' | 'vp9'; ext: string; hw: boolean }> = {
-  jurascodec: { label: 'MP4 — jurasCodec (бета): постоянное качество, аппаратный HEVC', codec: 'hevc', ext: 'mp4', hw: true },
+  jurascodec: { label: 'MP4 — jurasCodec (бета): максимальное качество и скорость', codec: 'hevc', ext: 'mp4', hw: true },
   h264: { label: 'MP4 — H.264 (максимальная совместимость)', codec: 'avc', ext: 'mp4', hw: true },
   hevc: { label: 'MP4 — HEVC / H.265 (меньше размер, Apple)', codec: 'hevc', ext: 'mp4', hw: true },
   av1: { label: 'MP4 — AV1 (максимальное сжатие)', codec: 'av1', ext: 'mp4', hw: false },
@@ -349,12 +349,12 @@ export async function exportJurasCodec(o: ExportOptions, outPath: string): Promi
     }
   }
 
-  // сообщения уходят параллельно (до 3 одновременно), нативная часть выстраивает их по номеру seq
+  // сообщения уходят параллельно (до 6 одновременно), нативная часть выстраивает их по номеру seq
   let seq = 0
   const queue: Promise<unknown>[] = []
   const send = async (type: number, data: Uint8Array, index: number, flags = 0) => {
     queue.push(invoke('jc_enc_write', data, { headers: { 'x-type': String(type), 'x-flags': String(flags), 'x-index': String(index), 'x-seq': String(seq++) } }))
-    while (queue.length >= 3) await queue.shift()
+    while (queue.length >= 6) await queue.shift()
   }
 
   // звук отправляется кусками по 1 с, чередуясь с кадрами — так кодировщику проще писать MP4

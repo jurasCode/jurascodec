@@ -67,6 +67,7 @@ export function Timeline() {
   const autoXf = useEditor((s) => s.autoCrossfade)
 
   const scroller = useRef<HTMLDivElement>(null)
+  const headerCol = useRef<HTMLDivElement>(null)
   const content = useRef<HTMLDivElement>(null)
   const [view, setView] = useState({ left: 0, width: 1200 })
   const [snapT, setSnapT] = useState<number | null>(null)
@@ -75,7 +76,7 @@ export function Timeline() {
   const zoomAnchor = useRef<{ t: number; offset: number } | null>(null)
   const prevPps = useRef(pps)
 
-  const laneW = Math.max(100, view.width - HEADER_W)
+  const laneW = Math.max(100, view.width)
   const end = projectEnd(doc)
   const contentW = Math.ceil(Math.max(laneW, (end + Math.max(30, (laneW / pps) * 0.5)) * pps))
   const tracksH = doc.tracks.reduce((a, t) => a + t.height, 0)
@@ -92,7 +93,7 @@ export function Timeline() {
 
   const timeAt = useCallback((clientX: number) => {
     const r = content.current!.getBoundingClientRect()
-    return (clientX - r.left - HEADER_W) / get().pxPerSec
+    return (clientX - r.left) / get().pxPerSec
   }, [])
 
   const trackAt = useCallback((clientY: number) => {
@@ -121,6 +122,10 @@ export function Timeline() {
   useEffect(() => {
     const el = scroller.current!
     const update = () => setView({ left: el.scrollLeft, width: el.clientWidth })
+    const syncHeaders = () => {
+      if (headerCol.current) headerCol.current.scrollTop = el.scrollTop
+    }
+    el.addEventListener('scroll', syncHeaders)
     update()
     let raf = 0
     const onScroll = () => {
@@ -138,7 +143,7 @@ export function Timeline() {
       if (wantZoom) {
         e.preventDefault()
         const r = el.getBoundingClientRect()
-        const offset = e.clientX - r.left - HEADER_W
+        const offset = e.clientX - r.left
         zoomAnchor.current = { t: (el.scrollLeft + offset) / s.pxPerSec, offset }
         zoom(Math.exp(-e.deltaY * (pinch ? 0.01 : 0.0025)))
       } else if (e.shiftKey && Math.abs(e.deltaY) > Math.abs(e.deltaX)) {
@@ -149,17 +154,18 @@ export function Timeline() {
     el.addEventListener('wheel', onWheel, { passive: false })
 
     const onFit = () => {
-      const w = el.clientWidth - HEADER_W
+      const w = el.clientWidth
       useEditor.setState({ pxPerSec: Math.max(0.5, (w * 0.95) / Math.max(10, projectEnd())) })
       zoomAnchor.current = { t: 0, offset: 0 }
     }
     const onCenter = () => {
-      el.scrollLeft = get().cursor * get().pxPerSec - (el.clientWidth - HEADER_W) / 2
+      el.scrollLeft = get().cursor * get().pxPerSec - el.clientWidth / 2
     }
     window.addEventListener('jc:zoom-fit', onFit)
     window.addEventListener('jc:center', onCenter)
     return () => {
       el.removeEventListener('scroll', onScroll)
+      el.removeEventListener('scroll', syncHeaders)
       el.removeEventListener('wheel', onWheel)
       window.removeEventListener('jc:zoom-fit', onFit)
       window.removeEventListener('jc:center', onCenter)
@@ -176,7 +182,7 @@ export function Timeline() {
     else {
       const c = get().cursor
       const off = c * prevPps.current - el.scrollLeft
-      el.scrollLeft = c * pps - (off >= 0 && off <= el.clientWidth - HEADER_W ? off : (el.clientWidth - HEADER_W) / 2)
+      el.scrollLeft = c * pps - (off >= 0 && off <= el.clientWidth ? off : el.clientWidth / 2)
     }
     zoomAnchor.current = null
     prevPps.current = pps
@@ -190,7 +196,7 @@ export function Timeline() {
         const el = scroller.current
         if (!el) return
         const x = s.cursor * s.pxPerSec
-        const w = el.clientWidth - HEADER_W
+        const w = el.clientWidth
         if (x > el.scrollLeft + w - 4) el.scrollLeft = s.playing ? x - w * 0.1 : x - w + 40
         else if (x < el.scrollLeft) el.scrollLeft = s.playing ? x - w * 0.1 : x - 40
       }),
@@ -204,7 +210,7 @@ export function Timeline() {
       const el = scroller.current
       if (!el) return
       const r = el.getBoundingClientRect()
-      if (x < r.left + HEADER_W || x > r.right || y < r.top || y > r.bottom) return
+      if (x < r.left || x > r.right || y < r.top || y > r.bottom) return
       let at = Math.max(0, timeAt(x))
       const ti = trackAt(y)
       const trackId = ti >= 0 ? get().doc.tracks[ti].id : newTrackZone(y)
@@ -610,11 +616,10 @@ export function Timeline() {
 
   // ------------------------------------------------------------ разметка
 
-  const rows = doc.tracks.map((track, i) => {
+  const rows = doc.tracks.map((track) => {
     const evs = byTrack.get(track.id) ?? []
     return (
       <div key={track.id} className="flex" style={{ height: track.height }}>
-        <TrackHeader track={track} index={i} />
         <div
           className={
             track.kind === 'video'
@@ -644,6 +649,32 @@ export function Timeline() {
 
   return (
     <div className="flex h-full flex-col bg-background">
+      <div className="flex min-h-0 flex-1">
+      {/* колонка заголовков: своя вертикальная прокрутка синхронизирована с дорожками, по горизонтали не двигается */}
+      <div className="flex shrink-0 flex-col border-r border-black/50" style={{ width: HEADER_W }}>
+        <div className="border-b border-black/50">
+          <CornerTime />
+        </div>
+        <div
+          ref={headerCol}
+          className="min-h-0 flex-1 overflow-hidden bg-[oklch(0.215_0.005_265)]"
+          onWheel={(e) => {
+            if (scroller.current && !e.shiftKey) scroller.current.scrollTop += e.deltaY
+          }}
+        >
+          {doc.tracks.map((track, i) => (
+            <TrackHeader key={track.id} track={track} index={i} />
+          ))}
+          <div style={{ minHeight: 160 }}>
+            {doc.tracks.length === 0 && (
+              <p className="p-3 text-[11px] text-muted-foreground">
+                Перетащите медиа сюда или нажмите {shortcutOf('tr.video')} / {shortcutOf('tr.audio')}, чтобы добавить
+                дорожку.
+              </p>
+            )}
+          </div>
+        </div>
+      </div>
       <ContextMenu>
         <ContextMenuTrigger asChild>
           <div
@@ -664,10 +695,9 @@ export function Timeline() {
             onDrop={onDrop}
             onContextMenu={onContextMenu}
           >
-            <div ref={content} className="relative" style={{ width: HEADER_W + contentW, minHeight: '100%' }}>
+            <div ref={content} className="relative" style={{ width: contentW, minHeight: '100%' }}>
               {/* верхняя строка: таймкод + линейка */}
               <div className="sticky top-0 z-20 flex border-b border-black/50">
-                <CornerTime />
                 <Ruler
                   width={contentW}
                   pps={pps}
@@ -681,23 +711,13 @@ export function Timeline() {
               <div onPointerDown={onLanesDown} onPointerMove={onLanesMove}>
                 {rows}
                 {/* пустая область под дорожками */}
-                <div className="flex" style={{ minHeight: 120 }}>
-                  <div className="sticky left-0 z-[16] shrink-0 border-r border-black/40 bg-[oklch(0.215_0.005_265)]" style={{ width: HEADER_W }}>
-                    {doc.tracks.length === 0 && (
-                      <p className="p-3 text-[11px] text-muted-foreground">
-                        Перетащите медиа сюда или нажмите {shortcutOf('tr.video')} / {shortcutOf('tr.audio')}, чтобы
-                        добавить дорожку.
-                      </p>
-                    )}
-                  </div>
-                  <div style={{ width: contentW }} />
-                </div>
+                <div style={{ minHeight: 120, width: contentW }} />
               </div>
 
               {/* оверлеи поверх дорожек */}
               <div
                 className="pointer-events-none absolute z-[15]"
-                style={{ left: HEADER_W, width: contentW, top: RULER_H, height: Math.max(tracksH, 0) }}
+                style={{ left: 0, width: contentW, top: RULER_H, height: Math.max(tracksH, 0) }}
               >
                 <TimeSelOverlay pps={pps} />
                 <MarkerLines pps={pps} />
@@ -706,7 +726,7 @@ export function Timeline() {
               {newTrackHint && (
                 <div
                   className="pointer-events-none absolute right-0 z-[22] flex items-center"
-                  style={{ left: HEADER_W, top: newTrackHint === 'new:top' ? RULER_H : RULER_H + tracksH, transform: 'translateY(-50%)' }}
+                  style={{ left: 0, top: newTrackHint === 'new:top' ? RULER_H : RULER_H + tracksH, transform: 'translateY(-50%)' }}
                 >
                   <div className="h-0.5 flex-1 bg-primary shadow-[0_0_8px_var(--color-primary)]" />
                   <span className="sticky right-2 ml-2 rounded bg-primary px-1.5 py-0.5 text-[10px] font-medium text-primary-foreground">
@@ -793,6 +813,7 @@ export function Timeline() {
           )}
         </ContextMenuContent>
       </ContextMenu>
+      </div>
       <TimelineToolbar />
     </div>
   )
@@ -835,7 +856,7 @@ function CursorLine({ pps, height, viewLeft }: { pps: number; height: number; vi
   return (
     <div
       className="pointer-events-none absolute top-0 z-[21]"
-      style={{ left: HEADER_W + cursor * pps, height: Math.max(height, RULER_H) }}
+      style={{ left: cursor * pps, height: Math.max(height, RULER_H) }}
     >
       <div className={playing ? 'absolute inset-y-0 w-px bg-white' : 'absolute inset-y-0 w-px bg-white/85'} />
       <div

@@ -79,6 +79,7 @@ pub fn run() {
             files::stat_paths,
             files::find_files,
             files::take_pending_open,
+            files::reveal_in_finder,
             files::locate_files,
             files::app_file_read,
             files::app_file_write,

@@ -102,11 +102,23 @@ export interface Motion {
   cropT?: number
   cropR?: number
   cropB?: number
+  // маска Pan/Crop: фигура в долях кадра (центр, размер), растушёвка, инверсия
+  mask?: MaskShape
+  maskX?: number
+  maskY?: number
+  maskW?: number
+  maskH?: number
+  maskFeather?: number
+  maskInvert?: boolean
 }
 
-export interface Keyframe extends Motion {
-  t: number // локальное время внутри события
-}
+export type MaskShape = 'none' | 'rect' | 'ellipse'
+
+/**
+ * Ключевой кадр Pan/Crop. У каждой группы параметров (положение, масштаб, поворот, обрезка, маска) свои ключи:
+ * ключ хранит только те поля, которые в нём заданы, и интерполяция идёт по каждому полю отдельно.
+ */
+export type Keyframe = { t: number } & Partial<Motion>
 
 export interface Track {
   id: string
