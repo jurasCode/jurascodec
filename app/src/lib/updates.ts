@@ -9,7 +9,7 @@ export interface UpdateInfo {
   date: string | null
 }
 
-/** Адрес манифеста по умолчанию — последний релиз на GitHub. Для локальных тестов: http://localhost:8787/latest.json */
+/** Адрес манифеста по умолчанию — последний релиз на GitHub (только https). */
 export const DEFAULT_UPDATE_URL = 'https://github.com/jurasCode/jurascodec/releases/latest/download/latest.json'
 
 // адрес тестового сервера, который сохранялся в ранних сборках, — сбрасываем на GitHub

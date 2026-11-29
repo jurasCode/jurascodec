@@ -2,7 +2,7 @@
 # Сборка подписанного релиза macOS: .dmg для установки + .app.tar.gz/.sig для автообновления.
 #   scripts/release.sh 0.1.1 "Что нового"
 # Переменные: UPDATE_BASE_URL — откуда приложение будет качать обновление
-#   (по умолчанию GitHub Releases jurasCode/jurascodec; локально — UPDATE_BASE_URL=http://localhost:8787 PUBLISH=0),
+#   (по умолчанию GitHub Releases jurasCode/jurascodec; PUBLISH=0 — собрать без публикации),
 #   TAURI_KEY_FILE — приватный ключ подписи (по умолчанию ~/.tauri/jurascodec.key).
 set -euo pipefail
 cd "$(dirname "$0")/.."
@@ -10,7 +10,9 @@ VERSION=${1:?укажите версию, например 0.1.1}
 NOTES=${2:-"JurasCodec $VERSION"}
 export PATH="$HOME/.local/node/bin:$HOME/.cargo/bin:$PATH"
 
+(cd app && npx tsc -b && npx vitest run)   # проверка типов и тесты: при ошибке релиз не собирается
 node scripts/set-version.mjs "$VERSION"
+node scripts/gen-notices.mjs   # лицензии сторонних компонентов (THIRD_PARTY_NOTICES)
 export TAURI_SIGNING_PRIVATE_KEY="$(cat "${TAURI_KEY_FILE:-$HOME/.tauri/jurascodec.key}")"
 export TAURI_SIGNING_PRIVATE_KEY_PASSWORD=""
 (cd app && npx tauri build --bundles app,dmg)

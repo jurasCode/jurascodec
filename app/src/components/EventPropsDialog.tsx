@@ -25,6 +25,7 @@ function EventPropsForm({ e }: { e: TLEvent }) {
     length: formatTimecode(e.length, fps),
     offset: formatTimecode(e.offset, fps),
     level: Math.round(e.level * 100),
+    rate: Math.round((e.rate ?? 1) * 100),
     fadeIn: formatTimecode(e.fadeIn, fps),
     fadeOut: formatTimecode(e.fadeOut, fps),
     inType: e.fadeInType as string,
@@ -39,7 +40,8 @@ function EventPropsForm({ e }: { e: TLEvent }) {
     const [start, length, offset, fi, fo] = [p(f.start), p(f.length), p(f.offset), p(f.fadeIn), p(f.fadeOut)]
     if ([start, length, offset, fi, fo].some((v) => v === null || v < 0)) return setErr('Неверный таймкод')
     if (length! <= 0) return setErr('Длительность должна быть больше нуля')
-    if (offset! + length! > sourceLimit(e) + 1e-3) return setErr('Фрагмент выходит за пределы исходного файла')
+    const rate = Math.min(1600, Math.max(10, f.rate || 100)) / 100
+    if (offset! + length! * rate > sourceLimit(e) + 1e-3) return setErr('Фрагмент выходит за пределы исходного файла')
     updateEvents(
       [e.id],
       (x) => ({
@@ -49,6 +51,7 @@ function EventPropsForm({ e }: { e: TLEvent }) {
         length: length!,
         offset: offset!,
         level: Math.max(0, Math.min(1, f.level / 100)),
+        rate,
         fadeIn: Math.min(fi!, length!),
         fadeOut: Math.min(fo!, length!),
         fadeInType: f.inType as TransitionType,
@@ -93,6 +96,8 @@ function EventPropsForm({ e }: { e: TLEvent }) {
           {tc('start', 'Начало на таймлайне')}
           {tc('length', 'Длительность')}
           {tc('offset', 'Начало в исходнике')}
+          <span className="text-muted-foreground">Скорость, %</span>
+          <Input type="number" min={10} max={1600} step={5} value={f.rate} onChange={(ev) => setF({ ...f, rate: +ev.target.value })} />
           <span className="text-muted-foreground">{e.kind === 'video' ? 'Непрозрачность, %' : 'Громкость, %'}</span>
           <Input type="number" min={0} max={100} value={f.level} onChange={(ev) => setF({ ...f, level: +ev.target.value })} />
           {tc('fadeIn', 'Фейд на входе')}

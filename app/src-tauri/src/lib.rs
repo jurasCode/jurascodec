@@ -5,6 +5,7 @@
 //! с id команды из реестра `app/src/lib/hotkeys.ts`.
 //! Дальше сюда переедут: медиадвижок (VideoToolbox), рендер (Metal), экспорт.
 
+mod encoder;
 mod files;
 mod updates;
 
@@ -41,7 +42,18 @@ fn save_file(request: tauri::ipc::Request<'_>) -> Result<(), String> {
     let path = percent_encoding::percent_decode_str(raw)
         .decode_utf8()
         .map_err(|e| e.to_string())?;
-    std::fs::write(path.as_ref(), data).map_err(|e| format!("не удалось записать файл: {e}"))
+    // атомарная запись: сначала во временный файл рядом, затем переименование —
+    // сбой или нехватка места посреди записи не испортят существующий файл
+    let target = std::path::Path::new(path.as_ref());
+    let tmp = target.with_file_name(format!(
+        ".{}.jc-tmp",
+        target.file_name().map(|n| n.to_string_lossy()).unwrap_or_default()
+    ));
+    std::fs::write(&tmp, data).map_err(|e| format!("не удалось записать файл: {e}"))?;
+    std::fs::rename(&tmp, target).map_err(|e| {
+        let _ = std::fs::remove_file(&tmp);
+        format!("не удалось записать файл: {e}")
+    })
 }
 
 #[tauri::command]
@@ -56,6 +68,7 @@ pub fn run() {
         .manage(updates::Pending::default())
         .manage(files::PendingOpen::default())
         .manage(files::QuitAllowed::default())
+        .manage(encoder::Encoder::default())
         .invoke_handler(tauri::generate_handler![
             app_version,
             save_file,
@@ -73,7 +86,11 @@ pub fn run() {
             files::rotate_backups,
             files::quit_app,
             files::app_log,
-            files::find_projects
+            files::find_projects,
+            encoder::jc_enc_start,
+            encoder::jc_enc_write,
+            encoder::jc_enc_finish,
+            encoder::jc_enc_cancel
         ])
         .setup(|app| {
             let handle = app.handle();
@@ -131,7 +148,8 @@ pub fn run() {
                 let test = std::env::var("JC_SELFTEST")
                     .map(|d| format!("selftest={d}"))
                     .or_else(|_| std::env::var("JC_UPDATETEST").map(|d| format!("updatetest={d}")))
-                    .or_else(|_| std::env::var("JC_MEDIATEST").map(|d| format!("mediatest={d}")));
+                    .or_else(|_| std::env::var("JC_MEDIATEST").map(|d| format!("mediatest={d}")))
+                    .or_else(|_| std::env::var("JC_CODECTEST").map(|d| format!("codectest={d}")));
                 if let Ok(hash) = test {
                     let js = format!(
                         "location.hash = {}; location.reload()",

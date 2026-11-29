@@ -240,6 +240,10 @@ export const commands: Command[] = [
     },
   },
 
+  { id: 'tr.postRipple', label: 'Post-edit ripple затронутых дорожек', group: 'Дорожки', keys: ['KeyF'], run: () => E.postEditRipple('tracks') },
+  { id: 'tr.postRippleMarkers', label: 'Post-edit ripple с маркерами и регионами', group: 'Дорожки', keys: ['mod+KeyF'], run: () => E.postEditRipple('markers') },
+  { id: 'tr.postRippleAll', label: 'Post-edit ripple всех дорожек', group: 'Дорожки', keys: ['mod+shift+KeyF'], run: () => E.postEditRipple('all') },
+
   // ---------------------------------------------------------------- маркеры
   { id: 'mk.marker', label: 'Вставить маркер', group: 'Маркеры', keys: ['KeyM'], run: E.insertMarker },
   { id: 'mk.region', label: 'Вставить регион', group: 'Маркеры', keys: ['KeyR'], run: E.insertRegion },
@@ -346,7 +350,6 @@ export const plannedShortcuts: { keys: string; label: string; group: string }[] 
   { keys: 'alt+KeyS', label: 'Умное разрезание', group: 'События' },
   { keys: 'KeyT', label: 'Следующий дубль (take)', group: 'События' },
   { keys: 'Equal', label: 'Повысить тон на полутон', group: 'События' },
-  { keys: 'KeyF', label: 'Пост-риппл затронутых дорожек', group: 'Дорожки' },
   { keys: 'mod+KeyR', label: 'Запись', group: 'Воспроизведение' },
   { keys: 'shift+KeyM', label: 'Выборочный пререндер видео', group: 'Воспроизведение' },
   { keys: 'mod+alt+Digit2', label: 'Видеоскопы', group: 'Окна' },

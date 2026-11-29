@@ -20,6 +20,9 @@ import type {
   TransitionType,
 } from './types'
 
+/** Скорость события (по умолчанию 1). Время исходника = offset + (t − start) × rate. */
+export const rateOf = (e: { rate?: number }) => e.rate ?? 1
+
 export const uid = () => Math.random().toString(36).slice(2, 10)
 
 const TRACK_COLORS = ['#7c6cf2', '#3fa7d6', '#59c27a', '#e0a43a', '#e2655b', '#c46ad8', '#4fc1b6', '#d6cf4a']
@@ -108,6 +111,8 @@ export interface EditorState {
   updateOpen: boolean
   startOpen: boolean
   dirty: boolean
+  /** последняя правка для post-edit ripple (F): дорожки, место и величина сдвига */
+  lastEdit: { trackIds: string[]; at: number; delta: number } | null
   savePrompt: { action: string; resolve: (a: 'save' | 'discard' | 'cancel') => void } | null
   startCancelable: boolean
   projectPath: string | null
@@ -165,6 +170,7 @@ export const useEditor = create<EditorState>(() => ({
   updateOpen: false,
   startOpen: true,
   dirty: false,
+  lastEdit: null,
   savePrompt: null,
   startCancelable: false,
   projectPath: null,
@@ -454,6 +460,31 @@ export function updateEvents(ids: string[], fn: (e: TLEvent) => TLEvent, label?:
 }
 
 /** Сдвиг событий, стоящих после `from` на указанных дорожках (риппл). */
+/** Запомнить правку, после которой можно сделать post-edit ripple. */
+export function recordEdit(trackIds: string[], at: number, delta: number) {
+  if (Math.abs(delta) > 1e-6) set({ lastEdit: { trackIds, at, delta } })
+}
+
+/**
+ * Post-edit ripple: сдвинуть всё, что стоит после места последней правки, на её величину.
+ * 'tracks' — затронутые дорожки (F), 'markers' — плюс маркеры и регионы (⌘F), 'all' — все дорожки (⌘⇧F).
+ */
+export function postEditRipple(scope: 'tracks' | 'markers' | 'all') {
+  const e = get().lastEdit
+  if (!e) return
+  const ids = new Set(e.trackIds)
+  commit(scope === 'all' ? 'Риппл всех дорожек' : 'Риппл после правки', (d) => {
+    const moved = ripple(d, scope === 'all' ? 'all' : ids, e.at, e.delta)
+    if (scope !== 'markers') return moved
+    return {
+      ...moved,
+      markers: d.markers.map((m) => (m.time >= e.at - 1e-6 ? { ...m, time: Math.max(0, m.time + e.delta) } : m)),
+      regions: d.regions.map((r) => (r.start >= e.at - 1e-6 ? { ...r, start: Math.max(0, r.start + e.delta), end: Math.max(0, r.end + e.delta) } : r)),
+    }
+  })
+  set({ lastEdit: null })
+}
+
 function ripple(d: Doc, trackIds: Set<string> | 'all', from: number, delta: number): Doc {
   return {
     ...d,
@@ -490,6 +521,14 @@ export function deleteSelection() {
     return next
   })
   set({ selectedIds: [] })
+  if (!s.autoRipple) {
+    const removed = s.doc.events.filter((e) => ids.has(e.id))
+    if (removed.length) {
+      const at = Math.max(...removed.map((e) => e.start + e.length))
+      const len = at - Math.min(...removed.map((e) => e.start))
+      recordEdit([...new Set(removed.map((e) => e.trackId))], at, -len)
+    }
+  }
 }
 
 /** Вырезать отрезок времени на всех дорожках (используется Delete при выделении времени). */
@@ -510,7 +549,7 @@ export function deleteTimeRange(a: number, b: number) {
           id: e.start < a ? uid() : e.id,
           start: b,
           length: end - b,
-          offset: e.offset + (b - e.start),
+          offset: e.offset + (b - e.start) * rateOf(e),
           fadeIn: e.start < a ? 0 : e.fadeIn,
         })
     }
@@ -546,7 +585,7 @@ export function splitAt(t = get().cursor) {
         groupId = regroup.get(groupId)!
       }
       out.push({ ...e, length: left, fadeOut: 0 })
-      const r = { ...e, id: uid(), start: t, length: e.length - left, offset: e.offset + left, fadeIn: 0, groupId }
+      const r = { ...e, id: uid(), start: t, length: e.length - left, offset: e.offset + left * rateOf(e), fadeIn: 0, groupId }
       newIds.push(r.id)
       out.push(r)
     }
@@ -565,7 +604,7 @@ export function trimToCursor(side: 'start' | 'end') {
     (e) => {
       const end = e.start + e.length
       if (t <= e.start || t >= end) return e
-      if (side === 'start') return { ...e, start: t, length: end - t, offset: e.offset + (t - e.start), fadeIn: 0 }
+      if (side === 'start') return { ...e, start: t, length: end - t, offset: e.offset + (t - e.start) * rateOf(e), fadeIn: 0 }
       return { ...e, length: t - e.start, fadeOut: 0 }
     },
     side === 'start' ? 'Обрезка начала' : 'Обрезка конца',
@@ -586,7 +625,7 @@ export function trimToSelection() {
       const ns = Math.max(a, e.start)
       const ne = Math.min(b, end)
       if (ne <= ns) return []
-      return [{ ...e, start: ns, length: ne - ns, offset: e.offset + (ns - e.start), fadeIn: Math.min(e.fadeIn, ne - ns), fadeOut: Math.min(e.fadeOut, ne - ns) }]
+      return [{ ...e, start: ns, length: ne - ns, offset: e.offset + (ns - e.start) * rateOf(e), fadeIn: Math.min(e.fadeIn, ne - ns), fadeOut: Math.min(e.fadeOut, ne - ns) }]
     }),
   }))
 }

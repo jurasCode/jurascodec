@@ -20,6 +20,7 @@ import { Input } from '@/components/ui/input'
 import { Button } from '@/components/ui/button'
 import { ToolBtn } from '@/components/ToolBtn'
 import { TrimmerTab } from "@/components/TrimmerTab"
+import { TitleControls } from "@/components/TitleControls"
 import { log } from "@/lib/log"
 import { openInTrimmer } from "@/lib/trimmer"
 import { importDropped, pickAndImport, removeMedia } from "@/engine/media"
@@ -441,7 +442,7 @@ function GeneratorsTab() {
         </div>
       </ScrollArea>
       {target?.gen && (
-        <div className="w-52 shrink-0 space-y-2 border-l p-2 text-[11px]">
+        <div className={target.gen.type === "text" ? "w-64 shrink-0 space-y-2 overflow-y-auto border-l p-2 text-[11px]" : "w-52 shrink-0 space-y-2 border-l p-2 text-[11px]"}>
           <div className="font-medium">Параметры генератора</div>
           {target.gen.type === 'text' && (
             <textarea
@@ -458,6 +459,7 @@ function GeneratorsTab() {
               }}
             />
           )}
+          {target.gen.type === 'text' && <TitleControls e={target} />}
           {(['color', 'color2'] as const).map((k) =>
             k === 'color2' && !['gradient', 'checker'].includes(target.gen!.type) ? null : (
               <label key={k} className="flex items-center gap-2">

@@ -13,3 +13,4 @@ releases/
 # ключи подписи никогда не коммитим (лежат в ~/.tauri)
 *.key
 .claude/
+app/src-tauri/binaries/

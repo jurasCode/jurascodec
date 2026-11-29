@@ -31,6 +31,8 @@ import {
   placeMedia,
   projectEnd,
   q,
+  rateOf,
+  recordEdit,
   selectEvents,
   setCursor,
   setTimeSel,
@@ -53,7 +55,9 @@ const get = useEditor.getState
 const SNAP_PX = 8
 const isMod = (e: { metaKey: boolean; ctrlKey: boolean }) => (isMac ? e.metaKey : e.ctrlKey)
 
-type DragMode = 'move' | 'trim-start' | 'trim-end' | 'fade-in' | 'fade-out'
+/** move, обрезка, фейды; slip — содержимое внутри события (⌥), slide — событие с подрезкой соседей (⌘⌥),
+ *  stretch — растяжение конца с изменением скорости (⌘). */
+type DragMode = 'move' | 'trim-start' | 'trim-end' | 'fade-in' | 'fade-out' | 'slip' | 'slide' | 'stretch'
 
 export function Timeline() {
   const doc = useEditor((s) => s.doc)
@@ -247,6 +251,7 @@ export function Timeline() {
     const frame = 1 / s.project.fps
     let ids: Set<string>
     if (mode === 'move') ids = new Set(expandGroups(s.selectedIds.includes(e0.id) ? s.selectedIds : [e0.id]))
+    else if (mode === 'slip' || mode === 'slide' || mode === 'stretch') ids = new Set([e0.id])
     else {
       // обрезка затрагивает и события группы с тем же краем
       const edge = (x: TLEvent) => (mode === 'trim-start' ? x.start : x.start + x.length)
@@ -302,6 +307,49 @@ export function Timeline() {
               : x,
           ),
         }))
+      } else if (mode === 'slip') {
+        // содержимое сдвигается под неподвижным событием: тянем вправо — показываем более раннюю часть
+        const r = rateOf(e0)
+        const limit = sourceLimit(e0)
+        let off = e0.offset - q(dt) * r
+        off = Math.max(0, Number.isFinite(limit) ? Math.min(off, limit - e0.length * r) : off)
+        liveUpdate(() => ({ ...startDoc, events: startDoc.events.map((x) => (x.id === e0.id ? { ...x, offset: off } : x)) }))
+      } else if (mode === 'slide') {
+        // событие едет по дорожке, соседи справа и слева подрезаются, чтобы не было дыр
+        const same = startDoc.events.filter((x) => x.trackId === e0.trackId && x.id !== e0.id)
+        const prev = same.find((x) => Math.abs(x.start + x.length - e0.start) < 1e-6)
+        const next = same.find((x) => Math.abs(x.start - (e0.start + e0.length)) < 1e-6)
+        let d = q(e0.start + dt) - e0.start
+        d = Math.max(d, -e0.start)
+        if (prev) {
+          d = Math.max(d, frame - prev.length)
+          const lim = sourceLimit(prev)
+          if (Number.isFinite(lim)) d = Math.min(d, (lim - prev.offset) / rateOf(prev) - prev.length)
+        }
+        if (next) {
+          d = Math.min(d, next.length - frame)
+          if (Number.isFinite(sourceLimit(next))) d = Math.max(d, -next.offset / rateOf(next))
+        }
+        liveUpdate(() => ({
+          ...startDoc,
+          events: startDoc.events.map((x) => {
+            if (x.id === e0.id) return { ...x, start: x.start + d }
+            if (prev && x.id === prev.id) return { ...x, length: x.length + d }
+            if (next && x.id === next.id) return { ...x, start: x.start + d, length: x.length - d, offset: x.offset + d * rateOf(x) }
+            return x
+          }),
+        }))
+      } else if (mode === 'stretch') {
+        // растяжение: тот же фрагмент исходника на новую длину → меняется скорость (0,1×–16×)
+        const r0 = rateOf(e0)
+        const span = e0.length * r0
+        let len = Math.max(frame, q(e0.start + e0.length + dt) - e0.start)
+        const rate = Math.min(16, Math.max(0.1, span / len))
+        len = span / rate
+        liveUpdate(() => ({
+          ...startDoc,
+          events: startDoc.events.map((x) => (x.id === e0.id ? { ...x, length: len, rate, fadeOut: Math.min(x.fadeOut, len) } : x)),
+        }))
       } else if (mode === 'trim-start' || mode === 'trim-end') {
         const edge0 = mode === 'trim-start' ? e0.start : e0.start + e0.length
         dt = q(edge0 + dt) - edge0
@@ -320,11 +368,11 @@ export function Timeline() {
           if (mode === 'trim-start') {
             let d = Math.min(dt, x.length - frame)
             d = Math.max(d, -x.start)
-            if (Number.isFinite(limit)) d = Math.max(d, -x.offset)
-            return { ...x, start: x.start + d, length: x.length - d, offset: x.offset + d, fadeIn: Math.min(x.fadeIn, x.length - d) }
+            if (Number.isFinite(limit)) d = Math.max(d, -x.offset / rateOf(x))
+            return { ...x, start: x.start + d, length: x.length - d, offset: x.offset + d * rateOf(x), fadeIn: Math.min(x.fadeIn, x.length - d) }
           }
           let d = Math.max(dt, frame - x.length)
-          if (Number.isFinite(limit)) d = Math.min(d, limit - x.offset - x.length)
+          if (Number.isFinite(limit)) d = Math.min(d, (limit - x.offset) / rateOf(x) - x.length)
           rippleDelta = d
           return { ...x, length: x.length + d, fadeOut: Math.min(x.fadeOut, x.length + d) }
         })
@@ -365,8 +413,16 @@ export function Timeline() {
         })
         useEditor.setState({ selectedTrackId: get().doc.tracks.find((t) => get().doc.events.some((x) => x.id === e0.id && x.trackId === t.id))?.id ?? null })
       }
+      // для post-edit ripple (F): запоминаем, насколько сдвинулся конец события
+      if (moved && (mode === 'trim-end' || mode === 'stretch')) {
+        const now = get().doc.events.find((x) => x.id === e0.id)
+        if (now) recordEdit([e0.trackId], e0.start + e0.length, now.start + now.length - (e0.start + e0.length))
+      }
       const labels: Record<DragMode, string> = {
         move: 'Перемещение',
+        slip: 'Slip (сдвиг содержимого)',
+        slide: 'Slide (сдвиг с соседями)',
+        stretch: 'Растяжение (скорость)',
         'trim-start': 'Обрезка начала',
         'trim-end': 'Обрезка конца',
         'fade-in': 'Фейд на входе',
@@ -435,9 +491,14 @@ export function Timeline() {
     else if (ly < 9 && lx >= r.width / 2 && Math.abs(r.width - lx - e.fadeOut * p) < 9) mode = 'fade-out'
     else if (lx < EDGE_PX && r.width > EDGE_PX * 3) mode = 'trim-start'
     else if (lx > r.width - EDGE_PX && r.width > EDGE_PX * 3) mode = 'trim-end'
+    // модификаторы как в событийном монтаже: ⌥ — slip, ⌘⌥ — slide, ⌘ + конец события — растяжение
+    if (mode === 'move' && ev.altKey) mode = isMod(ev) ? 'slide' : 'slip'
+    else if (mode === 'trim-end' && isMod(ev) && !ev.altKey) mode = 'stretch'
+    const special = mode === 'slip' || mode === 'slide' || mode === 'stretch'
 
     useEditor.setState({ selectedTrackId: e.trackId })
-    if (isMod(ev)) {
+    if (special) selectEvents([id])
+    else if (isMod(ev)) {
       selectEvents([id], 'toggle')
       if (!get().selectedIds.includes(id)) return
     } else if (ev.shiftKey) selectEvents([id], 'add')

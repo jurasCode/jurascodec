@@ -51,6 +51,9 @@ export const EventView = memo(function EventView({ e, track, media, pps, selecte
       >
         {e.gen?.type === 'text' && <Type className="size-2.5 shrink-0" />}
         {e.fx.length > 0 && <Sparkles className="size-2.5 shrink-0 text-amber-300" />}
+        {(e.rate ?? 1) !== 1 && (
+          <span className="shrink-0 rounded-sm bg-black/40 px-1 text-[9px] text-sky-200 tabular">×{(e.rate ?? 1).toFixed(2).replace(/\.?0+$/, '')}</span>
+        )}
         <span className="truncate">{e.gen?.type === 'text' ? e.gen.text.split('\n')[0] || e.name : e.name}</span>
       </div>
 
@@ -130,7 +133,7 @@ function Thumbs({
   const last = Math.min(Math.ceil(total / tileW), Math.ceil((viewRight - x0) / tileW))
   const tiles = []
   for (let i = first; i < last && i - first < 200; i++) {
-    const t = e.offset + (i * tileW) / pps
+    const t = e.offset + ((i * tileW) / pps) * (e.rate ?? 1)
     let best = media.thumbs[0]
     for (const th of media.thumbs) if (Math.abs(th.t - t) < Math.abs(best.t - t)) best = th
     tiles.push(
@@ -178,8 +181,9 @@ function Waveform({
     const mid = h / 2
     const secPerPx = e.length / cw
     for (let x = 0; x < cw; x++) {
-      const a = Math.floor((e.offset + x * secPerPx) * rate)
-      const b = Math.max(a + 1, Math.floor((e.offset + (x + 1) * secPerPx) * rate))
+      const sp = e.rate ?? 1
+      const a = Math.floor((e.offset + x * secPerPx * sp) * rate)
+      const b = Math.max(a + 1, Math.floor((e.offset + (x + 1) * secPerPx * sp) * rate))
       let m = 0
       for (let i = a; i < b && i < peaks.length; i++) if (peaks[i] > m) m = peaks[i]
       const amp = Math.min(1, m * level) * (mid - 1)
@@ -187,7 +191,7 @@ function Waveform({
     }
     ctx.fillStyle = 'rgba(255,255,255,0.15)'
     ctx.fillRect(0, mid, cw, 1)
-  }, [peaks, rate, e.offset, e.length, cw, h, level])
+  }, [peaks, rate, e.offset, e.length, e.rate, cw, h, level])
   return <canvas ref={ref} className="absolute inset-0" style={{ width: w, height: h }} />
 }
 

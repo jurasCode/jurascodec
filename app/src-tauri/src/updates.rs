@@ -25,18 +25,12 @@ struct Progress {
     total: Option<u64>,
 }
 
-fn is_local(u: &Url) -> bool {
-    matches!(u.host_str(), Some("localhost") | Some("127.0.0.1"))
-}
-
 #[tauri::command]
 pub async fn check_update(app: AppHandle, pending: State<'_, Pending>, url: String) -> Result<Option<UpdateInfo>, String> {
     let endpoint = Url::parse(&url).map_err(|e| format!("неверный адрес: {e}"))?;
-    if endpoint.scheme() != "https" && !is_local(&endpoint) {
-        return Err("адрес обновлений должен быть https (http разрешён только для localhost)".into());
+    if endpoint.scheme() != "https" {
+        return Err("адрес обновлений должен начинаться с https://".into());
     }
-    // http допускается только для localhost (проверено выше); флаг dangerousInsecureTransportProtocol
-    // в tauri.conf.json нужен плагину, остальные адреса отсекает проверка на https.
     let updater = app
         .updater_builder()
         .endpoints(vec![endpoint])

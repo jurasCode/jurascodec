@@ -5,7 +5,7 @@ import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, D
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
-import { defaultRange, exportProject, PRESETS, supportedPresets, videoBitrate, type ExportPreset, type ExportQuality } from '@/engine/export'
+import { defaultRange, exportJurasCodec, exportProject, PRESETS, supportedPresets, videoBitrate, type ExportPreset, type ExportQuality } from '@/engine/export'
 import { saveBlob } from '@/lib/saveFile'
 import { formatTimecode } from '@/lib/time'
 import { cn } from '@/lib/utils'
@@ -19,6 +19,7 @@ const QUALITY_LABEL: Record<ExportQuality, string> = {
 }
 
 const CARDS: Record<ExportPreset, { title: string; sub: string }> = {
+  jurascodec: { title: 'jurasCodec', sub: 'MP4 · лучшее качество и скорость' },
   h264: { title: 'H.264', sub: 'MP4 · совместимость' },
   hevc: { title: 'HEVC', sub: 'MP4 · меньше размер' },
   av1: { title: 'AV1', sub: 'MP4 · макс. сжатие' },
@@ -53,7 +54,7 @@ function ExportForm({ busy, setBusy }: { busy: boolean; setBusy: (b: boolean) =>
   const project = useEditor((s) => s.project)
   const hasSel = useEditor((s) => !!s.timeSel)
   const [name, setName] = useState(() => useEditor.getState().project.name)
-  const [preset, setPreset] = useState<ExportPreset>('h264')
+  const [preset, setPreset] = useState<ExportPreset>('jurascodec')
   const [quality, setQuality] = useState<ExportQuality>('high')
   const [scale, setScale] = useState('1')
   const [range, setRange] = useState<'all' | 'sel'>(() => (useEditor.getState().timeSel ? 'sel' : 'all'))
@@ -88,20 +89,34 @@ function ExportForm({ busy, setBusy }: { busy: boolean; setBusy: (b: boolean) =>
     setBusy(true)
     abort.current = new AbortController()
     const t0 = performance.now()
+    const opts = {
+      preset,
+      quality,
+      scale: k,
+      range: r,
+      audio,
+      signal: abort.current.signal,
+      onProgress: (p: number, frame: number, total: number) => {
+        const el = (performance.now() - t0) / 1000
+        const eta = p > 0.02 ? Math.max(0, el / p - el) : NaN
+        setProgress({ p, frame, total, eta: Number.isFinite(eta) ? `${Math.ceil(eta)} с` : '…' })
+      },
+    }
     try {
-      const blob = await exportProject({
-        preset,
-        quality,
-        scale: k,
-        range: r,
-        audio,
-        signal: abort.current.signal,
-        onProgress: (p, frame, total) => {
-          const el = (performance.now() - t0) / 1000
-          const eta = p > 0.02 ? Math.max(0, el / p - el) : NaN
-          setProgress({ p, frame, total, eta: Number.isFinite(eta) ? `${Math.ceil(eta)} с` : '…' })
-        },
-      })
+      if (preset === 'jurascodec') {
+        // jurasCodec пишет сразу в файл: путь выбирается до начала рендера
+        const { save } = await import('@tauri-apps/plugin-dialog')
+        const path = await save({ defaultPath: `${name || 'render'}.mp4`, filters: [{ name: 'MP4', extensions: ['mp4'] }] })
+        if (!path) return
+        const res = await exportJurasCodec(opts, path)
+        const secs = (performance.now() - t0) / 1000
+        toast.success(`jurasCodec: готово за ${secs.toFixed(1)} с — ${(res.bytes / 1048576).toFixed(1)} МБ, ${(res.frames / secs).toFixed(0)} кадр/с`, {
+          description: path,
+        })
+        useEditor.setState({ renderOpen: false })
+        return
+      }
+      const blob = await exportProject(opts)
       const secs = ((performance.now() - t0) / 1000).toFixed(1)
       const saved = await saveBlob(blob, `${name || 'render'}.${ext}`, ext)
       if (saved) toast.success(`Готово за ${secs} с — ${(blob.size / 1048576).toFixed(1)} МБ`, { description: saved })
@@ -126,8 +141,30 @@ function ExportForm({ busy, setBusy }: { busy: boolean; setBusy: (b: boolean) =>
 
         <div className="space-y-4 px-5 py-4">
           {/* формат — карточки */}
+          <button
+            disabled={busy}
+            onClick={() => setPreset('jurascodec')}
+            className={cn(
+              'flex w-full items-start gap-3 rounded-lg border px-3 py-2.5 text-left transition-colors',
+              preset === 'jurascodec' ? 'border-emerald-400 bg-emerald-400/10 ring-1 ring-emerald-400' : 'hover:border-foreground/30 hover:bg-accent/40',
+            )}
+          >
+            <img src="/favicon.png" alt="" className="mt-0.5 size-8 rounded-md" draggable={false} />
+            <div className="min-w-0 flex-1">
+              <div className="flex items-center gap-2 text-sm font-semibold">
+                jurasCodec
+                <span className="rounded bg-amber-400/15 px-1.5 py-0.5 text-[10px] font-semibold tracking-wide text-amber-300 uppercase">бета</span>
+                <Zap className="ml-auto size-3.5 text-amber-400" aria-label="аппаратно" />
+              </div>
+              <p className="mt-0.5 text-[11px] leading-snug text-muted-foreground">
+                Новейшая разработка JurasCodec: аппаратный HEVC на Media Engine Apple Silicon, постоянное качество вместо
+                фиксированного битрейта, ключевые кадры на склейках, звук AAC 256 кбит/с. Файл MP4 открывается везде.
+                Кодек находится в бета-тестировании.
+              </p>
+            </div>
+          </button>
           <div className="grid grid-cols-4 gap-2">
-            {(Object.keys(PRESETS) as ExportPreset[]).map((p) => {
+            {(Object.keys(PRESETS) as ExportPreset[]).filter((p) => p !== 'jurascodec').map((p) => {
               const ok = support ? support[p] : true
               const active = preset === p
               return (

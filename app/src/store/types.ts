@@ -23,7 +23,23 @@ export interface MediaItem {
 
 export type GeneratorType = 'solid' | 'gradient' | 'text' | 'checker' | 'bars' | 'noise'
 
-export interface Generator {
+/** Параметры титра (генератор «Текст»). Все поля необязательны — значения по умолчанию в TITLE_DEFAULTS. */
+export interface TitleStyle {
+  font?: string // семейство шрифта
+  size?: number // высота строки в долях высоты кадра (0,11 ≈ кегль 120 для 1080p)
+  x?: number // позиция центра/края текста 0..1 по ширине кадра
+  y?: number // позиция центра блока 0..1 по высоте кадра
+  align?: 'left' | 'center' | 'right'
+  bold?: boolean
+  italic?: boolean
+  outline?: number // толщина обводки в долях размера шрифта (0 — нет)
+  outlineColor?: string
+  shadow?: boolean
+  box?: boolean // полупрозрачная подложка под текстом
+  boxColor?: string
+}
+
+export interface Generator extends TitleStyle {
   type: GeneratorType
   color: string
   color2: string
@@ -66,6 +82,7 @@ export interface TLEvent {
   fx: Fx[]
   groupId: string | null
   mute: boolean
+  rate?: number // скорость воспроизведения события (1 — обычная, 2 — вдвое быстрее, 0,5 — замедление)
   panCrop?: Keyframe[] // Pan/Crop события: ключевые кадры (пусто — без трансформации)
 }
 

@@ -21,11 +21,11 @@ import {
 } from 'mediabunny'
 import { envAt } from '@/lib/automation'
 import { effectiveFades, fadeProgress } from '@/lib/fades'
-import { mediaById, projectEnd, useEditor } from '@/store/editor'
+import { rateOf, mediaById, projectEnd, useEditor } from '@/store/editor'
 import type { TLEvent } from '@/store/types'
 import { player, type FrameSource } from './player'
 
-export type ExportPreset = 'h264' | 'hevc' | 'av1' | 'vp9'
+export type ExportPreset = 'jurascodec' | 'h264' | 'hevc' | 'av1' | 'vp9'
 export type ExportQuality = 'low' | 'medium' | 'high' | 'very-high'
 
 export interface ExportOptions {
@@ -39,6 +39,7 @@ export interface ExportOptions {
 }
 
 export const PRESETS: Record<ExportPreset, { label: string; codec: 'avc' | 'hevc' | 'av1' | 'vp9'; ext: string; hw: boolean }> = {
+  jurascodec: { label: 'MP4 — jurasCodec (бета): постоянное качество, аппаратный HEVC', codec: 'hevc', ext: 'mp4', hw: true },
   h264: { label: 'MP4 — H.264 (максимальная совместимость)', codec: 'avc', ext: 'mp4', hw: true },
   hevc: { label: 'MP4 — HEVC / H.265 (меньше размер, Apple)', codec: 'hevc', ext: 'mp4', hw: true },
   av1: { label: 'MP4 — AV1 (максимальное сжатие)', codec: 'av1', ext: 'mp4', hw: false },
@@ -48,7 +49,7 @@ export const PRESETS: Record<ExportPreset, { label: string; codec: 'avc' | 'hevc
 // Бит на пиксель кадра для H.264; остальные кодеки эффективнее (коэффициенты ниже).
 // 1080p30: низкое ≈ 4,4, среднее ≈ 7,5, высокое ≈ 12, очень высокое ≈ 20 Мбит/с; 4K — вчетверо больше.
 const BPP: Record<ExportQuality, number> = { low: 0.07, medium: 0.12, high: 0.2, 'very-high': 0.32 }
-const CODEC_EFFICIENCY: Record<ExportPreset, number> = { h264: 1, hevc: 0.65, av1: 0.55, vp9: 0.7 }
+const CODEC_EFFICIENCY: Record<ExportPreset, number> = { jurascodec: 0.65, h264: 1, hevc: 0.65, av1: 0.55, vp9: 0.7 }
 
 /** Битрейт видео, бит/с. */
 export function videoBitrate(preset: ExportPreset, quality: ExportQuality, w: number, h: number, fps: number) {
@@ -58,14 +59,23 @@ export function videoBitrate(preset: ExportPreset, quality: ExportQuality, w: nu
 export const AUDIO_BITRATE = { aac: 256_000, opus: 192_000 }
 
 export async function supportedPresets(): Promise<Record<ExportPreset, boolean>> {
+  // jurasCodec кодирует нативно (VideoToolbox), остальные — через WebCodecs движка окна
   const { width, height } = useEditor.getState().project
   const out = {} as Record<ExportPreset, boolean>
   for (const [k, p] of Object.entries(PRESETS)) out[k as ExportPreset] = await canEncodeVideo(p.codec, { width, height }).catch(() => false)
+  out.jurascodec = true
   return out
 }
 
 /** Чётные размеры кадра — требование большинства кодеров. */
 const even = (n: number) => Math.max(2, Math.round(n / 2) * 2)
+
+/** H.264 High Profile с уровнем по размеру кадра (по умолчанию WebKit выбирает Baseline — хуже качество). */
+function avcHighCodec(w: number, h: number, fps: number) {
+  const mbps = (Math.ceil(w / 16) * Math.ceil(h / 16)) * fps // макроблоков в секунду
+  const level = mbps <= 245_760 ? '28' : mbps <= 522_240 ? '2a' : mbps <= 983_040 ? '33' : mbps <= 2_073_600 ? '34' : '3c'
+  return 'avc1.6400' + level
+}
 
 // ---------------------------------------------------------------- последовательный декод кадров
 
@@ -89,7 +99,7 @@ class EventFrames {
     const track = await this.input.getPrimaryVideoTrack()
     if (!track) return
     const sink = new VideoSampleSink(track)
-    this.iter = sink.samples(this.e.offset, this.e.offset + this.e.length + 1)
+    this.iter = sink.samples(this.e.offset, this.e.offset + this.e.length * rateOf(this.e) + 1)
   }
 
   /** Кадр исходника для момента источника ts (последний кадр с timestamp ≤ ts). */
@@ -178,7 +188,9 @@ async function mixAudio(start: number, end: number, sampleRate: number, signal: 
       }
       gain.gain.setValueCurveAtTime(g, a - start, b - a)
       pan.pan.setValueCurveAtTime(p, a - start, b - a)
-      src.start(a - start, e.offset + (a - e.start), b - a)
+      // скорость события: исходник читается быстрее/медленнее (высота тона меняется, как у плёнки)
+      src.playbackRate.value = rateOf(e)
+      src.start(a - start, e.offset + (a - e.start) * rateOf(e), (b - a) * rateOf(e))
     }
   }
   if (!any) return null
@@ -210,6 +222,7 @@ export async function exportProject(o: ExportOptions): Promise<Blob> {
     latencyMode: 'quality',
     keyFrameInterval: 2,
     hardwareAcceleration: preset.hw ? 'prefer-hardware' : 'no-preference',
+    ...(preset.codec === 'avc' ? { fullCodecString: avcHighCodec(W, H, fps) } : {}),
   })
   output.addVideoTrack(video, { frameRate: fps })
 
@@ -225,33 +238,12 @@ export async function exportProject(o: ExportOptions): Promise<Blob> {
   }
 
   await output.start()
-
-  // декодеры для видеособытий диапазона
-  const frames = new Map<string, EventFrames>()
-  for (const e of s.doc.events) {
-    const m = mediaById(e.mediaId)
-    if (e.kind !== 'video' || m?.kind !== 'video' || e.start >= end || e.start + e.length <= start) continue
-    const f = new EventFrames(e)
-    try {
-      await f.open()
-      frames.set(e.id, f)
-    } catch {
-      f.close()
-    }
-  }
+  const frames = await openFrameSources(start, end)
 
   try {
     for (let i = 0; i < total; i++) {
       if (o.signal.aborted) throw new DOMException('Отменено', 'AbortError')
-      const t = start + i / fps
-      const sources = new Map<string, FrameSource>()
-      for (const [id, f] of frames) {
-        const e = s.doc.events.find((x) => x.id === id)!
-        if (t < e.start || t >= e.start + e.length) continue
-        const fr = await f.frameAt(e.offset + (t - e.start))
-        if (fr) sources.set(id, fr)
-      }
-      player.render(canvas, { time: t, sources, size: { w: W, h: H } })
+      await renderFrame(canvas, frames, start + i / fps, W, H)
       await video.add(i / fps, 1 / fps)
       if (i % 5 === 0) o.onProgress(i / total, i, total)
     }
@@ -266,6 +258,150 @@ export async function exportProject(o: ExportOptions): Promise<Blob> {
   o.onProgress(1, total, total)
   const buf = (output.target as BufferTarget).buffer!
   return new Blob([buf], { type: preset.ext === 'webm' ? 'video/webm' : 'video/mp4' })
+}
+
+/** Декодеры кадров для видеособытий диапазона (последовательное чтение исходников). */
+async function openFrameSources(start: number, end: number) {
+  const frames = new Map<string, EventFrames>()
+  for (const e of useEditor.getState().doc.events) {
+    const m = mediaById(e.mediaId)
+    if (e.kind !== 'video' || m?.kind !== 'video' || e.start >= end || e.start + e.length <= start) continue
+    const f = new EventFrames(e)
+    try {
+      await f.open()
+      frames.set(e.id, f)
+    } catch {
+      f.close()
+    }
+  }
+  return frames
+}
+
+/** Отрисовать кадр таймлайна в момент t в canvas размера W×H. */
+async function renderFrame(canvas: HTMLCanvasElement, frames: Map<string, EventFrames>, t: number, W: number, H: number) {
+  const events = useEditor.getState().doc.events
+  const sources = new Map<string, FrameSource>()
+  for (const [id, f] of frames) {
+    const e = events.find((x) => x.id === id)!
+    if (t < e.start || t >= e.start + e.length) continue
+    const fr = await f.frameAt(e.offset + (t - e.start) * rateOf(e))
+    if (fr) sources.set(id, fr)
+  }
+  player.render(canvas, { time: t, sources, size: { w: W, h: H } })
+}
+
+// ---------------------------------------------------------------- jurasCodec (бета)
+
+/**
+ * Качество jurasCodec → параметр постоянного качества VideoToolbox (0..1). Подобрано замерами PSNR на сложном
+ * 1080p: 0,8 ≈ 39,3 дБ при 8 Мбит/с, 0,85 ≈ 39,7 дБ при 10,7 Мбит/с (H.264 High: 39,15 дБ при 11,7 Мбит/с).
+ */
+const JC_QUALITY: Record<ExportQuality, number> = { low: 0.7, medium: 0.8, high: 0.85, 'very-high': 0.9 }
+
+/** Кадровая частота как дробь: 29,97 → 30000/1001, 23,976 → 24000/1001. */
+function fpsFraction(fps: number): [number, number] {
+  const r = Math.round(fps)
+  return Math.abs(fps - r) < 1e-3 ? [r, 1] : [r * 1000, 1001]
+}
+
+/**
+ * jurasCodec: кадры рендерятся в окне и передаются в нативный кодировщик (VideoToolbox, Media Engine):
+ * аппаратный HEVC в режиме постоянного качества с потолком битрейта, ключевые кадры на склейках,
+ * B-кадры, цвет BT.709, звук AAC 256 кбит/с, MP4 с быстрым стартом. Запись сразу в файл outPath.
+ */
+export async function exportJurasCodec(o: ExportOptions, outPath: string): Promise<{ bytes: number; frames: number; mode: string }> {
+  const { invoke } = await import('@tauri-apps/api/core')
+  const s = useEditor.getState()
+  const { project } = s
+  const W = even(project.width * o.scale)
+  const H = even(project.height * o.scale)
+  const fps = project.fps
+  const [fpsNum, fpsDen] = fpsFraction(fps)
+  const { start, end } = o.range
+  const total = Math.max(1, Math.round((end - start) * fps))
+
+  const audioBuf = o.audio ? await mixAudio(start, end, project.sampleRate, o.signal) : null
+  const channels = audioBuf ? Math.min(2, audioBuf.numberOfChannels) : 0
+  const avg = videoBitrate('jurascodec', o.quality, W, H, fps)
+  const mode = await invoke<string>('jc_enc_start', {
+    args: {
+      out: outPath,
+      width: W,
+      height: H,
+      fps_num: fpsNum,
+      fps_den: fpsDen,
+      codec: 'hevc',
+      quality: JC_QUALITY[o.quality],
+      bitrate: avg,
+      max_bitrate: Math.min(240e6, avg * 3),
+      channels,
+      audio_rate: project.sampleRate,
+    },
+  })
+
+  // ключевые кадры — на монтажных склейках видео (начало/конец событий)
+  const cuts = new Set<number>()
+  for (const e of s.doc.events) {
+    if (e.kind !== 'video') continue
+    for (const edge of [e.start, e.start + e.length]) {
+      const fi = Math.round((edge - start) * fps)
+      if (fi > 0 && fi < total) cuts.add(fi)
+    }
+  }
+
+  // сообщения уходят параллельно (до 3 одновременно), нативная часть выстраивает их по номеру seq
+  let seq = 0
+  const queue: Promise<unknown>[] = []
+  const send = async (type: number, data: Uint8Array, index: number, flags = 0) => {
+    queue.push(invoke('jc_enc_write', data, { headers: { 'x-type': String(type), 'x-flags': String(flags), 'x-index': String(index), 'x-seq': String(seq++) } }))
+    while (queue.length >= 3) await queue.shift()
+  }
+
+  // звук отправляется кусками по 1 с, чередуясь с кадрами — так кодировщику проще писать MP4
+  let audioPos = 0
+  const sendAudioUntil = async (sample: number) => {
+    if (!audioBuf) return
+    const len = audioBuf.length
+    const L = audioBuf.getChannelData(0)
+    const R = channels > 1 ? audioBuf.getChannelData(1) : L
+    while (audioPos < Math.min(sample, len)) {
+      const n = Math.min(project.sampleRate, len - audioPos)
+      const pcm = new Float32Array(n * channels)
+      for (let k = 0; k < n; k++) {
+        pcm[k * channels] = L[audioPos + k]
+        if (channels > 1) pcm[k * channels + 1] = R[audioPos + k]
+      }
+      await send(2, new Uint8Array(pcm.buffer), audioPos)
+      audioPos += n
+    }
+  }
+
+  const canvas = document.createElement('canvas')
+  canvas.width = W
+  canvas.height = H
+  const ctx = canvas.getContext('2d', { willReadFrequently: true })!
+  const frames = await openFrameSources(start, end)
+  try {
+    for (let i = 0; i < total; i++) {
+      if (o.signal.aborted) throw new DOMException('Отменено', 'AbortError')
+      await renderFrame(canvas, frames, start + i / fps, W, H)
+      // конвейер: следующие кадры рендерятся, пока предыдущие передаются и кодируются
+      const data = new Uint8Array(ctx.getImageData(0, 0, W, H).data.buffer)
+      await sendAudioUntil(Math.ceil(((i + fps) / fps) * project.sampleRate))
+      await send(1, data, i, cuts.has(i) ? 1 : 0)
+      if (i % 5 === 0) o.onProgress(i / total, i, total)
+    }
+    await sendAudioUntil(Infinity)
+    await Promise.all(queue)
+    const [bytes, nframes, finalMode] = (await invoke<string>('jc_enc_finish')).split(' ')
+    o.onProgress(1, total, total)
+    return { bytes: +bytes, frames: +nframes, mode: finalMode ?? mode }
+  } catch (err) {
+    await invoke('jc_enc_cancel').catch(() => {})
+    throw err
+  } finally {
+    for (const f of frames.values()) f.close()
+  }
 }
 
 export function defaultRange() {

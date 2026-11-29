@@ -9,6 +9,7 @@ import { appVersion } from "@/lib/updates"
 export function AboutDialog() {
   const open = useEditor((s) => s.aboutOpen)
   const [ver, setVer] = useState("")
+  const [licenses, setLicenses] = useState(false)
   useEffect(() => {
     if (open) void appVersion().then(setVer)
   }, [open])
@@ -30,7 +31,31 @@ export function AboutDialog() {
           <p>
             Все горячие клавиши — <Kbd>F1</Kbd>
           </p>
+          <p>© 2026 jurasCode. Все права защищены.</p>
+          <button className="text-primary underline-offset-2 hover:underline" onClick={() => setLicenses(true)}>
+            Лицензии сторонних компонентов
+          </button>
         </div>
+      </DialogContent>
+      <LicensesDialog open={licenses} onOpenChange={setLicenses} />
+    </Dialog>
+  )
+}
+
+/** Тексты лицензий открытых компонентов (app/public/licenses.txt, генерируется scripts/gen-notices.mjs). */
+function LicensesDialog({ open, onOpenChange }: { open: boolean; onOpenChange: (v: boolean) => void }) {
+  const [text, setText] = useState('')
+  useEffect(() => {
+    if (open && !text) void fetch('/licenses.txt').then((r) => r.text()).then(setText).catch(() => setText('Файл лицензий не найден.'))
+  }, [open, text])
+  return (
+    <Dialog open={open} onOpenChange={onOpenChange}>
+      <DialogContent className="flex max-h-[80vh] flex-col sm:max-w-3xl">
+        <DialogTitle>Сторонние компоненты</DialogTitle>
+        <DialogDescription>JurasCodec использует компоненты с открытым исходным кодом. Их лицензии приведены ниже.</DialogDescription>
+        <pre className="min-h-0 flex-1 overflow-auto rounded-md border bg-background p-3 text-[10.5px] leading-relaxed whitespace-pre-wrap select-text">
+          {text || 'Загрузка…'}
+        </pre>
       </DialogContent>
     </Dialog>
   )

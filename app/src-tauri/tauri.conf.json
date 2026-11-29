@@ -22,7 +22,19 @@
       }
     ],
     "security": {
-      "csp": null,
+      "csp": {
+        "default-src": "'self'",
+        "script-src": "'self'",
+        "style-src": "'self' 'unsafe-inline'",
+        "img-src": "'self' data: blob: asset: http://asset.localhost",
+        "media-src": "'self' blob: asset: http://asset.localhost",
+        "font-src": "'self' data:",
+        "connect-src": "'self' ipc: http://ipc.localhost asset: http://asset.localhost blob: data:",
+        "worker-src": "'self' blob:",
+        "object-src": "'none'",
+        "base-uri": "'none'",
+        "form-action": "'none'"
+      },
       "assetProtocol": {
         "enable": true,
         "scope": [
@@ -62,6 +74,9 @@
         "role": "Editor",
         "mimeType": "application/x-jurascodec-project"
       }
+    ],
+    "externalBin": [
+      "binaries/jcenc"
     ]
   },
   "plugins": {
@@ -69,8 +84,7 @@
       "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDE2M0Y5RTUzNDJENEY4NjcKUldSbitOUkNVNTQvRm42OUUwNHR6WTZrclRHM0ZGNklaK1ZlOW82Z1BTeXU2OVdST08yR1R5R2QK",
       "endpoints": [
         "https://github.com/jurasCode/jurascodec/releases/latest/download/latest.json"
-      ],
-      "dangerousInsecureTransportProtocol": true
+      ]
     }
   }
 }

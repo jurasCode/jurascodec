@@ -97,6 +97,18 @@ export async function runSelfTest(dir: string) {
     })
     await write(`${dir}/selftest-hevc.mp4`, new Uint8Array(await b.arrayBuffer()))
     step(`hevc из видеоисточника: ${b.size} байт за ${Math.round(performance.now() - t1)} мс`)
+    {
+      // jurasCodec: тот же таймлайн → MP4 через нативный кодировщик → повторный импорт
+      const { exportJurasCodec } = await import('@/engine/export')
+      const t2 = performance.now()
+      const jc = await exportJurasCodec(
+        { preset: 'jurascodec', quality: 'high', scale: 1, range: { start: 0, end: projectEnd() }, audio: true, signal: new AbortController().signal, onProgress: () => {} },
+        `${dir}/selftest-jurascodec.mp4`,
+      )
+      const [jid] = await importPaths([`${dir}/selftest-jurascodec.mp4`])
+      const jm = useEditor.getState().media.find((x) => x.id === jid)
+      step(`jurasCodec: ${jc.bytes} байт, ${jc.frames} кадров, режим ${jc.mode}, ${Math.round(performance.now() - t2)} мс; открывается: ${jm?.status}, ${jm?.width}×${jm?.height}, ${jm?.duration?.toFixed(2)} с, звук ${jm?.hasAudio}`)
+    }
     // проект: импорт по пути, сохранение, открытие
     {
       const { saveProject, openProjectPath } = await import('@/lib/projectFile')

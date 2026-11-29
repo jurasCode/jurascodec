@@ -6,7 +6,8 @@ import { envAt, IDENTITY, isIdentity, motionAt } from "@/lib/automation"
 import { effectiveFades, fadeProgress } from "@/lib/fades"
 import { applyFxPixels, canvasFilterSupported } from "@/lib/pixelfx"
 import { imageObjectUrl } from "@/engine/media"
-import { mediaById, projectEnd, setCursor, useEditor } from '@/store/editor'
+import { rateOf, mediaById, projectEnd, setCursor, useEditor } from '@/store/editor'
+import { fontStack, TITLE_DEFAULTS } from '@/lib/titles'
 import type { Fx, Generator, Motion, TLEvent, Track } from '@/store/types'
 
 interface Slot {
@@ -237,7 +238,7 @@ class Player {
         continue
       }
 
-      const expected = Math.min(e.offset + (t - e.start), Math.max(0, m.duration - 0.001))
+      const expected = Math.min(e.offset + (t - e.start) * rateOf(e), Math.max(0, m.duration - 0.001))
       if (slot.gain && slot.pan) {
         const evs = doc.events.filter((x) => x.trackId === e.trackId)
         const [p] = fadeProgress(e, effectiveFades(e, evs, s.autoCrossfade), t)
@@ -246,7 +247,7 @@ class Player {
         slot.pan.pan.value = Math.max(-1, Math.min(1, envAt(tr.panEnv, t, tr.pan)))
       }
       if (playing && s.playRate > 0) {
-        el.playbackRate = rate
+        el.playbackRate = rate * rateOf(e)
         if (el.paused) {
           el.currentTime = expected
           void el.play().catch(() => {})
@@ -605,15 +606,40 @@ class Player {
         break
       }
       case 'text': {
-        const size = Math.round(H / 9)
-        ctx.font = `600 ${size}px system-ui, -apple-system, sans-serif`
-        ctx.textAlign = 'center'
+        const st = { ...TITLE_DEFAULTS, ...g }
+        const size = Math.max(4, Math.round(H * st.size))
+        ctx.font = `${st.italic ? 'italic ' : ''}${st.bold ? 700 : 500} ${size}px ${fontStack(st.font)}`
+        ctx.textAlign = st.align
         ctx.textBaseline = 'middle'
-        ctx.shadowColor = 'rgba(0,0,0,0.6)'
-        ctx.shadowBlur = size / 6
-        ctx.fillStyle = g.color
+        ctx.lineJoin = 'round'
         const lines = g.text.split('\n')
-        lines.forEach((line, i) => ctx.fillText(line, W / 2, H / 2 + (i - (lines.length - 1) / 2) * size * 1.2))
+        const lh = size * 1.2
+        const x = W * st.x
+        const y0 = H * st.y - ((lines.length - 1) * lh) / 2
+        if (st.box) {
+          // подложка по самой широкой строке
+          const wMax = Math.max(...lines.map((l) => ctx.measureText(l).width))
+          const pad = size * 0.35
+          const left = st.align === 'left' ? x : st.align === 'right' ? x - wMax : x - wMax / 2
+          ctx.fillStyle = st.boxColor
+          ctx.fillRect(left - pad, y0 - lh / 2 - pad / 2, wMax + pad * 2, lh * lines.length + pad)
+        }
+        if (st.shadow) {
+          ctx.shadowColor = 'rgba(0,0,0,0.65)'
+          ctx.shadowBlur = size / 5
+          ctx.shadowOffsetY = size / 18
+        }
+        lines.forEach((line, i) => {
+          const y = y0 + i * lh
+          if (st.outline > 0) {
+            ctx.strokeStyle = st.outlineColor
+            ctx.lineWidth = size * st.outline * 2
+            ctx.strokeText(line, x, y)
+            ctx.shadowColor = 'transparent'
+          }
+          ctx.fillStyle = g.color
+          ctx.fillText(line, x, y)
+        })
         break
       }
     }
