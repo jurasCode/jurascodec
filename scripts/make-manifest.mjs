@@ -2,7 +2,7 @@
 // Аргументы: версия, примечания. Базовый адрес — UPDATE_BASE_URL (по умолчанию локальный сервер).
 import fs from 'node:fs'
 const [version, notes = `JurasCodec ${version}`] = process.argv.slice(2)
-const base = (process.env.UPDATE_BASE_URL || 'http://localhost:8787').replace(/\/$/, '')
+const base = (process.env.UPDATE_BASE_URL || 'https://github.com/jurasCode/jurascodec/releases/download').replace(/\/$/, '')
 const file = `JurasCodec_${version}_aarch64.app.tar.gz`
 const dir = `releases/v${version}`
 const manifest = {

@@ -11,8 +11,8 @@ export interface UpdateInfo {
 const URL_KEY = 'jurascodec.updateUrl'
 const AUTO_KEY = 'jurascodec.autoUpdate'
 
-/** Адрес манифеста по умолчанию — локальный сервер тестовых сборок (scripts/serve-updates.mjs). */
-export const DEFAULT_UPDATE_URL = 'http://localhost:8787/latest.json'
+/** Адрес манифеста по умолчанию — последний релиз на GitHub. Для локальных тестов: http://localhost:8787/latest.json */
+export const DEFAULT_UPDATE_URL = 'https://github.com/jurasCode/jurascodec/releases/latest/download/latest.json'
 
 export const getUpdateUrl = () => localStorage.getItem(URL_KEY) || DEFAULT_UPDATE_URL
 export const setUpdateUrl = (u: string) => localStorage.setItem(URL_KEY, u.trim())

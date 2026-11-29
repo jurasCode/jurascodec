@@ -277,10 +277,11 @@ scripts/release.sh 0.1.2 "Что нового в этой версии"
 
 - **Ключ подписи** — `~/.tauri/jurascodec.key` (в git не попадает). Без него выпустить обновление нельзя: сделайте резервную копию.
   Публичный ключ записан в `app/src-tauri/tauri.conf.json`.
-- **Локальный тест:** `node scripts/serve-updates.mjs` раздаёт `releases/` на `http://localhost:8787` — это адрес по умолчанию в приложении.
-- **Публикация на GitHub Releases:** соберите с `UPDATE_BASE_URL=https://github.com/<владелец>/<репо>/releases/download`,
-  загрузите в релиз с тегом `v<версия>` файлы из `releases/v<версия>/`, а в приложении укажите адрес
-  `https://github.com/<владелец>/<репо>/releases/latest/download/latest.json` (Справка → Проверить обновления → Параметры).
+- **Публикация:** скрипт сам ставит тег `v<версия>`, отправляет код и создаёт релиз на
+  [GitHub Releases](https://github.com/jurasCode/jurascodec/releases) с `.dmg`, архивом обновления, подписью и `latest.json`.
+  Приложение берёт обновления с `https://github.com/jurasCode/jurascodec/releases/latest/download/latest.json`.
+- **Локальный тест без публикации:** `UPDATE_BASE_URL=http://localhost:8787 PUBLISH=0 scripts/release.sh 0.1.2`,
+  затем `node scripts/serve-updates.mjs` и в приложении адрес `http://localhost:8787/latest.json` (Справка → Проверить обновления → Параметры).
 - Приложение проверяет обновления при запуске и через «Справка → Проверить обновления…»; загрузка проверяется по подписи,
   после установки — кнопка «Перезапустить».
 - Сборки пока не подписаны сертификатом Apple Developer ID: при первом запуске на другом Mac — ПКМ → «Открыть».

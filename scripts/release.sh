@@ -2,7 +2,7 @@
 # Сборка подписанного релиза macOS: .dmg для установки + .app.tar.gz/.sig для автообновления.
 #   scripts/release.sh 0.1.1 "Что нового"
 # Переменные: UPDATE_BASE_URL — откуда приложение будет качать обновление
-#   (локально http://localhost:8787, для GitHub: https://github.com/<владелец>/<репо>/releases/download),
+#   (по умолчанию GitHub Releases jurasCode/jurascodec; локально — UPDATE_BASE_URL=http://localhost:8787 PUBLISH=0),
 #   TAURI_KEY_FILE — приватный ключ подписи (по умолчанию ~/.tauri/jurascodec.key).
 set -euo pipefail
 cd "$(dirname "$0")/.."
@@ -23,3 +23,13 @@ cp "$B/macos/JurasCodec.app.tar.gz" "$OUT/JurasCodec_${VERSION}_aarch64.app.tar.
 cp "$B/macos/JurasCodec.app.tar.gz.sig" "$OUT/JurasCodec_${VERSION}_aarch64.app.tar.gz.sig"
 node scripts/make-manifest.mjs "$VERSION" "$NOTES"
 ls -lh "$OUT"
+
+# публикация на GitHub Releases (пропустить: PUBLISH=0)
+if [ "${PUBLISH:-1}" = "1" ]; then
+  GH="${GH_BIN:-$(command -v gh || echo "$HOME/.local/bin/gh")}"
+  git tag -f "v$VERSION"
+  git push -q origin HEAD "v$VERSION" --force
+  "$GH" release create "v$VERSION" "$OUT"/*.dmg "$OUT"/*.tar.gz "$OUT"/*.sig "$OUT/latest.json" \
+    --title "JurasCodec $VERSION" --notes "$NOTES" --latest
+  echo "опубликовано: $("$GH" release view "v$VERSION" --json url --jq .url)"
+fi
