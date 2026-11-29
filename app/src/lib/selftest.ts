@@ -4,7 +4,7 @@
 
 import { canEncodeAudio, canEncodeVideo } from 'mediabunny'
 import { exportProject } from '@/engine/export'
-import { importFiles } from '@/engine/media'
+import { importPaths } from '@/engine/media'
 import { addFx, newProject, placeGenerator, placeMedia, projectEnd, useEditor } from '@/store/editor'
 
 function sineWav(seconds: number, freq: number, rate = 48000) {
@@ -52,7 +52,9 @@ export async function runSelfTest(dir: string) {
     placeGenerator({ type: 'gradient', color: '#1e3a8a', color2: '#10b981', text: '' }, 'Градиент', 0)
     const gen = useEditor.getState().doc.events[0]
     addFx([gen.id], 'brightness')
-    const [toneId] = await importFiles([sineWav(3, 440)])
+    const tone = sineWav(3, 440)
+    await write(`${dir}/tone.wav`, new Uint8Array(await tone.arrayBuffer()))
+    const [toneId] = await importPaths([`${dir}/tone.wav`])
     placeMedia(toneId, 0)
     {
       // эффекты: средняя яркость кадра с эффектом «Яркость ×1.3» и без него
@@ -84,7 +86,7 @@ export async function runSelfTest(dir: string) {
 
     // переимпорт — проверка декода видео в WebKit и рендера с реальным видеоисточником
     newProject()
-    const [vid] = await importFiles([new File([a], 'selftest-h264.mp4', { type: 'video/mp4' })])
+    const [vid] = await importPaths([`${dir}/selftest-h264.mp4`])
     const m = useEditor.getState().media.find((x) => x.id === vid)
     step(`переимпорт: ${m?.status}, ${m?.width}×${m?.height}, ${m?.duration?.toFixed(2)} с, звук ${m?.hasAudio}`)
     placeMedia(vid, 0)
@@ -97,7 +99,6 @@ export async function runSelfTest(dir: string) {
     step(`hevc из видеоисточника: ${b.size} байт за ${Math.round(performance.now() - t1)} мс`)
     // проект: импорт по пути, сохранение, открытие
     {
-      const { importPaths } = await import('@/engine/media')
       const { saveProject, openProjectPath } = await import('@/lib/projectFile')
       newProject()
       const [mid] = await importPaths([`${dir}/selftest-h264.mp4`])
@@ -110,6 +111,11 @@ export async function runSelfTest(dir: string) {
       await openProjectPath(`${dir}/test.jcproj`)
       const after = useEditor.getState()
       step(`открытие: событий ${after.doc.events.length}, медиа ${after.media.map((x) => x.status).join(',')}, пропавших ${after.missingMedia.length}`)
+      // тест не должен оставлять следов в недавних проектах и автосохранении
+      const { removeRecent } = await import("@/lib/projectFile")
+      const { removeAppFile } = await import("@/lib/settings")
+      removeRecent(`${dir}/test.jcproj`)
+      await removeAppFile("autosave.jcproj")
     }
     report.ok = true
   } catch (e) {

@@ -65,7 +65,10 @@ pub fn run() {
             files::stat_paths,
             files::find_files,
             files::take_pending_open,
-            files::locate_files
+            files::locate_files,
+            files::app_file_read,
+            files::app_file_write,
+            files::app_file_remove
         ])
         .setup(|app| {
             let handle = app.handle();

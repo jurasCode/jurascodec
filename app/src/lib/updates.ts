@@ -1,5 +1,6 @@
-// Автообновление настольной версии (Tauri updater + подпись minisign).
-import { isTauri } from '@/lib/native'
+// Автообновление (Tauri updater + подпись minisign).
+import { invoke } from '@tauri-apps/api/core'
+import { getSetting, setSetting } from '@/lib/settings'
 
 export interface UpdateInfo {
   version: string
@@ -8,9 +9,6 @@ export interface UpdateInfo {
   date: string | null
 }
 
-const URL_KEY = 'jurascodec.updateUrl'
-const AUTO_KEY = 'jurascodec.autoUpdate'
-
 /** Адрес манифеста по умолчанию — последний релиз на GitHub. Для локальных тестов: http://localhost:8787/latest.json */
 export const DEFAULT_UPDATE_URL = 'https://github.com/jurasCode/jurascodec/releases/latest/download/latest.json'
 
@@ -18,7 +16,7 @@ export const DEFAULT_UPDATE_URL = 'https://github.com/jurasCode/jurascodec/relea
 const LEGACY_URLS = ['http://localhost:8787/latest.json']
 
 export function getUpdateUrl() {
-  const saved = localStorage.getItem(URL_KEY)
+  const saved = getSetting('updateUrl')
   if (!saved || LEGACY_URLS.includes(saved)) return DEFAULT_UPDATE_URL
   return saved
 }
@@ -26,24 +24,16 @@ export function getUpdateUrl() {
 /** Сохраняется только адрес, отличный от стандартного. */
 export function setUpdateUrl(u: string) {
   const v = u.trim()
-  if (!v || v === DEFAULT_UPDATE_URL) localStorage.removeItem(URL_KEY)
-  else localStorage.setItem(URL_KEY, v)
+  setSetting('updateUrl', !v || v === DEFAULT_UPDATE_URL ? null : v)
 }
-export const getAutoCheck = () => localStorage.getItem(AUTO_KEY) !== '0'
-export const setAutoCheck = (v: boolean) => localStorage.setItem(AUTO_KEY, v ? '1' : '0')
-
-async function invoke<T>(cmd: string, args?: Record<string, unknown>) {
-  const { invoke } = await import('@tauri-apps/api/core')
-  return invoke<T>(cmd, args)
-}
+export const getAutoCheck = () => getSetting('autoUpdate')
+export const setAutoCheck = (v: boolean) => setSetting('autoUpdate', v)
 
 export async function appVersion(): Promise<string> {
-  if (!isTauri) return '0.1.0 (веб)'
   return invoke<string>('app_version')
 }
 
 export async function checkForUpdate(url = getUpdateUrl()): Promise<UpdateInfo | null> {
-  if (!isTauri) throw new Error('Обновления доступны только в настольной версии')
   return invoke<UpdateInfo | null>('check_update', { url })
 }
 
@@ -64,7 +54,7 @@ export const restartApp = () => invoke('restart_app')
 
 /** Тихая проверка при запуске: уведомление с кнопкой, если есть новая версия. */
 export async function autoCheckUpdates() {
-  if (!isTauri || !getAutoCheck()) return
+  if (!getAutoCheck()) return
   try {
     const info = await checkForUpdate()
     if (!info) return

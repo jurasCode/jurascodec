@@ -4,8 +4,8 @@ React 19 + shadcn/ui + Zustand + Vite. Описание проекта и пла
 
 ```bash
 npm install
-npm run dev      # http://localhost:5173
-npm run build    # проверка типов + сборка
+npm run desktop:dev    # окно программы для разработки
+npm run desktop:build  # JurasCodec.app и .dmg
 ```
 
 Структура `src/`:

@@ -1,0 +1,79 @@
+// Настройки программы — файл settings.json в ~/Library/Application Support/app.jurascodec.editor.
+// Загружаются один раз при запуске (loadSettings), дальше читаются синхронно и записываются в фоне.
+import { invoke } from '@tauri-apps/api/core'
+
+export interface RecentProject {
+  path: string
+  name: string
+  width: number
+  height: number
+  fps: number
+  modified: string
+  events: number
+}
+
+export interface NewProjectPrefs {
+  orientation: 'horizontal' | 'vertical' | 'square'
+  res: number
+  fps: number
+}
+
+export interface Settings {
+  recents: RecentProject[]
+  newProject: NewProjectPrefs
+  updateUrl: string | null
+  autoUpdate: boolean
+}
+
+const DEFAULTS: Settings = {
+  recents: [],
+  newProject: { orientation: 'horizontal', res: 1, fps: 30 },
+  updateUrl: null,
+  autoUpdate: true,
+}
+
+let data: Settings = structuredClone(DEFAULTS)
+let timer = 0
+
+export const readAppFile = (name: string) => invoke<string | null>('app_file_read', { name })
+export const writeAppFile = (name: string, text: string) => invoke('app_file_write', { name, text })
+export const removeAppFile = (name: string) => invoke('app_file_remove', { name })
+
+export async function loadSettings() {
+  try {
+    const text = await readAppFile("settings.json")
+    if (text) data = { ...structuredClone(DEFAULTS), ...(JSON.parse(text) as Partial<Settings>) }
+    else migrateFromWebStorage()
+  } catch {
+    /* повреждённый файл — работаем с настройками по умолчанию */
+  }
+}
+
+export function getSetting<K extends keyof Settings>(key: K): Settings[K] {
+  return data[key]
+}
+
+export function setSetting<K extends keyof Settings>(key: K, value: Settings[K]) {
+  data = { ...data, [key]: value }
+  clearTimeout(timer)
+  timer = window.setTimeout(() => void writeAppFile('settings.json', JSON.stringify(data, null, 2)), 300)
+}
+
+/** Разовый перенос настроек версий 0.1–0.2, которые хранились в хранилище окна. */
+function migrateFromWebStorage() {
+  try {
+    const ls = window.localStorage
+    const recents = JSON.parse(ls.getItem('jurascodec.recents') ?? 'null') as RecentProject[] | null
+    const prefs = JSON.parse(ls.getItem('jurascodec.newProjectPrefs') ?? 'null') as NewProjectPrefs | null
+    const url = ls.getItem('jurascodec.updateUrl')
+    if (recents) data.recents = recents
+    if (prefs) data.newProject = { ...data.newProject, ...prefs }
+    if (url && !url.includes('localhost')) data.updateUrl = url
+    if (ls.getItem('jurascodec.autoUpdate') === '0') data.autoUpdate = false
+    for (const k of ['jurascodec.recents', 'jurascodec.newProjectPrefs', 'jurascodec.updateUrl', 'jurascodec.autoUpdate', 'jurascodec.autosave'])
+      ls.removeItem(k)
+    void writeAppFile('settings.json', JSON.stringify(data, null, 2))
+  } catch {
+    /* переносить нечего */
+  }
+}

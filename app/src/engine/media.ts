@@ -12,7 +12,7 @@ export function detectKind(f: { type: string; name: string }): MediaKind | null 
   return null
 }
 
-/** Источник данных файла: File из браузера или файл на диске по пути (настольная версия). */
+/** Источник данных файла на диске: размер и чтение содержимого (для волновой формы). */
 interface Source {
   size: number
   buffer: () => Promise<ArrayBuffer>
@@ -150,27 +150,6 @@ function newItem(id: string, name: string, kind: MediaKind, url: string, size: n
   }
 }
 
-/** Импорт файлов из браузера (веб-версия). Офлайн-медиа с тем же именем и размером переподключаются. */
-export async function importFiles(files: File[]): Promise<string[]> {
-  const ids: string[] = []
-  const jobs: Promise<void>[] = []
-  for (const file of files) {
-    const kind = detectKind(file)
-    if (!kind) continue
-    const url = URL.createObjectURL(file)
-    const existing = useEditor
-      .getState()
-      .media.find((m) => m.status === 'offline' && m.name === file.name && m.size === file.size)
-    const id = existing?.id ?? uid()
-    ids.push(id)
-    if (existing) patchMedia(id, { url, status: 'loading' })
-    else useEditor.setState((s) => ({ media: [...s.media, newItem(id, file.name, kind, url, file.size, file.type, null)] }))
-    jobs.push(analyze(id, { size: file.size, buffer: () => file.arrayBuffer() }, kind, url))
-  }
-  await Promise.all(jobs)
-  return ids
-}
-
 const baseName = (p: string) => p.split(/[\\/]/).pop() ?? p
 
 async function assetUrl(path: string) {
@@ -183,7 +162,7 @@ async function statPaths(paths: string[]): Promise<(number | null)[]> {
   return invoke<(number | null)[]>('stat_paths', { paths })
 }
 
-/** Импорт файлов с диска по путям (настольная версия) — медиа переживает перезапуск и открытие проекта. */
+/** Импорт файлов с диска по путям — медиа переживает перезапуск и открытие проекта. */
 export async function importPaths(paths: string[]): Promise<string[]> {
   const sizes = await statPaths(paths)
   const ids: string[] = []
@@ -235,7 +214,7 @@ export async function reconnectProjectMedia(): Promise<string[]> {
       else await relinkMedia(m.id, m.path!)
     }),
   )
-  // медиа без пути (из веб-версии) тоже считаются отсутствующими
+  // медиа без пути (проекты ранних версий) тоже считаются отсутствующими
   for (const m of useEditor.getState().media) if (m.status === 'offline' && !m.path && !missing.includes(m.id)) missing.push(m.id)
   return missing
 }
@@ -261,21 +240,7 @@ async function analyze(id: string, src: Source, kind: MediaKind, url: string) {
 
 export function removeMedia(id: string) {
   const s = useEditor.getState()
-  const m = s.media.find((x) => x.id === id)
-  if (m?.url?.startsWith('blob:')) URL.revokeObjectURL(m.url)
   useEditor.setState({ media: s.media.filter((x) => x.id !== id) })
-}
-
-/** Открыть системный диалог выбора файлов (веб-версия). */
-export function pickFiles(accept = 'video/*,audio/*,image/*'): Promise<File[]> {
-  return new Promise((resolve) => {
-    const input = document.createElement('input')
-    input.type = 'file'
-    input.multiple = true
-    input.accept = accept
-    input.onchange = () => resolve([...(input.files ?? [])])
-    input.click()
-  })
 }
 
 export const MEDIA_EXTENSIONS = [
@@ -284,10 +249,8 @@ export const MEDIA_EXTENSIONS = [
   'png', 'jpg', 'jpeg', 'gif', 'webp', 'avif', 'heic', 'heif', 'bmp', 'tif', 'tiff',
 ]
 
-/** Диалог выбора медиа и импорт: в настольной версии — нативный диалог macOS с путями. */
+/** Диалог выбора медиа (macOS) и импорт. */
 export async function pickAndImport(): Promise<string[]> {
-  const { isTauri } = await import('@/lib/native')
-  if (!isTauri) return importFiles(await pickFiles())
   const { open } = await import('@tauri-apps/plugin-dialog')
   const sel = await open({ multiple: true, filters: [{ name: 'Медиафайлы', extensions: MEDIA_EXTENSIONS }] })
   if (!sel) return []
@@ -295,36 +258,23 @@ export async function pickAndImport(): Promise<string[]> {
 }
 
 /**
- * Файлы, перетащенные из Finder. Браузерный движок не сообщает путь, поэтому в настольной версии
- * путь ищется через Spotlight по имени и размеру — тогда файл не потеряется после перезапуска.
+ * Файлы, перетащенные из Finder. Движок окна не сообщает путь, поэтому он находится
+ * через Spotlight по имени и размеру — тогда файл сохраняется в проекте.
  */
 export async function importDropped(files: File[]): Promise<string[]> {
-  const { isTauri } = await import('@/lib/native')
   const media = files.filter((f) => detectKind(f))
-  if (!isTauri || !media.length) return importFiles(media)
+  if (!media.length) return []
   const { invoke } = await import('@tauri-apps/api/core')
-  let found: (string | null)[] = []
-  try {
-    found = await invoke<(string | null)[]>('locate_files', { items: media.map((f) => ({ name: f.name, size: f.size })) })
-  } catch {
-    found = media.map(() => null)
-  }
-  const byPath = await importPaths(found.filter((p): p is string => !!p))
-  const rest = media.filter((_, i) => !found[i])
-  const temp = rest.length ? await importFiles(rest) : []
-  if (rest.length) {
+  const found: (string | null)[] = await invoke<(string | null)[]>("locate_files", { items: media.map((f) => ({ name: f.name, size: f.size })) }).catch(
+    () => media.map(() => null),
+  )
+  const paths = found.filter((p): p is string => !!p)
+  const lost = media.filter((_, i) => !found[i])
+  if (lost.length) {
     const { toast } = await import('sonner')
-    toast.warning('Не удалось определить расположение файла', {
-      description: `${rest.map((f) => f.name).join(', ')} — будет доступен до закрытия программы. Добавьте через «Импорт медиа», чтобы он сохранился в проекте.`,
+    toast.error('Не удалось найти файл на диске', {
+      description: `${lost.map((f) => f.name).join(', ')} — добавьте через «Импорт медиа» (⌘I).`,
     })
   }
-  // порядок как при перетаскивании
-  const out: string[] = []
-  let a = 0
-  let b = 0
-  media.forEach((_, i) => {
-    const id = found[i] ? byPath[a++] : temp[b++]
-    if (id) out.push(id)
-  })
-  return out
+  return importPaths(paths)
 }

@@ -82,3 +82,41 @@ pub fn locate_files(items: Vec<FileHint>) -> Vec<Option<String>> {
         })
         .collect()
 }
+
+/// Папка данных программы: ~/Library/Application Support/app.jurascodec.editor
+fn data_file(app: &tauri::AppHandle, name: &str) -> Result<PathBuf, String> {
+    use tauri::Manager;
+    if name.contains('/') || name.contains("..") {
+        return Err("недопустимое имя файла".into());
+    }
+    let dir = app.path().app_data_dir().map_err(|e| e.to_string())?;
+    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    Ok(dir.join(name))
+}
+
+/// Прочитать служебный файл программы (настройки, автосохранение). None — файла ещё нет.
+#[tauri::command]
+pub fn app_file_read(app: tauri::AppHandle, name: String) -> Result<Option<String>, String> {
+    let p = data_file(&app, &name)?;
+    match std::fs::read_to_string(&p) {
+        Ok(s) => Ok(Some(s)),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(e.to_string()),
+    }
+}
+
+/// Записать служебный файл атомарно (через временный файл), чтобы сбой не испортил данные.
+#[tauri::command]
+pub fn app_file_write(app: tauri::AppHandle, name: String, text: String) -> Result<(), String> {
+    let p = data_file(&app, &name)?;
+    let tmp = p.with_extension("tmp");
+    std::fs::write(&tmp, text).map_err(|e| e.to_string())?;
+    std::fs::rename(&tmp, &p).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub fn app_file_remove(app: tauri::AppHandle, name: String) -> Result<(), String> {
+    let p = data_file(&app, &name)?;
+    let _ = std::fs::remove_file(p);
+    Ok(())
+}

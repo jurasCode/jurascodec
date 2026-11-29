@@ -3,7 +3,8 @@ import { Clock, FileVideo, FolderOpen, History, RectangleHorizontal, RectangleVe
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { ScrollArea } from '@/components/ui/scroll-area'
-import { isTauri } from '@/lib/native'
+import { invoke } from '@tauri-apps/api/core'
+import { getSetting, setSetting } from '@/lib/settings'
 import { autosaveInfo, getRecents, openProject, openProjectPath, removeRecent, restoreAutosave, type RecentProject } from '@/lib/projectFile'
 import { cn } from '@/lib/utils'
 import { newProject, useEditor } from '@/store/editor'
@@ -37,19 +38,8 @@ const ORIENT: { id: Orientation; label: string; hint: string; Icon: typeof Squar
   { id: 'square', label: 'Квадратный', hint: '1:1 · соцсети', Icon: Square },
 ]
 
-const PREFS_KEY = 'jurascodec.newProjectPrefs'
-interface Prefs {
-  orientation: Orientation
-  res: number
-  fps: number
-}
-const loadPrefs = (): Prefs => {
-  try {
-    return { orientation: 'horizontal', res: 1, fps: 30, ...JSON.parse(localStorage.getItem(PREFS_KEY) ?? '{}') }
-  } catch {
-    return { orientation: 'horizontal', res: 1, fps: 30 }
-  }
-}
+type Prefs = ReturnType<typeof getSetting<'newProject'>>
+const loadPrefs = (): Prefs => getSetting('newProject')
 
 const fmtFps = (f: number) => (Number.isInteger(f) ? String(f) : f.toFixed(f === 23.976 ? 3 : 2).replace('.', ','))
 const fmtDate = (iso: string) => {
@@ -77,18 +67,16 @@ function StartPanel() {
 
   // проверяем, на месте ли файлы недавних проектов
   useEffect(() => {
-    if (!isTauri || !recents.length) return
-    void import('@tauri-apps/api/core').then(({ invoke }) =>
-      invoke<(number | null)[]>('stat_paths', { paths: recents.map((r) => r.path) }).then((sizes) =>
-        setExists(Object.fromEntries(recents.map((r, i) => [r.path, sizes[i] !== null]))),
-      ),
+    if (!recents.length) return
+    void invoke<(number | null)[]>('stat_paths', { paths: recents.map((r) => r.path) }).then((sizes) =>
+      setExists(Object.fromEntries(recents.map((r, i) => [r.path, sizes[i] !== null]))),
     )
   }, [recents])
 
   const set = (p: Partial<Prefs>) => setPrefs((x) => ({ ...x, ...p }))
 
   const create = () => {
-    localStorage.setItem(PREFS_KEY, JSON.stringify(prefs))
+    setSetting('newProject', prefs)
     newProject({ name: name.trim() || 'Без названия', width: res.w, height: res.h, fps: prefs.fps })
     useEditor.setState({ startOpen: false, startCancelable: false })
   }

@@ -1,7 +1,6 @@
 // События настольной оболочки: перетаскивание файлов из Finder и открытие .jcproj двойным щелчком.
 import { toast } from 'sonner'
 import { importPaths, MEDIA_EXTENSIONS } from '@/engine/media'
-import { isTauri } from '@/lib/native'
 import { openProjectPath } from '@/lib/projectFile'
 import { PROJECT_EXT } from '@/store/editor'
 
@@ -21,7 +20,6 @@ export async function openPaths(paths: string[], point?: { x: number; y: number 
 }
 
 export async function connectNativeEvents() {
-  if (!isTauri) return
   // перетаскивание из Finder обрабатывает браузерный движок (importDropped), чтобы работал
   // и внутренний drag & drop: нативный перехват Tauri блокирует его целиком
   const [{ invoke }, { listen }] = await Promise.all([import("@tauri-apps/api/core"), import("@tauri-apps/api/event")])

@@ -3,7 +3,6 @@ import { CheckCircle2, Download, Loader2, RefreshCw, TriangleAlert } from 'lucid
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
-import { isTauri } from '@/lib/native'
 import {
   appVersion,
   checkForUpdate,
@@ -77,8 +76,6 @@ function UpdatePanel() {
         <DialogTitle>Обновления</DialogTitle>
         <DialogDescription>Установлена версия {version || '…'}</DialogDescription>
       </DialogHeader>
-
-      {!isTauri && <p className="text-xs text-muted-foreground">Обновления работают только в настольной версии.</p>}
 
       <div className="min-h-16 rounded-md border bg-muted/30 p-3 text-xs">
         {phase.k === 'idle' && <span className="text-muted-foreground">Нажмите «Проверить», чтобы найти новую версию.</span>}
@@ -154,7 +151,7 @@ function UpdatePanel() {
             <Download /> Обновить до {phase.info.version}
           </Button>
         ) : (
-          <Button onClick={check} disabled={!isTauri || phase.k === 'checking' || phase.k === 'downloading'}>
+          <Button onClick={check} disabled={phase.k === 'checking' || phase.k === 'downloading'}>
             Проверить
           </Button>
         )}

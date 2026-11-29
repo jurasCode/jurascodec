@@ -4,6 +4,7 @@ import { toast } from 'sonner'
 import { Select, SelectContent, SelectGroup, SelectItem, SelectLabel, SelectSeparator, SelectTrigger, SelectValue } from '@/components/ui/select'
 import { ToolBtn, ToolSep } from '@/components/ToolBtn'
 import { player } from '@/engine/player'
+import { saveBlob } from '@/lib/saveFile'
 import { commandById } from '@/lib/hotkeys'
 import { formatTimecode, timeToFrame } from '@/lib/time'
 import { useEditor } from '@/store/editor'
@@ -52,20 +53,15 @@ export function PreviewPanel() {
   const dispW = Math.floor(project.width * k)
   const dispH = Math.floor(project.height * k)
 
+  // снимок кадра в полном разрешении проекта → PNG через диалог macOS
   const snapshot = async () => {
     const c = document.createElement('canvas')
-    player.render(c)
+    player.render(c, { size: { w: project.width, h: project.height } })
     const blob = await new Promise<Blob | null>((r) => c.toBlob(r, 'image/png'))
     if (!blob) return
-    try {
-      await navigator.clipboard.write([new ClipboardItem({ 'image/png': blob })])
-      toast.success('Кадр скопирован в буфер обмена')
-    } catch {
-      const a = document.createElement('a')
-      a.href = URL.createObjectURL(blob)
-      a.download = `кадр-${timeToFrame(useEditor.getState().cursor, project.fps)}.png`
-      a.click()
-    }
+    const name = `${project.name}-кадр-${timeToFrame(useEditor.getState().cursor, project.fps)}.png`
+    const saved = await saveBlob(blob, name, 'png').catch((e) => (toast.error(String(e)), null))
+    if (saved) toast.success('Кадр сохранён', { description: saved })
   }
 
   return (
@@ -105,7 +101,7 @@ export function PreviewPanel() {
         <ToolBtn tip="Сетка и безопасные зоны" active={overlays} onClick={() => useEditor.setState({ overlays: !overlays })}>
           <Grid3x3 />
         </ToolBtn>
-        <ToolBtn tip="Снимок кадра в буфер обмена" onClick={snapshot}>
+        <ToolBtn tip="Сохранить кадр как PNG…" onClick={snapshot}>
           <Camera />
         </ToolBtn>
       </div>

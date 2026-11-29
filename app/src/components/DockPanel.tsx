@@ -21,8 +21,7 @@ import { Button } from '@/components/ui/button'
 import { ToolBtn } from '@/components/ToolBtn'
 import { TrimmerTab } from "@/components/TrimmerTab"
 import { openInTrimmer } from "@/lib/trimmer"
-import { isTauri } from "@/lib/native"
-import { importDropped, importFiles, pickAndImport, removeMedia } from "@/engine/media"
+import { importDropped, pickAndImport, removeMedia } from "@/engine/media"
 import { DND, FX_LIST, FX_RANGE, GENERATORS, TRANSITIONS, fxLabel } from '@/lib/dnd'
 import { formatTimecode } from '@/lib/time'
 import { cn } from '@/lib/utils'
@@ -256,13 +255,6 @@ function MiniWave({ peaks }: { peaks: Float32Array }) {
 // ------------------------------------------------------------------ проводник
 
 function ExplorerTab() {
-  const pickFolder = () => {
-    const input = document.createElement('input')
-    input.type = 'file'
-    input.webkitdirectory = true
-    input.onchange = () => void importFiles([...(input.files ?? [])])
-    input.click()
-  }
   return (
     <div
       className="flex h-full flex-col items-center justify-center gap-3 p-4 text-center text-muted-foreground"
@@ -270,21 +262,10 @@ function ExplorerTab() {
       onDrop={onFileDrop}
     >
       <FolderOpen className="size-10 opacity-40" />
-      <p className="max-w-64">
-        {isTauri
-          ? "Выберите файлы на диске или перетащите их из Finder прямо на таймлайн."
-          : "В веб-версии доступ к файлам ограничен — установите настольную версию."}
-      </p>
-      <div className="flex gap-2">
-        <Button size="xs" variant="secondary" onClick={() => void pickAndImport()}>
-          Файлы…
-        </Button>
-        {!isTauri && (
-          <Button size="xs" variant="secondary" onClick={pickFolder}>
-            Папка…
-          </Button>
-        )}
-      </div>
+      <p className="max-w-64">Выберите файлы на диске или перетащите их из Finder прямо на таймлайн.</p>
+      <Button size="xs" variant="secondary" onClick={() => void pickAndImport()}>
+        Выбрать файлы…
+      </Button>
     </div>
   )
 }

@@ -157,3 +157,8 @@ input, textarea { user-select: text; }
 .offline-hatch {
     background-image: repeating-linear-gradient(45deg, oklch(0.6 0.2 25 / 25%) 0 6px, transparent 6px 12px);
 }
+
+/* ---- настольная программа: без «резиновой» прокрутки и перетаскивания картинок ---- */
+html, body { overscroll-behavior: none; }
+img { -webkit-user-drag: none; }
+* { -webkit-tap-highlight-color: transparent; }

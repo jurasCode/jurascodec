@@ -1,32 +1,19 @@
 // Сохранение и открытие проектов (.jcproj), недавние проекты, автосохранение.
+import { invoke } from '@tauri-apps/api/core'
+import { open, save } from '@tauri-apps/plugin-dialog'
 import { toast } from 'sonner'
 import { reconnectProjectMedia } from '@/engine/media'
-import { isTauri } from '@/lib/native'
+import { getSetting, readAppFile, setSetting, writeAppFile, type RecentProject } from '@/lib/settings'
 import { appVersion } from '@/lib/updates'
 import { load, PROJECT_EXT, serialize, useEditor, type ProjectFile } from '@/store/editor'
 
-const AUTOSAVE_KEY = 'jurascodec.autosave'
-const RECENTS_KEY = 'jurascodec.recents'
+export type { RecentProject }
 
-export interface RecentProject {
-  path: string
-  name: string
-  width: number
-  height: number
-  fps: number
-  modified: string
-  events: number
-}
+const AUTOSAVE_FILE = 'autosave.jcproj'
 
 // ---------------------------------------------------------------- недавние
 
-export function getRecents(): RecentProject[] {
-  try {
-    return JSON.parse(localStorage.getItem(RECENTS_KEY) ?? '[]') as RecentProject[]
-  } catch {
-    return []
-  }
-}
+export const getRecents = () => getSetting('recents')
 
 function addRecent(path: string, file: ProjectFile) {
   const r: RecentProject = {
@@ -38,57 +25,39 @@ function addRecent(path: string, file: ProjectFile) {
     modified: file.modified ?? new Date().toISOString(),
     events: file.doc.events.length,
   }
-  const list = [r, ...getRecents().filter((x) => x.path !== path)].slice(0, 15)
-  localStorage.setItem(RECENTS_KEY, JSON.stringify(list))
+  setSetting('recents', [r, ...getRecents().filter((x) => x.path !== path)].slice(0, 15))
 }
 
 export function removeRecent(path: string) {
-  localStorage.setItem(RECENTS_KEY, JSON.stringify(getRecents().filter((x) => x.path !== path)))
+  setSetting('recents', getRecents().filter((x) => x.path !== path))
 }
 
-const baseName = (p: string) => (p.split(/[\\/]/).pop() ?? p).replace(new RegExp(`\\.${PROJECT_EXT}$`), '')
-
-async function invoke<T>(cmd: string, args?: Record<string, unknown>, opts?: { headers: Record<string, string> }) {
-  const { invoke } = await import('@tauri-apps/api/core')
-  return invoke<T>(cmd, args, opts)
-}
+const baseName = (p: string) => (p.split('/').pop() ?? p).replace(new RegExp(`\\.${PROJECT_EXT}$`), '')
 
 // ---------------------------------------------------------------- сохранение
 
-/** Сохранить проект. В настольной версии — в файл по пути (⌘S перезаписывает, ⌘⇧S спрашивает путь). */
+/** Сохранить проект: ⌘S перезаписывает текущий файл, ⌘⇧S спрашивает путь. */
 export async function saveProject(saveAs = false): Promise<boolean> {
   const file = serialize(await appVersion())
-  const json = JSON.stringify(file, null, 2)
   try {
-    if (isTauri) {
-      let path = useEditor.getState().projectPath
-      if (!path || saveAs) {
-        const { save } = await import('@tauri-apps/plugin-dialog')
-        const picked = await save({
-          defaultPath: `${file.project.name || 'Проект'}.${PROJECT_EXT}`,
-          filters: [{ name: 'Проект JurasCodec', extensions: [PROJECT_EXT] }],
-        })
-        if (!picked) return false
-        path = picked.endsWith(`.${PROJECT_EXT}`) ? picked : `${picked}.${PROJECT_EXT}`
-        const name = baseName(path)
-        useEditor.setState((s) => ({ project: { ...s.project, name } }))
-        file.project = { ...file.project, name }
-      }
-      await invoke('save_file', new TextEncoder().encode(JSON.stringify(file, null, 2)) as unknown as Record<string, unknown>, {
-        headers: { 'x-path': encodeURIComponent(path) },
+    let path = useEditor.getState().projectPath
+    if (!path || saveAs) {
+      const picked = await save({
+        defaultPath: `${file.project.name || 'Проект'}.${PROJECT_EXT}`,
+        filters: [{ name: 'Проект JurasCodec', extensions: [PROJECT_EXT] }],
       })
-      useEditor.setState({ projectPath: path, lastAction: 'Проект сохранён' })
-      addRecent(path, file)
-      toast.success('Проект сохранён', { description: path })
-      return true
+      if (!picked) return false
+      path = picked.endsWith(`.${PROJECT_EXT}`) ? picked : `${picked}.${PROJECT_EXT}`
+      const name = baseName(path)
+      useEditor.setState((s) => ({ project: { ...s.project, name } }))
+      file.project = { ...file.project, name }
     }
-    // веб-версия: загрузка файла
-    const a = document.createElement('a')
-    a.href = URL.createObjectURL(new Blob([json], { type: 'application/json' }))
-    a.download = `${file.project.name || 'project'}.${PROJECT_EXT}`
-    a.click()
-    setTimeout(() => URL.revokeObjectURL(a.href), 1000)
-    toast.success('Проект сохранён')
+    await invoke('save_file', new TextEncoder().encode(JSON.stringify(file, null, 2)), {
+      headers: { 'x-path': encodeURIComponent(path) },
+    })
+    useEditor.setState({ projectPath: path, lastAction: 'Проект сохранён' })
+    addRecent(path, file)
+    toast.success('Проект сохранён', { description: path })
     return true
   } catch (e) {
     toast.error(`Не удалось сохранить проект: ${String(e)}`)
@@ -98,7 +67,7 @@ export async function saveProject(saveAs = false): Promise<boolean> {
 
 // ---------------------------------------------------------------- открытие
 
-/** Подключить медиа после загрузки; отсутствующие — показать окно с вариантами. */
+/** Подключить медиа после загрузки; отсутствующие — окно с вариантами. */
 async function afterLoad() {
   const missing = await reconnectProjectMedia()
   if (missing.length) useEditor.setState({ missingMedia: missing })
@@ -106,11 +75,10 @@ async function afterLoad() {
 
 export async function openProjectPath(path: string): Promise<boolean> {
   try {
-    const text = await invoke<string>('read_text', { path })
-    const file = JSON.parse(text) as ProjectFile
+    const file = JSON.parse(await invoke<string>('read_text', { path })) as ProjectFile
     load(file, path)
     addRecent(path, file)
-    useEditor.setState({ startOpen: false })
+    useEditor.setState({ startOpen: false, startCancelable: false })
     await afterLoad()
     return true
   } catch (e) {
@@ -121,32 +89,20 @@ export async function openProjectPath(path: string): Promise<boolean> {
 
 /** Диалог «Открыть проект…». */
 export async function openProject() {
-  if (isTauri) {
-    const { open } = await import('@tauri-apps/plugin-dialog')
-    const p = await open({ multiple: false, filters: [{ name: 'Проект JurasCodec', extensions: [PROJECT_EXT] }] })
-    if (typeof p === 'string') await openProjectPath(p)
-    return
-  }
-  const input = document.createElement('input')
-  input.type = 'file'
-  input.accept = `.${PROJECT_EXT},application/json`
-  input.onchange = async () => {
-    const f = input.files?.[0]
-    if (!f) return
-    try {
-      load(JSON.parse(await f.text()) as ProjectFile)
-      useEditor.setState({ startOpen: false })
-      await afterLoad()
-    } catch (e) {
-      toast.error(`Ошибка открытия: ${(e as Error).message}`)
-    }
-  }
-  input.click()
+  const p = await open({ multiple: false, filters: [{ name: 'Проект JurasCodec', extensions: [PROJECT_EXT] }] })
+  if (typeof p === 'string') await openProjectPath(p)
 }
 
 // ---------------------------------------------------------------- автосохранение
 
-/** Автосохранение структуры проекта в localStorage (на случай сбоя). */
+let autosaveText: string | null = null
+
+/** Прочитать автосохранение при запуске (для стартового экрана). */
+export async function loadAutosave() {
+  autosaveText = await readAppFile(AUTOSAVE_FILE).catch(() => null)
+}
+
+/** Автосохранение несохранённой работы в файл программы (на случай сбоя). */
 export function startAutosave() {
   let timer = 0
   useEditor.subscribe((s, prev) => {
@@ -154,18 +110,15 @@ export function startAutosave() {
     if (s.startOpen) return
     clearTimeout(timer)
     timer = window.setTimeout(() => {
-      try {
-        localStorage.setItem(AUTOSAVE_KEY, JSON.stringify({ ...serialize(), path: useEditor.getState().projectPath }))
-      } catch {
-        /* хранилище переполнено — пропускаем */
-      }
-    }, 1000)
+      autosaveText = JSON.stringify({ ...serialize(), path: useEditor.getState().projectPath })
+      void writeAppFile(AUTOSAVE_FILE, autosaveText).catch(() => {})
+    }, 1500)
   })
 }
 
 export function autosaveInfo(): { name: string; modified: string; events: number } | null {
   try {
-    const f = JSON.parse(localStorage.getItem(AUTOSAVE_KEY) ?? 'null') as ProjectFile | null
+    const f = JSON.parse(autosaveText ?? 'null') as ProjectFile | null
     if (!f || (!f.doc.events.length && !f.media.length)) return null
     return { name: f.project.name, modified: f.modified ?? '', events: f.doc.events.length }
   } catch {
@@ -173,14 +126,13 @@ export function autosaveInfo(): { name: string; modified: string; events: number
   }
 }
 
-/** Восстановить последнее автосохранение (несохранённая работа). */
+/** Восстановить последнее автосохранение. */
 export async function restoreAutosave(): Promise<boolean> {
-  const raw = localStorage.getItem(AUTOSAVE_KEY)
-  if (!raw) return false
+  if (!autosaveText) return false
   try {
-    const file = JSON.parse(raw) as ProjectFile & { path?: string | null }
+    const file = JSON.parse(autosaveText) as ProjectFile & { path?: string | null }
     load(file, file.path ?? null)
-    useEditor.setState({ startOpen: false })
+    useEditor.setState({ startOpen: false, startCancelable: false })
     await afterLoad()
     return true
   } catch {

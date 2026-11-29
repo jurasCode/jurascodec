@@ -4,8 +4,7 @@ import { toast } from 'sonner'
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog'
 import { Button } from '@/components/ui/button'
 import { ScrollArea } from '@/components/ui/scroll-area'
-import { importFiles, pickFiles, relinkMedia } from '@/engine/media'
-import { isTauri } from '@/lib/native'
+import { relinkMedia } from '@/engine/media'
 import { commit, useEditor } from '@/store/editor'
 
 const dirOf = (p: string) => p.replace(/[\\/][^\\/]*$/, '')
@@ -43,10 +42,6 @@ export function MissingMediaDialog() {
     if (!m) return
     setBusy(true)
     try {
-      if (!isTauri) {
-        await importFiles(await pickFiles())
-        return
-      }
       const { open } = await import('@tauri-apps/plugin-dialog')
       const ext = m.name.split('.').pop() ?? ''
       const p = await open({ multiple: false, title: `Где файл «${m.name}»?`, filters: ext ? [{ name: m.name, extensions: [ext] }] : [] })
@@ -101,7 +96,7 @@ export function MissingMediaDialog() {
               <div key={m.id} className="flex items-center gap-3 px-3 py-2 text-xs">
                 <div className="min-w-0 flex-1">
                   <div className="truncate font-medium">{m.name}</div>
-                  <div className="truncate text-[11px] text-muted-foreground">{m.path ?? 'путь не сохранён (проект из веб-версии)'}</div>
+                  <div className="truncate text-[11px] text-muted-foreground">{m.path ?? 'путь не сохранён (проект ранней версии)'}</div>
                 </div>
                 {m.status === 'offline' ? (
                   <Button size="xs" variant="secondary" disabled={busy} onClick={() => void locate(m.id)}>
@@ -120,7 +115,7 @@ export function MissingMediaDialog() {
         </ScrollArea>
 
         <DialogFooter className="flex-wrap gap-2 sm:justify-between">
-          {isTauri && stillMissing.length > 0 ? (
+          {stillMissing.length > 0 ? (
             <Button variant="secondary" disabled={busy} onClick={() => void locateFolder()}>
               <FolderSearch /> Найти в папке…
             </Button>
