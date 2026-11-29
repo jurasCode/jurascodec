@@ -306,7 +306,9 @@ async function analyze(id: string, src: Source, kind: MediaKind, url: string) {
     void probeVideoThumbs(id, url)
     if (hasAudio) void computePeaks(src).then((p) => p && patchMedia(id, { peaks: p.peaks }))
   } catch (e) {
-    patchMedia(id, { status: 'error', error: e instanceof Error ? e.message : String(e) })
+    const error = e instanceof Error ? e.message : String(e)
+    patchMedia(id, { status: 'error', error })
+    void import('@/lib/log').then(({ log }) => log('import: ошибка', { url, kind, error }))
   }
 }
 

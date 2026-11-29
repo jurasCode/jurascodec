@@ -71,7 +71,9 @@ pub fn run() {
             files::app_file_write,
             files::app_file_remove,
             files::rotate_backups,
-            files::quit_app
+            files::quit_app,
+            files::app_log,
+            files::find_projects
         ])
         .setup(|app| {
             let handle = app.handle();

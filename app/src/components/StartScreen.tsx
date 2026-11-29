@@ -66,6 +66,35 @@ function StartPanel() {
   const list = RESOLUTIONS[prefs.orientation]
   const res = list[Math.min(prefs.res, list.length - 1)]
 
+  // проекты на этом Mac (Spotlight): видны, даже если список недавних пуст
+  useEffect(() => {
+    void invoke<{ path: string; modified: number }[]>('find_projects').then(async (found) => {
+      const known = new Set(getRecents().map((r) => r.path))
+      const extra: RecentProject[] = []
+      for (const f of found.filter((x) => !known.has(x.path)).slice(0, 20)) {
+        try {
+          const p = JSON.parse(await invoke<string>('read_text', { path: f.path })) as {
+            project: { name: string; width: number; height: number; fps: number }
+            doc: { events: unknown[] }
+          }
+          extra.push({
+            path: f.path,
+            name: p.project.name,
+            width: p.project.width,
+            height: p.project.height,
+            fps: p.project.fps,
+            modified: new Date(f.modified).toISOString(),
+            events: p.doc.events.length,
+          })
+        } catch {
+          /* не проект или повреждён — пропускаем */
+        }
+      }
+      if (extra.length)
+        setRecents((r) => [...r, ...extra].sort((a, b) => +new Date(b.modified) - +new Date(a.modified)))
+    })
+  }, [])
+
   // проверяем, на месте ли файлы недавних проектов
   useEffect(() => {
     if (!recents.length) return
@@ -170,7 +199,7 @@ function StartPanel() {
         <div className="flex w-[360px] shrink-0 flex-col border-l bg-background/40">
           <div className="flex items-center gap-2 px-5 pt-7 pb-3">
             <History className="size-4 text-muted-foreground" />
-            <h2 className="text-sm font-semibold">Недавние проекты</h2>
+            <h2 className="text-sm font-semibold">Проекты</h2>
           </div>
           <ScrollArea className="min-h-0 flex-1 px-3">
             {auto && (

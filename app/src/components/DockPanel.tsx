@@ -20,6 +20,7 @@ import { Input } from '@/components/ui/input'
 import { Button } from '@/components/ui/button'
 import { ToolBtn } from '@/components/ToolBtn'
 import { TrimmerTab } from "@/components/TrimmerTab"
+import { log } from "@/lib/log"
 import { openInTrimmer } from "@/lib/trimmer"
 import { importDropped, pickAndImport, removeMedia } from "@/engine/media"
 import { DND, FX_LIST, FX_RANGE, GENERATORS, TRANSITIONS, fxLabel } from '@/lib/dnd'
@@ -190,10 +191,13 @@ function MediaTile({ m, selected, onSelect }: { m: MediaItem; selected: boolean;
   const Icon = m.kind === 'video' ? Film : m.kind === 'audio' ? AudioLines : ImageIcon
   return (
     <div
-      draggable={ready}
+      draggable={ready || m.status === "loading"}
       onDragStart={(e) => {
         e.dataTransfer.setData(DND.media, m.id)
+        // запасной канал: WebKit может отбросить нестандартный тип данных
+        e.dataTransfer.setData('text/plain', `jc-media:${m.id}`)
         e.dataTransfer.effectAllowed = 'copy'
+        log('drag start', { name: m.name, kind: m.kind, status: m.status })
       }}
       onClick={(e) => {
         e.stopPropagation()

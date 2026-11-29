@@ -12,6 +12,8 @@ import {
   ContextMenuTrigger,
 } from '@/components/ui/context-menu'
 import { importDropped } from '@/engine/media'
+import { toast } from 'sonner'
+import { log, waitMediaReady } from '@/lib/log'
 import { DND, TRANSITIONS } from '@/lib/dnd'
 import { effectiveFades } from '@/lib/fades'
 import { commandById, isMac, shortcutOf } from '@/lib/hotkeys'
@@ -481,7 +483,29 @@ export function Timeline() {
 
   // ------------------------------------------------------------ drag & drop
 
-  const accepts = (dt: DataTransfer) => [...Object.values(DND), 'Files'].some((t) => dt.types.includes(t))
+  const accepts = (dt: DataTransfer) => [...Object.values(DND), 'Files', 'text/plain'].some((t) => dt.types.includes(t))
+
+  /** id медиа из «Медиа проекта»: основной канал или запасной text/plain (WebKit может отбросить свой тип). */
+  const mediaIdFrom = (dt: DataTransfer) => {
+    const id = dt.getData(DND.media)
+    if (id) return id
+    const txt = dt.getData('text/plain')
+    return txt.startsWith('jc-media:') ? txt.slice(9) : ''
+  }
+
+  /** Поставить медиа на таймлайн; если файл ещё анализируется — дождаться. */
+  const placeWhenReady = async (id: string, at: number, trackId: string | null) => {
+    const status = await waitMediaReady(id)
+    const m = get().media.find((x) => x.id === id)
+    if (status !== 'ready' || !m) {
+      log('drop: медиа не готово', { id, status, name: m?.name, error: m?.error })
+      toast.error(`Не удалось добавить «${m?.name ?? 'файл'}»`, { description: m?.error ?? 'файл ещё не готов или не поддерживается' })
+      return 0
+    }
+    placeMedia(id, at, trackId)
+    log('drop: размещено', { name: m.name, kind: m.kind, at: +at.toFixed(2), trackId, events: get().doc.events.length })
+    return m.kind === 'image' ? 5 : m.duration
+  }
 
   const onDrop = async (ev: React.DragEvent) => {
     ev.preventDefault()
@@ -493,7 +517,10 @@ export function Timeline() {
     const evEl = (ev.target as HTMLElement).closest<HTMLElement>('[data-event-id]')
     const target = evEl ? get().doc.events.find((x) => x.id === evEl.dataset.eventId) : undefined
 
-    if (dt.types.includes(DND.media)) placeMedia(dt.getData(DND.media), t, trackId)
+    const mediaId = mediaIdFrom(dt)
+    log('drop', { types: [...dt.types], files: dt.files.length, mediaId, t: +t.toFixed(2), trackId, onEvent: !!target })
+
+    if (mediaId) await placeWhenReady(mediaId, t, trackId)
     else if (dt.types.includes(DND.generator)) {
       const g = JSON.parse(dt.getData(DND.generator))
       placeGenerator(g.gen, g.label, t, trackId)
@@ -503,13 +530,9 @@ export function Timeline() {
       if (target) setTransition(target.id, t - target.start < target.length / 2 ? 'in' : 'out', dt.getData(DND.transition) as TransitionType)
     } else if (dt.files.length) {
       const ids = await importDropped([...dt.files])
+      log('drop: из Finder', { files: [...dt.files].map((f) => f.name), imported: ids.length })
       let at = t
-      for (const id of ids) {
-        const m = get().media.find((x) => x.id === id)
-        if (m?.status !== 'ready') continue
-        placeMedia(id, at, trackId)
-        at += m.kind === 'image' ? 5 : m.duration
-      }
+      for (const id of ids) at += await placeWhenReady(id, at, trackId)
     }
   }
 

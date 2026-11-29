@@ -89,7 +89,11 @@ fn data_file(app: &tauri::AppHandle, name: &str) -> Result<PathBuf, String> {
     if name.contains('/') || name.contains("..") {
         return Err("недопустимое имя файла".into());
     }
-    let dir = app.path().app_data_dir().map_err(|e| e.to_string())?;
+    let mut dir = app.path().app_data_dir().map_err(|e| e.to_string())?;
+    // отладочные сборки (разработка, самопроверки) не трогают данные установленной программы
+    if cfg!(debug_assertions) {
+        dir = dir.join("dev");
+    }
     std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
     Ok(dir.join(name))
 }
@@ -151,4 +155,45 @@ pub struct QuitAllowed(pub std::sync::atomic::AtomicBool);
 pub fn quit_app(app: tauri::AppHandle, allowed: tauri::State<'_, QuitAllowed>) {
     allowed.0.store(true, std::sync::atomic::Ordering::SeqCst);
     app.exit(0);
+}
+
+/// Дописать строку в журнал программы (debug.log в папке данных, не больше ~1 МБ).
+#[tauri::command]
+pub fn app_log(app: tauri::AppHandle, line: String) -> Result<(), String> {
+    use std::io::Write;
+    let p = data_file(&app, "debug.log")?;
+    if std::fs::metadata(&p).map(|m| m.len() > 1_000_000).unwrap_or(false) {
+        let _ = std::fs::rename(&p, p.with_extension("log.old"));
+    }
+    let mut f = std::fs::OpenOptions::new().create(true).append(true).open(&p).map_err(|e| e.to_string())?;
+    writeln!(f, "{line}").map_err(|e| e.to_string())
+}
+
+#[derive(serde::Serialize)]
+pub struct FoundProject {
+    path: String,
+    modified: u64,
+}
+
+/// Все проекты .jcproj на этом Mac (Spotlight), кроме резервных копий и служебных файлов.
+#[tauri::command]
+pub fn find_projects() -> Vec<FoundProject> {
+    let Ok(out) = std::process::Command::new("/usr/bin/mdfind")
+        .arg("kMDItemFSName == \"*.jcproj\"c")
+        .output()
+    else {
+        return vec![];
+    };
+    let mut list: Vec<FoundProject> = String::from_utf8_lossy(&out.stdout)
+        .lines()
+        .filter(|p| !p.contains(".backup") && !p.contains("/Library/Application Support/") && !p.contains("/.Trash/"))
+        .filter_map(|p| {
+            let m = std::fs::metadata(p).ok()?;
+            let modified = m.modified().ok()?.duration_since(std::time::UNIX_EPOCH).ok()?.as_millis() as u64;
+            m.is_file().then(|| FoundProject { path: p.to_string(), modified })
+        })
+        .collect();
+    list.sort_by(|a, b| b.modified.cmp(&a.modified));
+    list.truncate(30);
+    list
 }
