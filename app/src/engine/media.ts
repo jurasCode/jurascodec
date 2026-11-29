@@ -293,3 +293,38 @@ export async function pickAndImport(): Promise<string[]> {
   if (!sel) return []
   return importPaths(Array.isArray(sel) ? sel : [sel])
 }
+
+/**
+ * Файлы, перетащенные из Finder. Браузерный движок не сообщает путь, поэтому в настольной версии
+ * путь ищется через Spotlight по имени и размеру — тогда файл не потеряется после перезапуска.
+ */
+export async function importDropped(files: File[]): Promise<string[]> {
+  const { isTauri } = await import('@/lib/native')
+  const media = files.filter((f) => detectKind(f))
+  if (!isTauri || !media.length) return importFiles(media)
+  const { invoke } = await import('@tauri-apps/api/core')
+  let found: (string | null)[] = []
+  try {
+    found = await invoke<(string | null)[]>('locate_files', { items: media.map((f) => ({ name: f.name, size: f.size })) })
+  } catch {
+    found = media.map(() => null)
+  }
+  const byPath = await importPaths(found.filter((p): p is string => !!p))
+  const rest = media.filter((_, i) => !found[i])
+  const temp = rest.length ? await importFiles(rest) : []
+  if (rest.length) {
+    const { toast } = await import('sonner')
+    toast.warning('Не удалось определить расположение файла', {
+      description: `${rest.map((f) => f.name).join(', ')} — будет доступен до закрытия программы. Добавьте через «Импорт медиа», чтобы он сохранился в проекте.`,
+    })
+  }
+  // порядок как при перетаскивании
+  const out: string[] = []
+  let a = 0
+  let b = 0
+  media.forEach((_, i) => {
+    const id = found[i] ? byPath[a++] : temp[b++]
+    if (id) out.push(id)
+  })
+  return out
+}

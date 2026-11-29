@@ -22,22 +22,14 @@ export async function openPaths(paths: string[], point?: { x: number; y: number 
 
 export async function connectNativeEvents() {
   if (!isTauri) return
-  const [{ invoke }, { listen }, { getCurrentWebview }] = await Promise.all([
-    import('@tauri-apps/api/core'),
-    import('@tauri-apps/api/event'),
-    import('@tauri-apps/api/webview'),
-  ])
+  // перетаскивание из Finder обрабатывает браузерный движок (importDropped), чтобы работал
+  // и внутренний drag & drop: нативный перехват Tauri блокирует его целиком
+  const [{ invoke }, { listen }] = await Promise.all([import("@tauri-apps/api/core"), import("@tauri-apps/api/event")])
   // файлы, которыми программу запустили (двойной щелчок по .jcproj)
   const pending = await invoke<string[]>('take_pending_open')
   if (pending.length) void openPaths(pending)
   await listen<string[]>('open-files', (e) => {
     void invoke('take_pending_open')
     void openPaths(e.payload)
-  })
-  // перетаскивание из Finder: позиция в физических пикселях окна
-  await getCurrentWebview().onDragDropEvent((e) => {
-    if (e.payload.type !== 'drop') return
-    const dpr = window.devicePixelRatio || 1
-    void openPaths(e.payload.paths, { x: e.payload.position.x / dpr, y: e.payload.position.y / dpr })
   })
 }

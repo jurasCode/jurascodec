@@ -11,7 +11,7 @@ import {
   ContextMenuSubTrigger,
   ContextMenuTrigger,
 } from '@/components/ui/context-menu'
-import { importFiles } from '@/engine/media'
+import { importDropped } from '@/engine/media'
 import { DND, TRANSITIONS } from '@/lib/dnd'
 import { effectiveFades } from '@/lib/fades'
 import { commandById, isMac, shortcutOf } from '@/lib/hotkeys'
@@ -475,7 +475,7 @@ export function Timeline() {
     } else if (dt.types.includes(DND.transition)) {
       if (target) setTransition(target.id, t - target.start < target.length / 2 ? 'in' : 'out', dt.getData(DND.transition) as TransitionType)
     } else if (dt.files.length) {
-      const ids = await importFiles([...dt.files])
+      const ids = await importDropped([...dt.files])
       let at = t
       for (const id of ids) {
         const m = get().media.find((x) => x.id === id)

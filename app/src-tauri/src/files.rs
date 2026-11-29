@@ -59,3 +59,26 @@ pub fn find_files(dir: String, names: Vec<String>) -> HashMap<String, String> {
 pub fn take_pending_open(pending: tauri::State<'_, PendingOpen>) -> Vec<String> {
     std::mem::take(&mut *pending.0.lock().unwrap())
 }
+
+#[derive(serde::Deserialize)]
+pub struct FileHint {
+    name: String,
+    size: u64,
+}
+
+/// Найти путь к файлу, перетащенному из Finder (браузерный движок даёт только имя и размер):
+/// поиск Spotlight по точному имени, затем проверка размера.
+#[tauri::command]
+pub fn locate_files(items: Vec<FileHint>) -> Vec<Option<String>> {
+    items
+        .iter()
+        .map(|it| {
+            let query = format!("kMDItemFSName == \"{}\"", it.name.replace('\\', "\\\\").replace('"', "\\\""));
+            let out = std::process::Command::new("/usr/bin/mdfind").arg(query).output().ok()?;
+            String::from_utf8_lossy(&out.stdout)
+                .lines()
+                .find(|p| std::fs::metadata(p).map(|m| m.is_file() && m.len() == it.size).unwrap_or(false))
+                .map(str::to_string)
+        })
+        .collect()
+}

@@ -22,7 +22,7 @@ import { ToolBtn } from '@/components/ToolBtn'
 import { TrimmerTab } from "@/components/TrimmerTab"
 import { openInTrimmer } from "@/lib/trimmer"
 import { isTauri } from "@/lib/native"
-import { importFiles, pickAndImport, removeMedia } from "@/engine/media"
+import { importDropped, importFiles, pickAndImport, removeMedia } from "@/engine/media"
 import { DND, FX_LIST, FX_RANGE, GENERATORS, TRANSITIONS, fxLabel } from '@/lib/dnd'
 import { formatTimecode } from '@/lib/time'
 import { cn } from '@/lib/utils'
@@ -89,7 +89,7 @@ type Filter = 'all' | 'video' | 'audio' | 'image'
 function onFileDrop(e: React.DragEvent) {
   if (!e.dataTransfer.files.length) return
   e.preventDefault()
-  void importFiles([...e.dataTransfer.files])
+  void importDropped([...e.dataTransfer.files])
 }
 
 function MediaTab() {
