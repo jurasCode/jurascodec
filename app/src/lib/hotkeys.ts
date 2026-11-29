@@ -2,7 +2,7 @@
 // поэтому работают при любой раскладке (в т.ч. русской).
 // «mod» — ⌘ на macOS и Ctrl на других системах; «alt» — ⌥ Option.
 
-import { importFiles, pickFiles } from '@/engine/media'
+import { pickAndImport } from "@/engine/media"
 import { player } from '@/engine/player'
 import { saveProject, openProject } from '@/lib/projectFile'
 import * as E from '@/store/editor'
@@ -61,7 +61,7 @@ const gridStep = () => {
 
 export const commands: Command[] = [
   // ---------------------------------------------------------------- проект
-  { id: 'project.new', label: 'Новый проект', group: 'Проект', keys: ['mod+KeyN'], run: E.newProject },
+  { id: "project.new", label: "Новый проект…", group: "Проект", keys: ["mod+KeyN"], run: () => useEditor.setState({ startOpen: true, startCancelable: true }) },
   { id: 'project.open', label: 'Открыть проект…', group: 'Проект', keys: ['mod+KeyO'], run: () => void openProject() },
   { id: 'project.save', label: 'Сохранить проект', group: 'Проект', keys: ['mod+KeyS'], run: () => saveProject() },
   { id: 'project.saveAs', label: 'Сохранить как…', group: 'Проект', keys: ['mod+shift+KeyS'], run: () => saveProject(true) },
@@ -70,7 +70,7 @@ export const commands: Command[] = [
     label: 'Импорт медиа…',
     group: 'Проект',
     keys: ['mod+KeyI'],
-    run: async () => void importFiles(await pickFiles()),
+    run: () => void pickAndImport(),
   },
   { id: "project.render", label: "Рендер как…", group: "Проект", keys: ["mod+shift+KeyR"], run: () => useEditor.setState({ renderOpen: true }) },
   {

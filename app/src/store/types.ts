@@ -6,6 +6,7 @@ export interface MediaItem {
   name: string
   kind: MediaKind
   url: string | null // null — медиа офлайн (файл не найден после загрузки проекта)
+  path?: string | null // путь к файлу на диске (настольная версия)
   size: number
   mime: string
   duration: number // сек; для изображений — Infinity

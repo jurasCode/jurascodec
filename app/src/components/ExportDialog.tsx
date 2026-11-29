@@ -5,7 +5,7 @@ import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, D
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
-import { defaultRange, exportProject, PRESETS, supportedPresets, type ExportPreset, type ExportQuality } from '@/engine/export'
+import { defaultRange, exportProject, PRESETS, supportedPresets, videoBitrate, type ExportPreset, type ExportQuality } from '@/engine/export'
 import { saveBlob } from '@/lib/saveFile'
 import { formatTimecode } from '@/lib/time'
 import { cn } from '@/lib/utils'
@@ -25,9 +25,6 @@ const CARDS: Record<ExportPreset, { title: string; sub: string }> = {
   vp9: { title: 'VP9', sub: 'WebM · для веба' },
 }
 
-// ориентировочный битрейт для 1080p, Мбит/с, и поправка кодека
-const MBPS: Record<ExportQuality, number> = { low: 2.5, medium: 6, high: 12, 'very-high': 20 }
-const CODEC_K: Record<ExportPreset, number> = { h264: 1, hevc: 0.6, av1: 0.5, vp9: 0.7 }
 
 function Row({ label, children }: { label: string; children: React.ReactNode }) {
   return (
@@ -82,7 +79,8 @@ function ExportForm({ busy, setBusy }: { busy: boolean; setBusy: (b: boolean) =>
   const k = +scale
   const outW = Math.round((project.width * k) / 2) * 2
   const outH = Math.round((project.height * k) / 2) * 2
-  const estMB = ((MBPS[quality] * CODEC_K[preset] * ((outW * outH) / (1920 * 1080)) + (audio ? 0.19 : 0)) * dur) / 8
+  const mbps = videoBitrate(preset, quality, outW, outH, project.fps) / 1e6
+  const estMB = ((mbps + (audio ? 0.25 : 0)) * dur) / 8
   const ext = PRESETS[preset].ext
 
   const run = async () => {
@@ -227,7 +225,7 @@ function ExportForm({ busy, setBusy }: { busy: boolean; setBusy: (b: boolean) =>
             <span>
               {outW}×{outH}
             </span>
-            <span>≈ {estMB < 1 ? estMB.toFixed(2) : estMB.toFixed(0)} МБ</span>
+            <span>{mbps.toFixed(1).replace(".", ",")} Мбит/с · ≈ {estMB < 1 ? estMB.toFixed(2) : estMB.toFixed(0)} МБ</span>
           </div>
 
           {busy && (

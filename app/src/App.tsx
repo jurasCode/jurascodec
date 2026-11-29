@@ -14,21 +14,26 @@ import { ExportDialog } from "@/components/ExportDialog"
 import { EventPropsDialog } from "@/components/EventPropsDialog"
 import { AboutDialog } from "@/components/AboutDialog"
 import { UpdateDialog } from "@/components/UpdateDialog"
+import { MissingMediaDialog } from "@/components/MissingMediaDialog"
+import { StartScreen } from "@/components/StartScreen"
 import { autoCheckUpdates } from "@/lib/updates"
 import { useGlobalHotkeys } from '@/hooks/useGlobalHotkeys'
-import { restoreAutosave, startAutosave } from '@/lib/projectFile'
-import { newProject } from '@/store/editor'
+import { startAutosave } from "@/lib/projectFile"
+import { connectNativeEvents } from "@/lib/nativeEvents"
+import { newProject, useEditor } from "@/store/editor"
 import { connectNative } from "@/lib/native"
 
 let booted = false
 function boot() {
   if (booted) return
   booted = true
-  if (!restoreAutosave()) newProject()
+  newProject()
   startAutosave()
   void connectNative()
+  void connectNativeEvents()
   // самопроверка рендера в настольной версии: #selftest=/путь
   const st = decodeURIComponent(location.hash).match(/^#selftest=(.+)$/)
+  if (st || location.hash.includes("updatetest")) useEditor.setState({ startOpen: false })
   if (st) void import("@/lib/selftest").then((m) => m.runSelfTest(st[1]))
   const ut = decodeURIComponent(location.hash).match(/^#updatetest=(.+)$/)
   if (ut) void import("@/lib/selftest").then((m) => m.runUpdateTest(ut[1]))
@@ -80,6 +85,8 @@ export default function App() {
       <EventPropsDialog />
       <AboutDialog />
       <UpdateDialog />
+      <MissingMediaDialog />
+      <StartScreen />
       <Toaster position="bottom-right" />
     </TooltipProvider>
   )

@@ -106,6 +106,11 @@ export interface EditorState {
   gotoOpen: boolean
   aboutOpen: boolean
   updateOpen: boolean
+  startOpen: boolean
+  startCancelable: boolean
+  projectPath: string | null
+  projectCreated: string | null
+  missingMedia: string[]
   updateFound: UpdateInfo | null
   showEnvelopes: boolean
   renderOpen: boolean
@@ -156,6 +161,11 @@ export const useEditor = create<EditorState>(() => ({
   gotoOpen: false,
   aboutOpen: false,
   updateOpen: false,
+  startOpen: true,
+  startCancelable: false,
+  projectPath: null,
+  projectCreated: null,
+  missingMedia: [],
   updateFound: null,
   showEnvelopes: true,
   renderOpen: false,
@@ -755,7 +765,7 @@ export function zoom(factor: number) {
 
 // ---------------------------------------------------------------- проект
 
-export function newProject() {
+export function newProject(settings: Partial<ProjectSettings> = {}) {
   set({
     doc: {
       tracks: [makeTrack('video', 0, ''), makeTrack('audio', 1, '')],
@@ -768,58 +778,92 @@ export function newProject() {
     cursor: 0,
     timeSel: null,
     selectedIds: [],
-    project: { ...get().project, name: 'Без названия' },
+    media: [],
+    notes: '',
+    projectPath: null,
+    projectCreated: new Date().toISOString(),
+    project: { ...get().project, name: 'Без названия', ...settings },
     lastAction: 'Новый проект',
   })
 }
 
+/**
+ * Формат файла проекта JurasCodec (.jcproj) — JSON с версией схемы.
+ * v1 — ранние сборки (без путей к медиа), v2 — текущий: пути к файлам, даты, версия программы.
+ */
+export const PROJECT_FORMAT = 'jurascodec-project'
+export const PROJECT_VERSION = 2
+export const PROJECT_EXT = 'jcproj'
+
+type MediaRecord = Pick<MediaItem, 'id' | 'name' | 'kind' | 'size' | 'mime' | 'duration' | 'width' | 'height' | 'hasVideo' | 'hasAudio'> & {
+  path?: string | null
+}
+
 export interface ProjectFile {
-  format: 'jurascodec-project'
-  version: 1
+  format: typeof PROJECT_FORMAT
+  version: 1 | 2
+  app?: { name: 'JurasCodec'; version: string }
+  created?: string
+  modified?: string
   project: ProjectSettings
   doc: Doc
-  media: Pick<MediaItem, 'id' | 'name' | 'kind' | 'size' | 'mime' | 'duration' | 'width' | 'height' | 'hasVideo' | 'hasAudio'>[]
+  media: MediaRecord[]
   notes: string
 }
 
-export function serialize(): ProjectFile {
+export function serialize(appVersion = ''): ProjectFile {
   const s = get()
+  const now = new Date().toISOString()
   return {
-    format: 'jurascodec-project',
-    version: 1,
+    format: PROJECT_FORMAT,
+    version: PROJECT_VERSION,
+    app: { name: 'JurasCodec', version: appVersion },
+    created: s.projectCreated ?? now,
+    modified: now,
     project: s.project,
     doc: s.doc,
-    media: s.media.map(({ id, name, kind, size, mime, duration, width, height, hasVideo, hasAudio }) => ({
+    media: s.media.map(({ id, name, kind, size, mime, duration, width, height, hasVideo, hasAudio, path }) => ({
       id,
       name,
       kind,
       size,
       mime,
-      duration,
+      duration: Number.isFinite(duration) ? duration : -1,
       width,
       height,
       hasVideo,
       hasAudio,
+      path: path ?? null,
     })),
     notes: s.notes,
   }
 }
 
-export function load(file: ProjectFile) {
-  if (file.format !== 'jurascodec-project') throw new Error('Неизвестный формат проекта')
+/** Загрузить проект. Все медиа сначала офлайн — подключение выполняет reconnectProjectMedia(). */
+export function load(file: ProjectFile, projectPath: string | null = null) {
+  if (file?.format !== PROJECT_FORMAT) throw new Error('Это не файл проекта JurasCodec')
+  if (file.version > PROJECT_VERSION) throw new Error('Проект создан в более новой версии JurasCodec — обновите программу')
   set({
     project: file.project,
-    doc: file.doc,
+    doc: {
+      tracks: file.doc.tracks ?? [],
+      events: file.doc.events ?? [],
+      markers: file.doc.markers ?? [],
+      regions: file.doc.regions ?? [],
+    },
     notes: file.notes ?? '',
     media: file.media.map((m) => ({
       ...m,
-      duration: m.duration ?? Infinity,
+      path: m.path ?? null,
+      duration: m.duration == null || m.duration < 0 ? Infinity : m.duration,
       url: null,
       thumbs: [],
       peaks: null,
       peaksRate: 0,
       status: 'offline' as const,
     })),
+    projectPath,
+    projectCreated: file.created ?? null,
     past: [],
     future: [],
     selectedIds: [],

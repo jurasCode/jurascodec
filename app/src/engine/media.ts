@@ -5,11 +5,17 @@ const VIDEO_EXT = /\.(mp4|m4v|mov|webm|mkv|ogv|avi|mts|m2ts|3gp|hevc)$/i
 const AUDIO_EXT = /\.(mp3|wav|aac|m4a|flac|ogg|opus|aif|aiff|caf|wma)$/i
 const IMAGE_EXT = /\.(png|jpe?g|gif|webp|avif|heic|heif|bmp|svg|tiff?)$/i
 
-export function detectKind(f: File): MediaKind | null {
-  if (f.type.startsWith('video/') || VIDEO_EXT.test(f.name)) return 'video'
-  if (f.type.startsWith('audio/') || AUDIO_EXT.test(f.name)) return 'audio'
-  if (f.type.startsWith('image/') || IMAGE_EXT.test(f.name)) return 'image'
+export function detectKind(f: { type: string; name: string }): MediaKind | null {
+  if (f.type.startsWith("video/") || VIDEO_EXT.test(f.name)) return "video"
+  if (f.type.startsWith("audio/") || AUDIO_EXT.test(f.name)) return "audio"
+  if (f.type.startsWith("image/") || IMAGE_EXT.test(f.name)) return "image"
   return null
+}
+
+/** Источник данных файла: File из браузера или файл на диске по пути (настольная версия). */
+interface Source {
+  size: number
+  buffer: () => Promise<ArrayBuffer>
 }
 
 function patchMedia(id: string, patch: Partial<MediaItem>) {
@@ -26,10 +32,10 @@ function decoder() {
 const PEAKS_RATE = 200 // значений в секунду
 const MAX_DECODE_BYTES = 1024 * 1024 * 1024
 
-async function computePeaks(file: File): Promise<{ peaks: Float32Array; duration: number } | null> {
-  if (file.size > MAX_DECODE_BYTES) return null
+async function computePeaks(src: Source): Promise<{ peaks: Float32Array; duration: number } | null> {
+  if (src.size > MAX_DECODE_BYTES) return null
   try {
-    const buf = await decoder().decodeAudioData(await file.arrayBuffer())
+    const buf = await decoder().decodeAudioData(await src.buffer())
     const n = Math.ceil(buf.duration * PEAKS_RATE)
     const peaks = new Float32Array(n)
     const step = buf.sampleRate / PEAKS_RATE
@@ -122,7 +128,29 @@ async function probeImage(id: string, url: string) {
   })
 }
 
-/** Импорт файлов в «Медиа проекта». Офлайн-медиа с тем же именем и размером переподключаются. */
+
+function newItem(id: string, name: string, kind: MediaKind, url: string, size: number, mime: string, path: string | null): MediaItem {
+  return {
+    id,
+    name,
+    kind,
+    url,
+    path,
+    size,
+    mime,
+    duration: kind === 'image' ? Infinity : 0,
+    width: 0,
+    height: 0,
+    hasVideo: kind !== 'audio',
+    hasAudio: kind !== 'image',
+    thumbs: [],
+    peaks: null,
+    peaksRate: PEAKS_RATE,
+    status: 'loading',
+  }
+}
+
+/** Импорт файлов из браузера (веб-версия). Офлайн-медиа с тем же именем и размером переподключаются. */
 export async function importFiles(files: File[]): Promise<string[]> {
   const ids: string[] = []
   const jobs: Promise<void>[] = []
@@ -135,38 +163,87 @@ export async function importFiles(files: File[]): Promise<string[]> {
       .media.find((m) => m.status === 'offline' && m.name === file.name && m.size === file.size)
     const id = existing?.id ?? uid()
     ids.push(id)
-    if (existing) {
-      patchMedia(id, { url, status: 'loading' })
-    } else {
-      const item: MediaItem = {
-        id,
-        name: file.name,
-        kind,
-        url,
-        size: file.size,
-        mime: file.type,
-        duration: kind === 'image' ? Infinity : 0,
-        width: 0,
-        height: 0,
-        hasVideo: kind !== 'audio',
-        hasAudio: kind !== 'image',
-        thumbs: [],
-        peaks: null,
-        peaksRate: PEAKS_RATE,
-        status: 'loading',
-      }
-      useEditor.setState((s) => ({ media: [...s.media, item] }))
-    }
-    jobs.push(analyze(id, file, kind, url))
+    if (existing) patchMedia(id, { url, status: 'loading' })
+    else useEditor.setState((s) => ({ media: [...s.media, newItem(id, file.name, kind, url, file.size, file.type, null)] }))
+    jobs.push(analyze(id, { size: file.size, buffer: () => file.arrayBuffer() }, kind, url))
   }
   await Promise.all(jobs)
   return ids
 }
 
-async function analyze(id: string, file: File, kind: MediaKind, url: string) {
+const baseName = (p: string) => p.split(/[\\/]/).pop() ?? p
+
+async function assetUrl(path: string) {
+  const { convertFileSrc } = await import('@tauri-apps/api/core')
+  return convertFileSrc(path)
+}
+
+async function statPaths(paths: string[]): Promise<(number | null)[]> {
+  const { invoke } = await import('@tauri-apps/api/core')
+  return invoke<(number | null)[]>('stat_paths', { paths })
+}
+
+/** Импорт файлов с диска по путям (настольная версия) — медиа переживает перезапуск и открытие проекта. */
+export async function importPaths(paths: string[]): Promise<string[]> {
+  const sizes = await statPaths(paths)
+  const ids: string[] = []
+  const jobs: Promise<void>[] = []
+  paths.forEach((path, i) => {
+    const size = sizes[i]
+    const name = baseName(path)
+    const kind = detectKind({ name, type: '' })
+    if (size === null || !kind) return
+    const s = useEditor.getState()
+    const existing = s.media.find((m) => m.path === path) ?? s.media.find((m) => m.status === 'offline' && m.name === name && m.size === size)
+    const id = existing?.id ?? uid()
+    ids.push(id)
+    jobs.push(
+      (async () => {
+        const url = await assetUrl(path)
+        if (existing) {
+          if (existing.status === 'ready' && existing.path === path) return
+          patchMedia(id, { url, path, size, status: 'loading' })
+        } else useEditor.setState((st) => ({ media: [...st.media, newItem(id, name, kind, url, size, '', path)] }))
+        await analyze(id, { size, buffer: async () => (await fetch(url)).arrayBuffer() }, kind, url)
+      })(),
+    )
+  })
+  await Promise.all(jobs)
+  return ids
+}
+
+/** Подключить офлайн-медиа к файлу по пути (проверка наличия выполняется заранее). */
+export async function relinkMedia(id: string, path: string) {
+  const [size] = await statPaths([path])
+  const m = useEditor.getState().media.find((x) => x.id === id)
+  if (size === null || !m) return false
+  const url = await assetUrl(path)
+  patchMedia(id, { url, path, size, status: 'loading', thumbs: [], peaks: null })
+  await analyze(id, { size, buffer: async () => (await fetch(url)).arrayBuffer() }, m.kind, url)
+  return true
+}
+
+/** Проверить, какие файлы проекта есть на диске: найденные подключаются, возвращаются отсутствующие. */
+export async function reconnectProjectMedia(): Promise<string[]> {
+  const offline = useEditor.getState().media.filter((m) => m.status === 'offline' && m.path)
+  if (!offline.length) return useEditor.getState().media.filter((m) => m.status === 'offline').map((m) => m.id)
+  const sizes = await statPaths(offline.map((m) => m.path!))
+  const missing: string[] = []
+  await Promise.all(
+    offline.map(async (m, i) => {
+      if (sizes[i] === null) missing.push(m.id)
+      else await relinkMedia(m.id, m.path!)
+    }),
+  )
+  // медиа без пути (из веб-версии) тоже считаются отсутствующими
+  for (const m of useEditor.getState().media) if (m.status === 'offline' && !m.path && !missing.includes(m.id)) missing.push(m.id)
+  return missing
+}
+
+async function analyze(id: string, src: Source, kind: MediaKind, url: string) {
   try {
     if (kind === 'image') return await probeImage(id, url)
-    const peaksJob = computePeaks(file)
+    const peaksJob = computePeaks(src)
     if (kind === 'video') await probeVideo(id, url)
     const p = await peaksJob
     if (kind === 'audio') {
@@ -174,7 +251,7 @@ async function analyze(id: string, file: File, kind: MediaKind, url: string) {
       patchMedia(id, { duration: p.duration, peaks: p.peaks, hasAudio: true, hasVideo: false, status: 'ready' })
     } else {
       // нет декодируемой аудиодорожки → видео без звука (для очень больших файлов считаем, что звук есть)
-      const hasAudio = p !== null || file.size > MAX_DECODE_BYTES
+      const hasAudio = p !== null || src.size > MAX_DECODE_BYTES
       patchMedia(id, { peaks: p?.peaks ?? null, hasAudio, status: 'ready' })
     }
   } catch {
@@ -185,11 +262,11 @@ async function analyze(id: string, file: File, kind: MediaKind, url: string) {
 export function removeMedia(id: string) {
   const s = useEditor.getState()
   const m = s.media.find((x) => x.id === id)
-  if (m?.url) URL.revokeObjectURL(m.url)
+  if (m?.url?.startsWith('blob:')) URL.revokeObjectURL(m.url)
   useEditor.setState({ media: s.media.filter((x) => x.id !== id) })
 }
 
-/** Открыть системный диалог выбора файлов. */
+/** Открыть системный диалог выбора файлов (веб-версия). */
 export function pickFiles(accept = 'video/*,audio/*,image/*'): Promise<File[]> {
   return new Promise((resolve) => {
     const input = document.createElement('input')
@@ -199,4 +276,20 @@ export function pickFiles(accept = 'video/*,audio/*,image/*'): Promise<File[]> {
     input.onchange = () => resolve([...(input.files ?? [])])
     input.click()
   })
+}
+
+export const MEDIA_EXTENSIONS = [
+  'mp4', 'm4v', 'mov', 'webm', 'mkv', 'avi', 'mts', 'm2ts', '3gp',
+  'mp3', 'wav', 'aac', 'm4a', 'flac', 'ogg', 'opus', 'aif', 'aiff', 'caf',
+  'png', 'jpg', 'jpeg', 'gif', 'webp', 'avif', 'heic', 'heif', 'bmp', 'tif', 'tiff',
+]
+
+/** Диалог выбора медиа и импорт: в настольной версии — нативный диалог macOS с путями. */
+export async function pickAndImport(): Promise<string[]> {
+  const { isTauri } = await import('@/lib/native')
+  if (!isTauri) return importFiles(await pickFiles())
+  const { open } = await import('@tauri-apps/plugin-dialog')
+  const sel = await open({ multiple: true, filters: [{ name: 'Медиафайлы', extensions: MEDIA_EXTENSIONS }] })
+  if (!sel) return []
+  return importPaths(Array.isArray(sel) ? sel : [sel])
 }

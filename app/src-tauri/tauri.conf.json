@@ -18,11 +18,20 @@
         "height": 900,
         "minWidth": 1024,
         "minHeight": 640,
-        "dragDropEnabled": false
+        "dragDropEnabled": true
       }
     ],
     "security": {
-      "csp": null
+      "csp": null,
+      "assetProtocol": {
+        "enable": true,
+        "scope": [
+          "$HOME/**",
+          "/Volumes/**",
+          "/tmp/**",
+          "/private/**"
+        ]
+      }
     }
   },
   "bundle": {
@@ -42,7 +51,18 @@
     "macOS": {
       "minimumSystemVersion": "13.0"
     },
-    "createUpdaterArtifacts": true
+    "createUpdaterArtifacts": true,
+    "fileAssociations": [
+      {
+        "ext": [
+          "jcproj"
+        ],
+        "name": "Проект JurasCodec",
+        "description": "Проект видеомонтажа JurasCodec",
+        "role": "Editor",
+        "mimeType": "application/x-jurascodec-project"
+      }
+    ]
   },
   "plugins": {
     "updater": {

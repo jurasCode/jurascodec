@@ -385,8 +385,10 @@ class Player {
       canvas.height = H
     }
     const ctx = canvas.getContext('2d')!
-    ctx.imageSmoothingEnabled = s.previewQuality !== 'draft'
-    ctx.imageSmoothingQuality = s.previewQuality === 'best' ? 'high' : s.previewQuality === 'good' ? 'medium' : 'low'
+    // экспорт (задан точный размер кадра) — всегда наилучшее масштабирование
+    const exporting = !!opts.size
+    ctx.imageSmoothingEnabled = exporting || s.previewQuality !== 'draft'
+    ctx.imageSmoothingQuality = exporting || s.previewQuality === 'best' ? 'high' : s.previewQuality === 'good' ? 'medium' : 'low'
     ctx.globalAlpha = 1
     ctx.filter = 'none'
     ctx.fillStyle = '#000'

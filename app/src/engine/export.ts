@@ -13,10 +13,6 @@ import {
   Mp4OutputFormat,
   MovOutputFormat,
   Output,
-  QUALITY_HIGH,
-  QUALITY_LOW,
-  QUALITY_MEDIUM,
-  QUALITY_VERY_HIGH,
   VideoSampleSink,
   WebMOutputFormat,
   canEncodeAudio,
@@ -49,7 +45,17 @@ export const PRESETS: Record<ExportPreset, { label: string; codec: 'avc' | 'hevc
   vp9: { label: 'WebM — VP9 + Opus (веб)', codec: 'vp9', ext: 'webm', hw: false },
 }
 
-const QUALITY = { low: QUALITY_LOW, medium: QUALITY_MEDIUM, high: QUALITY_HIGH, 'very-high': QUALITY_VERY_HIGH }
+// Бит на пиксель кадра для H.264; остальные кодеки эффективнее (коэффициенты ниже).
+// 1080p30: низкое ≈ 4,4, среднее ≈ 7,5, высокое ≈ 12, очень высокое ≈ 20 Мбит/с; 4K — вчетверо больше.
+const BPP: Record<ExportQuality, number> = { low: 0.07, medium: 0.12, high: 0.2, 'very-high': 0.32 }
+const CODEC_EFFICIENCY: Record<ExportPreset, number> = { h264: 1, hevc: 0.65, av1: 0.55, vp9: 0.7 }
+
+/** Битрейт видео, бит/с. */
+export function videoBitrate(preset: ExportPreset, quality: ExportQuality, w: number, h: number, fps: number) {
+  return Math.round(Math.min(150e6, Math.max(1e6, BPP[quality] * CODEC_EFFICIENCY[preset] * w * h * fps)))
+}
+
+export const AUDIO_BITRATE = { aac: 256_000, opus: 192_000 }
 
 export async function supportedPresets(): Promise<Record<ExportPreset, boolean>> {
   const { width, height } = useEditor.getState().project
@@ -199,7 +205,9 @@ export async function exportProject(o: ExportOptions): Promise<Blob> {
   canvas.height = H
   const video = new CanvasSource(canvas, {
     codec: preset.codec,
-    bitrate: QUALITY[o.quality],
+    bitrate: videoBitrate(o.preset, o.quality, W, H, fps),
+    bitrateMode: 'variable',
+    latencyMode: 'quality',
     keyFrameInterval: 2,
     hardwareAcceleration: preset.hw ? 'prefer-hardware' : 'no-preference',
   })
@@ -211,7 +219,7 @@ export async function exportProject(o: ExportOptions): Promise<Blob> {
     audioBuf = await mixAudio(start, end, project.sampleRate, o.signal)
     if (audioBuf) {
       const codec = preset.ext === 'webm' ? 'opus' : (await canEncodeAudio('aac')) ? 'aac' : 'opus'
-      audio = new AudioBufferSource({ codec, bitrate: QUALITY_HIGH })
+      audio = new AudioBufferSource({ codec, bitrate: AUDIO_BITRATE[codec] })
       output.addAudioTrack(audio)
     }
   }

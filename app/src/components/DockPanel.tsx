@@ -21,7 +21,8 @@ import { Button } from '@/components/ui/button'
 import { ToolBtn } from '@/components/ToolBtn'
 import { TrimmerTab } from "@/components/TrimmerTab"
 import { openInTrimmer } from "@/lib/trimmer"
-import { importFiles, pickFiles, removeMedia } from '@/engine/media'
+import { isTauri } from "@/lib/native"
+import { importFiles, pickAndImport, removeMedia } from "@/engine/media"
 import { DND, FX_LIST, FX_RANGE, GENERATORS, TRANSITIONS, fxLabel } from '@/lib/dnd'
 import { formatTimecode } from '@/lib/time'
 import { cn } from '@/lib/utils'
@@ -110,7 +111,7 @@ function MediaTab() {
   return (
     <div className="flex h-full flex-col">
       <div className="flex h-7 shrink-0 items-center gap-0.5 border-b px-1">
-        <ToolBtn tip="Импорт медиа" cmd="project.import" onClick={async () => void importFiles(await pickFiles())}>
+        <ToolBtn tip="Импорт медиа" cmd="project.import" onClick={() => void pickAndImport()}>
           <Import />
         </ToolBtn>
         <ToolBtn tip="Удалить из проекта" disabled={!sel} onClick={() => sel && removeMedia(sel)}>
@@ -171,7 +172,7 @@ function MediaTab() {
               <div className="col-span-full flex flex-col items-center justify-center gap-2 py-10 text-center text-muted-foreground">
                 <FolderInput className="size-8 opacity-50" />
                 <p>Перетащите сюда видео, аудио или изображения</p>
-                <Button size="xs" variant="secondary" onClick={async () => void importFiles(await pickFiles())}>
+                <Button size="xs" variant="secondary" onClick={() => void pickAndImport()}>
                   Выбрать файлы…
                 </Button>
               </div>
@@ -270,16 +271,19 @@ function ExplorerTab() {
     >
       <FolderOpen className="size-10 opacity-40" />
       <p className="max-w-64">
-        В веб-прототипе доступ к файловой системе ограничен. В нативной версии здесь будет дерево папок Finder с
-        предпросмотром.
+        {isTauri
+          ? "Выберите файлы на диске или перетащите их из Finder прямо на таймлайн."
+          : "В веб-версии доступ к файлам ограничен — установите настольную версию."}
       </p>
       <div className="flex gap-2">
-        <Button size="xs" variant="secondary" onClick={async () => void importFiles(await pickFiles())}>
+        <Button size="xs" variant="secondary" onClick={() => void pickAndImport()}>
           Файлы…
         </Button>
-        <Button size="xs" variant="secondary" onClick={pickFolder}>
-          Папка…
-        </Button>
+        {!isTauri && (
+          <Button size="xs" variant="secondary" onClick={pickFolder}>
+            Папка…
+          </Button>
+        )}
       </div>
     </div>
   )

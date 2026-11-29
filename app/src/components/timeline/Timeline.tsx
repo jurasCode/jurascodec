@@ -178,6 +178,28 @@ export function Timeline() {
     [],
   )
 
+  // файлы из Finder (настольная версия): кладём на таймлайн, если бросили над ним
+  useEffect(() => {
+    const onNative = (ev: Event) => {
+      const { ids, x, y } = (ev as CustomEvent<{ ids: string[]; x: number; y: number }>).detail
+      const el = scroller.current
+      if (!el) return
+      const r = el.getBoundingClientRect()
+      if (x < r.left + HEADER_W || x > r.right || y < r.top || y > r.bottom) return
+      let at = Math.max(0, timeAt(x))
+      const ti = trackAt(y)
+      const trackId = ti >= 0 ? get().doc.tracks[ti].id : null
+      for (const id of ids) {
+        const m = get().media.find((mm) => mm.id === id)
+        if (m?.status !== "ready") continue
+        placeMedia(id, at, trackId)
+        at += m.kind === "image" ? 5 : m.duration
+      }
+    }
+    window.addEventListener("jc:native-drop", onNative)
+    return () => window.removeEventListener("jc:native-drop", onNative)
+  }, [timeAt, trackAt])
+
   // ------------------------------------------------------------ привязка
 
   const snapPoints = (exclude: Set<string>) => {

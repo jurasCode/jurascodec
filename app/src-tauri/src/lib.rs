@@ -5,6 +5,7 @@
 //! с id команды из реестра `app/src/lib/hotkeys.ts`.
 //! Дальше сюда переедут: медиадвижок (VideoToolbox), рендер (Metal), экспорт.
 
+mod files;
 mod updates;
 
 use tauri::menu::{MenuBuilder, MenuItemBuilder, SubmenuBuilder};
@@ -53,12 +54,17 @@ pub fn run() {
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_updater::Builder::new().build())
         .manage(updates::Pending::default())
+        .manage(files::PendingOpen::default())
         .invoke_handler(tauri::generate_handler![
             app_version,
             save_file,
             updates::check_update,
             updates::install_update,
-            updates::restart_app
+            updates::restart_app,
+            files::read_text,
+            files::stat_paths,
+            files::find_files,
+            files::take_pending_open
         ])
         .setup(|app| {
             let handle = app.handle();
@@ -113,7 +119,8 @@ pub fn run() {
             if let Some(w) = app.get_webview_window("main") {
                 let _ = w.set_title("JurasCodec");
                 // JC_SELFTEST=/папка — самопроверка рендера, JC_UPDATETEST=/папка — обновлений (app/src/lib/selftest.ts)
-                let test = std::env::var("JC_SELFTEST").map(|d| format!("selftest={d}"))
+                let test = std::env::var("JC_SELFTEST")
+                    .map(|d| format!("selftest={d}"))
                     .or_else(|_| std::env::var("JC_UPDATETEST").map(|d| format!("updatetest={d}")));
                 if let Ok(hash) = test {
                     let js = format!(
@@ -129,6 +136,21 @@ pub fn run() {
             }
             Ok(())
         })
-        .run(tauri::generate_context!())
-        .expect("не удалось запустить JurasCodec");
+        .build(tauri::generate_context!())
+        .expect("не удалось запустить JurasCodec")
+        .run(|app, event| {
+            // macOS: двойной щелчок по .jcproj или перетаскивание на значок в Dock
+            #[cfg(target_os = "macos")]
+            if let tauri::RunEvent::Opened { urls } = event {
+                let paths: Vec<String> = urls
+                    .iter()
+                    .filter_map(|u| u.to_file_path().ok())
+                    .map(|p| p.to_string_lossy().to_string())
+                    .collect();
+                if let Some(state) = app.try_state::<files::PendingOpen>() {
+                    state.0.lock().unwrap().extend(paths.clone());
+                }
+                let _ = app.emit("open-files", paths);
+            }
+        });
 }

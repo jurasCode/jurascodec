@@ -83,10 +83,10 @@ export async function runSelfTest(dir: string) {
     step(`h264: ${a.size} байт за ${Math.round(performance.now() - t0)} мс`)
 
     // переимпорт — проверка декода видео в WebKit и рендера с реальным видеоисточником
+    newProject()
     const [vid] = await importFiles([new File([a], 'selftest-h264.mp4', { type: 'video/mp4' })])
     const m = useEditor.getState().media.find((x) => x.id === vid)
     step(`переимпорт: ${m?.status}, ${m?.width}×${m?.height}, ${m?.duration?.toFixed(2)} с, звук ${m?.hasAudio}`)
-    newProject()
     placeMedia(vid, 0)
     const t1 = performance.now()
     const b = await exportProject({
@@ -95,6 +95,22 @@ export async function runSelfTest(dir: string) {
     })
     await write(`${dir}/selftest-hevc.mp4`, new Uint8Array(await b.arrayBuffer()))
     step(`hevc из видеоисточника: ${b.size} байт за ${Math.round(performance.now() - t1)} мс`)
+    // проект: импорт по пути, сохранение, открытие
+    {
+      const { importPaths } = await import('@/engine/media')
+      const { saveProject, openProjectPath } = await import('@/lib/projectFile')
+      newProject()
+      const [mid] = await importPaths([`${dir}/selftest-h264.mp4`])
+      const mm = useEditor.getState().media.find((x) => x.id === mid)
+      step(`импорт по пути: ${mm?.status}, ${mm?.url?.slice(0, 24)}…, ${mm?.duration?.toFixed(2)} с`)
+      placeMedia(mid, 0)
+      useEditor.setState({ projectPath: `${dir}/test.jcproj` })
+      step(`сохранение: ${await saveProject()}`)
+      newProject()
+      await openProjectPath(`${dir}/test.jcproj`)
+      const after = useEditor.getState()
+      step(`открытие: событий ${after.doc.events.length}, медиа ${after.media.map((x) => x.status).join(',')}, пропавших ${after.missingMedia.length}`)
+    }
     report.ok = true
   } catch (e) {
     report.ok = false
