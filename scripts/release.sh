@@ -15,12 +15,18 @@ node scripts/set-version.mjs "$VERSION"
 node scripts/gen-notices.mjs   # лицензии сторонних компонентов (THIRD_PARTY_NOTICES)
 export TAURI_SIGNING_PRIVATE_KEY="$(cat "${TAURI_KEY_FILE:-$HOME/.tauri/jurascodec.key}")"
 export TAURI_SIGNING_PRIVATE_KEY_PASSWORD=""
-(cd app && npx tauri build --bundles app,dmg)
+(cd app && npx tauri build --bundles app)
 
 B=app/src-tauri/target/release/bundle
 OUT=releases/v$VERSION
 mkdir -p "$OUT"
-cp "$B/dmg/JurasCodec_${VERSION}_aarch64.dmg" "$OUT/"
+# установщик DMG: программа + ярлык «Программы». Собирается hdiutil напрямую — без AppleScript/Finder,
+# который зависал без доступа к экрану
+STAGE=$(mktemp -d)
+cp -R "$B/macos/JurasCodec.app" "$STAGE/"
+ln -s /Applications "$STAGE/Applications"
+hdiutil create -quiet -volname "JurasCodec" -srcfolder "$STAGE" -ov -format UDZO "$OUT/JurasCodec_${VERSION}_aarch64.dmg"
+rm -rf "$STAGE"
 cp "$B/macos/JurasCodec.app.tar.gz" "$OUT/JurasCodec_${VERSION}_aarch64.app.tar.gz"
 cp "$B/macos/JurasCodec.app.tar.gz.sig" "$OUT/JurasCodec_${VERSION}_aarch64.app.tar.gz.sig"
 node scripts/make-manifest.mjs "$VERSION" "$NOTES"
