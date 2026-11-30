@@ -80,6 +80,7 @@ pub fn run() {
             files::find_files,
             files::take_pending_open,
             files::reveal_in_finder,
+            files::stills_dir,
             files::locate_files,
             files::app_file_read,
             files::app_file_write,

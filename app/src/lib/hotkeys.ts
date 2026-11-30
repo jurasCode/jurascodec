@@ -1,3 +1,4 @@
+import { toast } from 'sonner'
 // Реестр команд и горячих клавиш. Клавиши задаются через KeyboardEvent.code,
 // поэтому работают при любой раскладке (в т.ч. русской).
 // «mod» — ⌘ на macOS и Ctrl на других системах; «alt» — ⌥ Option.
@@ -33,6 +34,17 @@ export interface Command {
 }
 
 const st = () => useEditor.getState()
+const selNest = () => st().doc.events.find((e) => st().selectedIds.includes(e.id) && e.nestId)
+/** Следующий дубль события под курсором/выделенного (T / Shift+T). */
+function nextTake(dir: 1 | -1) {
+  const s = st()
+  const e = s.doc.events.find((x) => s.selectedIds.includes(x.id) && (x.takes?.length ?? 0) > 1)
+  if (!e) return
+  const n = e.takes!.length
+  const i = (((e.takeIndex ?? 0) + dir) % n + n) % n
+  const tk = e.takes![i]
+  E.updateEvents([e.id], (x) => ({ ...x, takeIndex: i, mediaId: tk.mediaId, offset: tk.offset + (x.start - tk.start), name: `Мультикамера: ${tk.name}` }), `Дубль ${i + 1}`)
+}
 const fr = () => 1 / st().project.fps
 
 let jklRate = 0
@@ -75,6 +87,9 @@ export const commands: Command[] = [
     keys: ['mod+KeyI'],
     run: () => void pickAndImport(),
   },
+  { id: "project.exportWav", label: "Экспорт звука (WAV)…", group: "Проект", keys: [], run: () => void import("@/lib/exchange").then((m) => m.exportAudioWav()) },
+  { id: "project.importSrt", label: "Импорт субтитров (SRT)…", group: "Проект", keys: [], run: () => void import("@/lib/exchange").then((m) => m.importSrt()) },
+  { id: "project.exportSrt", label: "Экспорт субтитров (SRT)…", group: "Проект", keys: [], run: () => void import("@/lib/exchange").then((m) => m.exportSrt()) },
   { id: "project.render", label: "Рендер как…", group: "Проект", keys: ["mod+shift+KeyR"], run: () => useEditor.setState({ renderOpen: true }) },
   {
     id: 'project.props',
@@ -187,6 +202,28 @@ export const commands: Command[] = [
   { id: 'ev.up', label: 'На дорожку выше', group: 'События', keys: ['Numpad8'], run: () => E.moveSelectedTrack(-1) },
   { id: 'ev.down', label: 'На дорожку ниже', group: 'События', keys: ['Numpad2'], run: () => E.moveSelectedTrack(1) },
   { id: 'ev.group', label: 'Сгруппировать', group: 'События', keys: ['KeyG'], run: E.groupSelected },
+  { id: 'ev.nest', label: 'Свернуть во вложенный таймлайн', group: 'События', keys: ['alt+KeyC'], run: () => { if (!E.nestSelected()) toast.info('Выделите события для вложенного таймлайна') } },
+  { id: 'ev.enterNest', label: 'Открыть вложенный таймлайн', group: 'События', keys: ['alt+KeyN'], run: () => { const e = selNest(); if (e) E.enterNest(e.id) } },
+  { id: 'ev.exitNest', label: 'Назад из вложенного таймлайна', group: 'События', keys: ['alt+KeyP'], run: E.exitNest },
+  { id: 'ev.expandNest', label: 'Развернуть вложенный таймлайн', group: 'События', keys: [], run: () => { const e = selNest(); if (e) E.expandNest(e.id) } },
+  { id: 'ev.nextTake', label: 'Следующий дубль / ракурс', group: 'События', keys: ['KeyT'], run: () => nextTake(1) },
+  { id: 'ev.prevTake', label: 'Предыдущий дубль / ракурс', group: 'События', keys: ['shift+KeyT'], run: () => nextTake(-1) },
+  { id: 'mc.sync', label: 'Синхронизировать по звуку', group: 'События', keys: [], run: () => {
+      const r = E.syncByAudio()
+      if (!r.moved) toast.info('Выделите 2+ события из разных файлов со звуком')
+      else toast.success(`Синхронизировано по звуку: ${r.moved} соб.`, { description: `Совпадение: ${r.scores.map((x) => Math.round(x * 100) + ' %').join(', ')}` })
+    } },
+  { id: 'mc.create', label: 'Создать мультикамеру из выделенного', group: 'События', keys: [], run: () => { if (!E.createMulticam()) toast.info('Выделите 2+ видеособытия (ракурса) на разных дорожках') } },
+  { id: 'mc.mode', label: 'Режим мультикамеры', group: 'События', keys: ['mod+shift+KeyD'], run: () => useEditor.setState({ multicamMode: !st().multicamMode }) },
+  ...[1, 2, 3, 4, 5, 6, 7, 8, 9].map((n) => ({
+    id: `mc.take${n}`,
+    label: `Ракурс ${n}`,
+    group: 'События' as const,
+    keys: [`Digit${n}`],
+    run: () => {
+      if (st().multicamMode) E.multicamSwitch(n - 1)
+    },
+  })),
   { id: 'ev.ungroup', label: 'Разгруппировать', group: 'События', keys: ['KeyU'], run: E.ungroupSelected },
   { id: 'ev.selGroup', label: 'Выделить всю группу', group: 'События', keys: ['shift+KeyG'], run: E.selectGroup },
   {
@@ -344,15 +381,11 @@ export const shortcutOf = (id: string) => {
 /** Сочетания, которые запланированы, но ещё не реализованы (показываются в справке). */
 export const plannedShortcuts: { keys: string; label: string; group: string }[] = [
   { keys: 'mod+KeyM', label: 'Рендер в новую дорожку', group: 'Правка' },
-  { keys: 'alt+KeyC', label: 'Создать вложенный таймлайн', group: 'Правка' },
   { keys: 'KeyD', label: 'Следующий инструмент редактирования', group: 'Правка' },
-  { keys: 'mod+shift+KeyD', label: 'Мультикамерный монтаж', group: 'Правка' },
   { keys: 'alt+KeyS', label: 'Умное разрезание', group: 'События' },
-  { keys: 'KeyT', label: 'Следующий дубль (take)', group: 'События' },
   { keys: 'Equal', label: 'Повысить тон на полутон', group: 'События' },
   { keys: 'mod+KeyR', label: 'Запись', group: 'Воспроизведение' },
   { keys: 'shift+KeyM', label: 'Выборочный пререндер видео', group: 'Воспроизведение' },
-  { keys: 'mod+alt+Digit2', label: 'Видеоскопы', group: 'Окна' },
   { keys: 'mod+alt+Digit5', label: 'Микшерный пульт', group: 'Окна' },
   { keys: 'alt+KeyG', label: 'Режим цветокоррекции', group: 'Окна' },
 ]

@@ -21,6 +21,7 @@ import {
 } from 'mediabunny'
 import { envAt } from '@/lib/automation'
 import { effectiveFades, fadeProgress } from '@/lib/fades'
+import { flatDoc } from '@/lib/flatten'
 import { rateOf, mediaById, projectEnd, useEditor } from '@/store/editor'
 import type { TLEvent } from '@/store/types'
 import { player, type FrameSource } from './player'
@@ -135,9 +136,9 @@ class EventFrames {
 
 // ---------------------------------------------------------------- аудиомикс
 
-async function mixAudio(start: number, end: number, sampleRate: number, signal: AbortSignal): Promise<AudioBuffer | null> {
+export async function mixAudio(start: number, end: number, sampleRate: number, signal: AbortSignal): Promise<AudioBuffer | null> {
   const s = useEditor.getState()
-  const { doc } = s
+  const doc = flatDoc(s.doc)
   const length = Math.ceil((end - start) * sampleRate)
   if (length <= 0) return null
   const ctx = new OfflineAudioContext(2, length, sampleRate)
@@ -263,7 +264,7 @@ export async function exportProject(o: ExportOptions): Promise<Blob> {
 /** Декодеры кадров для видеособытий диапазона (последовательное чтение исходников). */
 async function openFrameSources(start: number, end: number) {
   const frames = new Map<string, EventFrames>()
-  for (const e of useEditor.getState().doc.events) {
+  for (const e of flatDoc(useEditor.getState().doc).events) {
     const m = mediaById(e.mediaId)
     if (e.kind !== 'video' || m?.kind !== 'video' || e.start >= end || e.start + e.length <= start) continue
     const f = new EventFrames(e)
@@ -279,7 +280,7 @@ async function openFrameSources(start: number, end: number) {
 
 /** Отрисовать кадр таймлайна в момент t в canvas размера W×H. */
 async function renderFrame(canvas: HTMLCanvasElement, frames: Map<string, EventFrames>, t: number, W: number, H: number) {
-  const events = useEditor.getState().doc.events
+  const events = flatDoc(useEditor.getState().doc).events
   const sources = new Map<string, FrameSource>()
   for (const [id, f] of frames) {
     const e = events.find((x) => x.id === id)!
@@ -341,7 +342,7 @@ export async function exportJurasCodec(o: ExportOptions, outPath: string): Promi
 
   // ключевые кадры — на монтажных склейках видео (начало/конец событий)
   const cuts = new Set<number>()
-  for (const e of s.doc.events) {
+  for (const e of flatDoc(s.doc).events) {
     if (e.kind !== 'video') continue
     for (const edge of [e.start, e.start + e.length]) {
       const fi = Math.round((edge - start) * fps)

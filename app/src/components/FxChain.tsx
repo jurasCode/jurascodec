@@ -2,9 +2,9 @@ import { Plus, Sparkles, X } from 'lucide-react'
 import { Slider } from '@/components/ui/slider'
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from '@/components/ui/dropdown-menu'
 import { Button } from '@/components/ui/button'
-import { FX_LIST, FX_RANGE, fxLabel } from '@/lib/dnd'
+import { FX_LIST, FX_PARAMS, FX_RANGE, fxLabel, fxParam } from '@/lib/dnd'
 import { addFx, beginGesture, endGesture, liveUpdate, updateEvents, useEditor } from '@/store/editor'
-import type { TLEvent } from '@/store/types'
+import type { Fx, TLEvent } from '@/store/types'
 
 /** Цепочка эффектов одного события: параметры, удаление. */
 export function FxChain({ e }: { e: TLEvent }) {
@@ -17,7 +17,7 @@ export function FxChain({ e }: { e: TLEvent }) {
           <div key={f.id} className="space-y-1.5 border-b px-2 py-2">
             <div className="flex items-center text-[11px]">
               <span>{fxLabel(f.type)}</span>
-              <span className="mr-1 ml-auto text-muted-foreground tabular">{f.amount.toFixed(2)}</span>
+              <span className="mr-1 ml-auto text-muted-foreground tabular">{FX_PARAMS[f.type] ? `сила ${Math.round(f.amount * 100)}%` : f.amount.toFixed(2)}</span>
               <button
                 className="text-muted-foreground hover:text-foreground"
                 onClick={() => updateEvents([e.id], (x) => ({ ...x, fx: x.fx.filter((y) => y.id !== f.id) }), 'Удаление эффекта')}
@@ -39,6 +39,7 @@ export function FxChain({ e }: { e: TLEvent }) {
               }
               onValueCommit={() => endGesture('Параметр эффекта')}
             />
+            {FX_PARAMS[f.type] && <FxParams e={e} f={f} />}
           </div>
         )
       })}
@@ -83,6 +84,49 @@ export function EventFxPanel() {
           Готово
         </Button>
       </div>
+    </div>
+  )
+}
+
+/** Параметры составного эффекта (цветокоррекция, хромакей). */
+function FxParams({ e, f }: { e: TLEvent; f: Fx }) {
+  const live = (k: string, v: number | string) =>
+    liveUpdate((d) => ({
+      ...d,
+      events: d.events.map((x) =>
+        x.id === e.id ? { ...x, fx: x.fx.map((y) => (y.id === f.id ? { ...y, params: { ...y.params, [k]: v } } : y)) } : x,
+      ),
+    }))
+  return (
+    <div className="space-y-1.5 pt-1">
+      {FX_PARAMS[f.type]!.map((p) =>
+        p.color ? (
+          <label key={p.k} className="flex items-center gap-2 text-[10px]">
+            <span className="w-24 shrink-0 text-muted-foreground">{p.label}</span>
+            <input
+              type="color"
+              className="h-5 w-12 cursor-pointer rounded border bg-transparent p-0"
+              value={String(fxParam(f, p.k))}
+              onChange={(ev) => updateEvents([e.id], (x) => ({ ...x, fx: x.fx.map((y) => (y.id === f.id ? { ...y, params: { ...y.params, [p.k]: ev.target.value } } : y)) }), p.label)}
+            />
+          </label>
+        ) : (
+          <div key={p.k} className="flex items-center gap-2 text-[10px]">
+            <span className="w-24 shrink-0 truncate text-muted-foreground">{p.label}</span>
+            <Slider
+              min={p.min}
+              max={p.max}
+              step={p.step}
+              value={[Number(fxParam(f, p.k))]}
+              onPointerDown={beginGesture}
+              onValueChange={([v]) => live(p.k, v)}
+              onValueCommit={() => endGesture(p.label)}
+              className="flex-1"
+            />
+            <span className="w-9 shrink-0 text-right tabular">{Number(fxParam(f, p.k)).toFixed(2)}</span>
+          </div>
+        ),
+      )}
     </div>
   )
 }

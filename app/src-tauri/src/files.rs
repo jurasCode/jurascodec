@@ -211,3 +211,17 @@ pub fn reveal_in_finder(path: String) -> Result<(), String> {
     if p.exists() { cmd.arg("-R").arg(p) } else { cmd.arg(p.parent().unwrap_or(p)) };
     cmd.spawn().map(|_| ()).map_err(|e| e.to_string())
 }
+
+/// Папка для стоп-кадров: рядом с проектом («<проект> — кадры») или в данных программы.
+#[tauri::command]
+pub fn stills_dir(app: tauri::AppHandle, project_path: Option<String>) -> Result<String, String> {
+    let dir = match project_path.as_deref().map(std::path::Path::new) {
+        Some(p) if p.is_absolute() => {
+            let stem = p.file_stem().map(|s| s.to_string_lossy().to_string()).unwrap_or_else(|| "Проект".into());
+            p.parent().ok_or("нет папки проекта")?.join(format!("{stem} — кадры"))
+        }
+        _ => data_file(&app, "stills")?,
+    };
+    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    Ok(dir.to_string_lossy().to_string())
+}

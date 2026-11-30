@@ -89,6 +89,28 @@ export async function runSelfTest(dir: string) {
       setPc(undefined)
       step(`маска: центр ${mIn}, угол ${mOut}; инверсия: центр ${iIn}, угол ${iOut}`)
       if (!(mIn > 0 && mOut === 0 && iIn === 0 && iOut > 0)) throw new Error("маска Pan/Crop не работает")
+      // хромакей: зелёный фон становится прозрачным; цветокоррекция: экспозиция +1 осветляет кадр
+      const setFx = (fx: import("@/store/types").Fx[]) =>
+        useEditor.setState((s) => ({ doc: { ...s.doc, events: s.doc.events.map((x) => (x.id === gen.id ? { ...x, fx, gen: { ...x.gen!, type: "solid", color: "#00ff00" } } : x)) } }))
+      const genBak = useEditor.getState().doc.events.find((x) => x.id === gen.id)!.gen
+      setFx([{ id: "k", type: "chromakey", amount: 1, params: { key: "#00ff00", tolerance: 0.3, softness: 0.1 } }])
+      const keyed = px(80, 45)
+      setFx([])
+      const green = px(80, 45)
+      setFx([{ id: "c", type: "color", amount: 1, params: { exposure: -1 } }])
+      const darker = px(80, 45)
+      useEditor.setState((s) => ({ doc: { ...s.doc, events: s.doc.events.map((x) => (x.id === gen.id ? { ...x, fx, gen: genBak } : x)) } }))
+      step(`хромакей: зелёный ${green} → ${keyed}; цветокоррекция −1 ст.: ${green} → ${darker}`)
+      if (!(keyed === 0 && darker < green * 0.7)) throw new Error("хромакей или цветокоррекция не работают")
+      // вложенный таймлайн: кадр не меняется после сворачивания
+      const { nestSelected, undo: undoEd } = await import("@/store/editor")
+      const before = lum()
+      useEditor.setState({ selectedIds: [gen.id] })
+      const nid = nestSelected("Самотест")
+      const nested = lum()
+      undoEd()
+      step(`вложенный: яркость ${before.toFixed(1)} → ${nested.toFixed(1)}`)
+      if (!nid || Math.abs(before - nested) > 1) throw new Error("вложенный таймлайн рисуется неверно")
     }
     step(`проект: ${useEditor.getState().doc.events.length} событий, конец ${projectEnd().toFixed(2)} с`)
 

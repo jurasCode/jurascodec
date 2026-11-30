@@ -124,3 +124,24 @@ describe('формат проекта', () => {
     expect(() => E.load({ ...E.serialize(), version: 99 } as never)).toThrow(/новее|новой/)
   })
 })
+
+describe('normalizeDoc', () => {
+  it('дополняет недостающие поля и отбрасывает битые записи', () => {
+    const d = E.normalizeDoc({
+      tracks: [{ id: 't1', kind: 'video' } as never, { kind: 'bad' } as never],
+      events: [
+        { id: 'e1', trackId: 't1', kind: 'video', start: 1, length: 2 } as never,
+        { id: 'e2', trackId: 'nope', kind: 'video', start: 0, length: 1 } as never,
+      ],
+    })
+    expect(d.tracks).toHaveLength(1)
+    expect(d.tracks[0].height).toBeGreaterThan(0)
+    expect(d.events).toHaveLength(1)
+    expect(d.events[0].fx).toEqual([])
+    expect(d.events[0].level).toBe(1)
+    expect(d.markers).toEqual([])
+  })
+  it('без таймлайна — понятная ошибка', () => {
+    expect(() => E.normalizeDoc(undefined)).toThrow(/повреждён/)
+  })
+})

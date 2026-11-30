@@ -5,6 +5,8 @@
 import { envAt, hasMask, IDENTITY, isIdentity, motionAt } from "@/lib/automation"
 import { effectiveFades, fadeProgress } from "@/lib/fades"
 import { applyFxPixels, canvasFilterSupported } from "@/lib/pixelfx"
+import { PIXEL_ONLY_FX } from "@/lib/dnd"
+import { cellRect, flatDoc, type FlatEvent } from "@/lib/flatten"
 import { imageObjectUrl } from "@/engine/media"
 import { rateOf, mediaById, projectEnd, setCursor, useEditor } from '@/store/editor'
 import { fontStack, TITLE_DEFAULTS } from '@/lib/titles'
@@ -41,6 +43,7 @@ const fxFilter = (fx: Fx[], scale: number) =>
           return `hue-rotate(${f.amount}deg)`
       }
     })
+    .filter(Boolean)
     .join(' ') || 'none'
 
 export interface FrameSource {
@@ -83,7 +86,7 @@ class Player {
   constructor() {
     useEditor.subscribe((s, prev) => {
       if (s.playing) return
-      if (s.cursor !== prev.cursor || s.doc !== prev.doc) this.sync(s.cursor, false)
+      if (s.cursor !== prev.cursor || s.doc !== prev.doc || s.multicamMode !== prev.multicamMode) this.sync(s.cursor, false)
       if (
         s.cursor !== prev.cursor ||
         s.doc !== prev.doc ||
@@ -91,7 +94,8 @@ class Player {
         s.project !== prev.project ||
         s.previewQuality !== prev.previewQuality ||
         s.previewSize !== prev.previewSize ||
-        s.overlays !== prev.overlays
+        s.overlays !== prev.overlays ||
+        s.multicamMode !== prev.multicamMode
       )
         this.requestRender()
     })
@@ -210,7 +214,7 @@ class Player {
   /** Привести все медиаэлементы в соответствие с временем t. */
   private sync(t: number, playing: boolean) {
     const s = useEditor.getState()
-    const { doc } = s
+    const doc = flatDoc(s.doc, s.multicamMode)
     const alive = new Set<string>()
     const tracks = new Map(doc.tracks.map((tr) => [tr.id, tr]))
     const audioSolo = doc.tracks.some((tr) => tr.kind === 'audio' && tr.solo)
@@ -399,15 +403,51 @@ class Player {
     ctx.fillRect(0, 0, W, H)
 
     const t = opts.time ?? s.cursor
-    const videoTracks = s.doc.tracks.filter((tr) => tr.kind === 'video')
+    // сетка ракурсов мультикамеры — только в окне предпросмотра
+    const doc = flatDoc(s.doc, s.multicamMode && !target)
+    const videoTracks = doc.tracks.filter((tr) => tr.kind === 'video')
     const solo = videoTracks.some((tr) => tr.solo)
     // снизу вверх: верхняя дорожка — передний план
     for (const tr of [...videoTracks].reverse()) {
       if (tr.mute || (solo && !tr.solo)) continue
-      const evs = s.doc.events.filter((e) => e.trackId === tr.id)
-      for (const e of evs) {
+      const evs = doc.events.filter((e) => e.trackId === tr.id)
+      let cleared = false
+      for (const e of evs as FlatEvent[]) {
         if (e.mute || t < e.start || t >= e.start + e.length) continue
-        this.drawEvent(ctx, e, tr, evs, t, W, H, scale, s.autoCrossfade, opts.sources)
+        if (!e.cell) {
+          this.drawEvent(ctx, e, tr, evs, t, W, H, scale, s.autoCrossfade, opts.sources)
+          continue
+        }
+        // ячейка сетки ракурсов: кадр ракурса уменьшен в свою клетку, активный обведён
+        if (!cleared) {
+          ctx.globalAlpha = 1
+          ctx.filter = 'none'
+          ctx.fillStyle = '#000'
+          ctx.fillRect(0, 0, W, H)
+          cleared = true
+        }
+        const r = cellRect(e.cell.i, e.cell.n, W, H)
+        ctx.save()
+        ctx.beginPath()
+        ctx.rect(r.x, r.y, r.w, r.h)
+        ctx.clip()
+        ctx.translate(r.x, r.y)
+        ctx.scale(1 / r.cols, 1 / r.rows)
+        this.drawEvent(ctx, e, tr, evs, t, W, H, scale, false, opts.sources)
+        ctx.restore()
+        ctx.save()
+        ctx.strokeStyle = e.cell.active ? '#3b82f6' : 'rgba(255,255,255,0.25)'
+        ctx.lineWidth = e.cell.active ? Math.max(3, 4 * scale) : 1
+        ctx.strokeRect(r.x + ctx.lineWidth / 2, r.y + ctx.lineWidth / 2, r.w - ctx.lineWidth, r.h - ctx.lineWidth)
+        ctx.font = `600 ${Math.max(10, Math.round(H / 30))}px system-ui`
+        ctx.fillStyle = 'rgba(0,0,0,0.6)'
+        const label = e.cell.label
+        const tw = ctx.measureText(label).width
+        ctx.fillRect(r.x + 6, r.y + 6, tw + 12, Math.max(14, H / 24))
+        ctx.fillStyle = e.cell.active ? '#93c5fd' : '#fff'
+        ctx.textBaseline = 'top'
+        ctx.fillText(label, r.x + 12, r.y + 9)
+        ctx.restore()
       }
     }
 
@@ -463,7 +503,7 @@ class Player {
 
     const pc = motionAt(e.panCrop, t - e.start)
     const masked = hasMask(pc)
-    const pixelFx = e.fx.length > 0 && !canvasFilterSupported()
+    const pixelFx = e.fx.length > 0 && (!canvasFilterSupported() || e.fx.some((f) => PIXEL_ONLY_FX.includes(f.type)))
     if (pixelFx || masked) {
       // событие рисуется в отдельный слой: эффекты попиксельно (WebKit) и/или маска, затем слой накладывается
       if (!this.layer) this.layer = document.createElement('canvas')

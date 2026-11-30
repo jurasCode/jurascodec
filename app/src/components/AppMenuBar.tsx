@@ -88,6 +88,9 @@ export function AppMenuBar() {
           <MenubarSeparator />
           <Item cmd="project.import" />
           <Item cmd="project.render" />
+          <Item cmd="project.exportWav" />
+          <Item cmd="project.importSrt" />
+          <Item cmd="project.exportSrt" />
           <MenubarSeparator />
           <Item cmd="project.props" />
         </MenubarContent>
@@ -207,8 +210,15 @@ export function AppMenuBar() {
           <Item cmd="env.pan" />
           <Item cmd="env.show" />
           <MenubarSeparator />
-          <MenubarItem disabled>Видеоскопы (скоро)</MenubarItem>
-          <MenubarItem disabled>Цветокоррекция (скоро)</MenubarItem>
+          <Item cmd="ev.nest" />
+          <Item cmd="ev.enterNest" />
+          <Item cmd="ev.exitNest" />
+          <Item cmd="ev.expandNest" />
+          <MenubarSeparator />
+          <Item cmd="mc.sync" />
+          <Item cmd="mc.create" />
+          <Item cmd="mc.mode" />
+          <MenubarSeparator />
           <MenubarItem disabled>Стабилизация (скоро)</MenubarItem>
         </MenubarContent>
       </MenubarMenu>

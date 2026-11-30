@@ -55,14 +55,19 @@ export type FxType =
   | 'blur'
   | 'invert'
   | 'hue'
+  | 'color' // цветокоррекция: экспозиция, баланс белого, lift/gamma/gain, насыщенность
+  | 'chromakey' // хромакей: прозрачность по цвету
 
 export interface Fx {
   id: string
   type: FxType
-  amount: number
+  amount: number // сила эффекта (у цветокоррекции и хромакея — 0..1, смешивание с исходником)
+  params?: Record<string, number | string> // параметры составных эффектов (FX_PARAMS)
 }
 
 export type TransitionType = 'fade' | 'dip' | 'wipe' | 'iris'
+/** Кривая фейда: линейная, быстрая (резкий старт), медленная (плавный старт), плавная (S-образная), резкая. */
+export type FadeCurve = 'linear' | 'fast' | 'slow' | 'smooth' | 'sharp'
 
 export interface TLEvent {
   id: string
@@ -78,12 +83,33 @@ export interface TLEvent {
   fadeOut: number
   fadeInType: TransitionType
   fadeOutType: TransitionType
+  fadeInCurve?: FadeCurve
+  fadeOutCurve?: FadeCurve
   level: number // громкость (аудио) или непрозрачность (видео), 0..1
   fx: Fx[]
   groupId: string | null
   mute: boolean
   rate?: number // скорость воспроизведения события (1 — обычная, 2 — вдвое быстрее, 0,5 — замедление)
   panCrop?: Keyframe[] // Pan/Crop события: ключевые кадры (пусто — без трансформации)
+  nestId?: string // вложенный таймлайн: событие показывает Doc.nests[nestId], offset — время внутри него
+  takes?: Take[] // дубли / ракурсы мультикамеры; активный — takeIndex (его mediaId и offset — у события)
+  takeIndex?: number
+}
+
+/** Дубль события (ракурс мультикамеры): источник и где он стоит на общей шкале. */
+export interface Take {
+  mediaId: string
+  name: string
+  start: number // позиция начала исходника на таймлайне (после синхронизации)
+  offset: number // время исходника в момент start
+}
+
+/** Вложенный таймлайн: свои дорожки и события, время с нуля. */
+export interface Nest {
+  id: string
+  name: string
+  tracks: Track[]
+  events: TLEvent[]
 }
 
 /** Точка огибающей: t — время таймлайна (сек), v — значение. */
@@ -154,6 +180,7 @@ export interface Doc {
   events: TLEvent[]
   markers: Marker[]
   regions: Region[]
+  nests?: Record<string, Nest> // вложенные таймлайны проекта
 }
 
 export interface ProjectSettings {

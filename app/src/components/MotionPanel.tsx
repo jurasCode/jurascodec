@@ -157,7 +157,15 @@ export function MotionPanel() {
       const dx = (pe.clientX - down.clientX) / box.width
       const dy = (pe.clientY - down.clientY) / box.height
       if (what === 'pos') patch({ x: Math.max(-1, Math.min(1, s0.x + dx)), y: Math.max(-1, Math.min(1, s0.y + dy)) })
-      else patch({ maskX: Math.max(0, Math.min(1, (s0.maskX ?? 0.5) + dx / s0.scale)), maskY: Math.max(0, Math.min(1, (s0.maskY ?? 0.5) + dy / s0.scale)) })
+      else {
+        // сдвиг мыши переводится в систему координат кадра: обратный поворот и масштаб (в пикселях, затем в доли)
+        const a = (-s0.rotation * Math.PI) / 180
+        const px = dx * box.width
+        const py = dy * box.height
+        const lx = (px * Math.cos(a) - py * Math.sin(a)) / s0.scale / box.width
+        const ly = (px * Math.sin(a) + py * Math.cos(a)) / s0.scale / box.height
+        patch({ maskX: Math.max(0, Math.min(1, (s0.maskX ?? 0.5) + lx)), maskY: Math.max(0, Math.min(1, (s0.maskY ?? 0.5) + ly)) })
+      }
     }
     const up = () => {
       window.removeEventListener('pointermove', move)

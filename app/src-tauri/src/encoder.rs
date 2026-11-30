@@ -4,18 +4,40 @@
 use std::collections::BTreeMap;
 use std::io::{Read, Write};
 use std::process::{Child, ChildStdin, Command, Stdio};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 
 /// Процесс кодировщика + очередь переупорядочивания: сообщения приходят параллельно,
 /// а в кодировщик пишутся строго по порядковому номеру `x-seq`.
 #[derive(Default)]
-pub struct Encoder(Mutex<Option<Proc>>);
+pub struct Encoder(Arc<Mutex<Option<Proc>>>);
+
+impl Clone for Encoder {
+    fn clone(&self) -> Self {
+        Encoder(self.0.clone())
+    }
+}
 
 pub struct Proc {
     child: Child,
-    stdin: ChildStdin,
+    stdin: Option<ChildStdin>,
     next_seq: u64,
     waiting: BTreeMap<u64, Vec<u8>>,
+    /// путь к выходному файлу — удаляется при отмене и ошибке
+    out: std::path::PathBuf,
+    /// stderr кодировщика читается в фоне, чтобы канал не переполнился и процесс не завис
+    stderr: Arc<Mutex<String>>,
+}
+
+impl Proc {
+    fn err_text(&self) -> String {
+        self.stderr.lock().map(|e| e.trim().to_string()).unwrap_or_default()
+    }
+    /// Остановить кодировщик и удалить недописанный файл.
+    fn abort(mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+        let _ = std::fs::remove_file(&self.out);
+    }
 }
 
 #[derive(serde::Deserialize)]
@@ -52,8 +74,8 @@ fn jcenc_path() -> Result<std::path::PathBuf, String> {
 #[tauri::command]
 pub fn jc_enc_start(state: tauri::State<'_, Encoder>, args: EncodeArgs) -> Result<String, String> {
     let mut slot = state.0.lock().unwrap();
-    if let Some(mut p) = slot.take() {
-        let _ = p.child.kill();
+    if let Some(p) = slot.take() {
+        p.abort();
     }
     let mut child = Command::new(jcenc_path()?)
         .args([
@@ -93,7 +115,24 @@ pub fn jc_enc_start(state: tauri::State<'_, Encoder>, args: EncodeArgs) -> Resul
         return Err(if err.is_empty() { "кодировщик не запустился".into() } else { err.trim().to_string() });
     }
     let stdin = child.stdin.take().ok_or("нет входа кодировщика")?;
-    *slot = Some(Proc { child, stdin, next_seq: 0, waiting: BTreeMap::new() });
+    let stderr = Arc::new(Mutex::new(String::new()));
+    if let Some(mut e) = child.stderr.take() {
+        let buf = stderr.clone();
+        std::thread::spawn(move || {
+            let mut chunk = [0u8; 4096];
+            while let Ok(n) = e.read(&mut chunk) {
+                if n == 0 {
+                    break;
+                }
+                if let Ok(mut b) = buf.lock() {
+                    if b.len() < 64 * 1024 {
+                        b.push_str(&String::from_utf8_lossy(&chunk[..n]));
+                    }
+                }
+            }
+        });
+    }
+    *slot = Some(Proc { child, stdin: Some(stdin), next_seq: 0, waiting: BTreeMap::new(), out: args.out.clone().into(), stderr });
     Ok(ready.trim_start_matches("ready").trim().to_string())
 }
 
@@ -114,38 +153,51 @@ pub async fn jc_enc_write(state: tauri::State<'_, Encoder>, request: tauri::ipc:
     msg.extend_from_slice(&(data.len() as u32).to_le_bytes());
     msg.extend_from_slice(data);
     let seq = h("x-seq") as u64;
-    let mut slot = state.0.lock().unwrap();
-    let p = slot.as_mut().ok_or("кодировщик не запущен")?;
-    p.waiting.insert(seq, msg);
-    // записать всё, что идёт подряд от ожидаемого номера
-    while let Some(m) = p.waiting.remove(&p.next_seq) {
-        p.stdin.write_all(&m).map_err(|e| format!("кодировщик остановился: {e}"))?;
-        p.next_seq += 1;
-    }
-    Ok(())
+    // запись в канал блокирующая: выполняется вне потоков асинхронного рантайма, чтобы не тормозить остальные команды
+    let enc = state.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || -> Result<(), String> {
+        let mut slot = enc.0.lock().unwrap();
+        let p = slot.as_mut().ok_or("кодировщик не запущен")?;
+        p.waiting.insert(seq, msg);
+        // записать всё, что идёт подряд от ожидаемого номера
+        while let Some(m) = p.waiting.remove(&p.next_seq) {
+            let res = match p.stdin.as_mut() {
+                Some(w) => w.write_all(&m),
+                None => Err(std::io::Error::other("вход закрыт")),
+            };
+            if let Err(e) = res {
+                let err = p.err_text();
+                return Err(if err.is_empty() { format!("кодировщик остановился: {e}") } else { err });
+            }
+            p.next_seq += 1;
+        }
+        Ok(())
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 /// Завершить файл. Возвращает «<байт> <кадров> <режим>».
 #[tauri::command]
 pub fn jc_enc_finish(state: tauri::State<'_, Encoder>) -> Result<String, String> {
-    let Proc { mut child, mut stdin, waiting, .. } = state.0.lock().unwrap().take().ok_or("кодировщик не запущен")?;
-    if !waiting.is_empty() {
-        let _ = child.kill();
+    let mut p = state.0.lock().unwrap().take().ok_or("кодировщик не запущен")?;
+    if !p.waiting.is_empty() {
+        p.abort();
         return Err("часть кадров не дошла до кодировщика".into());
     }
-    let _ = stdin.write_all(&[3, 0, 0, 0, 0, 0, 0, 0, 0, 0]);
-    drop(stdin);
+    // сообщение «конец» и закрытие входа, затем ждём итоговую строку
+    if let Some(mut w) = p.stdin.take() {
+        let _ = w.write_all(&[3, 0, 0, 0, 0, 0, 0, 0, 0, 0]);
+    }
     let mut out = String::new();
-    if let Some(mut o) = child.stdout.take() {
+    if let Some(mut o) = p.child.stdout.take() {
         let _ = o.read_to_string(&mut out);
     }
-    let mut err = String::new();
-    if let Some(mut e) = child.stderr.take() {
-        let _ = e.read_to_string(&mut err);
-    }
-    let status = child.wait().map_err(|e| e.to_string())?;
+    let status = p.child.wait().map_err(|e| e.to_string())?;
     if !status.success() {
-        return Err(if err.is_empty() { "кодировщик завершился с ошибкой".into() } else { err.trim().to_string() });
+        let err = p.err_text();
+        let _ = std::fs::remove_file(&p.out);
+        return Err(if err.is_empty() { "кодировщик завершился с ошибкой".into() } else { err });
     }
     out.lines()
         .find_map(|l| l.strip_prefix("done ").map(str::to_string))
@@ -154,8 +206,7 @@ pub fn jc_enc_finish(state: tauri::State<'_, Encoder>) -> Result<String, String>
 
 #[tauri::command]
 pub fn jc_enc_cancel(state: tauri::State<'_, Encoder>) {
-    if let Some(mut p) = state.0.lock().unwrap().take() {
-        let _ = p.child.kill();
-        let _ = p.child.wait();
+    if let Some(p) = state.0.lock().unwrap().take() {
+        p.abort();
     }
 }

@@ -1,7 +1,7 @@
 import { memo, useEffect, useRef } from 'react'
-import { Crop, Sparkles, Type } from 'lucide-react'
+import { Crop, Layers, Sparkles, Type, Video } from 'lucide-react'
 import { useEditor } from '@/store/editor'
-import type { Fades } from '@/lib/fades'
+import { curve, type Fades } from '@/lib/fades'
 import { cn } from '@/lib/utils'
 import type { MediaItem, TLEvent, Track } from '@/store/types'
 
@@ -51,6 +51,13 @@ export const EventView = memo(function EventView({ e, track, media, pps, selecte
         }}
       >
         {e.gen?.type === 'text' && <Type className="size-2.5 shrink-0" />}
+        {e.nestId && <Layers className="size-2.5 shrink-0 text-violet-300" />}
+        {(e.takes?.length ?? 0) > 1 && (
+          <span className="flex shrink-0 items-center gap-0.5 rounded-sm bg-sky-500/30 px-1 text-[9px] text-sky-100 tabular">
+            <Video className="size-2.5" />
+            {(e.takeIndex ?? 0) + 1}/{e.takes!.length}
+          </span>
+        )}
         {e.fx.length > 0 && w < 64 && <Sparkles className="size-2.5 shrink-0 text-amber-300" />}
         {(e.rate ?? 1) !== 1 && (
           <span className="shrink-0 rounded-sm bg-black/40 px-1 text-[9px] text-sky-200 tabular">×{(e.rate ?? 1).toFixed(2).replace(/\.?0+$/, '')}</span>
@@ -214,23 +221,31 @@ function FadeOverlay({ fades, pps, w, h }: { fades: Fades; pps: number; w: numbe
   const fi = Math.min(w, fades.fadeIn * pps)
   const fo = Math.min(w, fades.fadeOut * pps)
   if (fi < 1 && fo < 1) return null
+  // линия фейда по его кривой: x — время, y — уровень (вверху — полный)
+  const line = (len: number, c: Fades['inCurve'], out: boolean) => {
+    const pts: string[] = []
+    for (let i = 0; i <= 16; i++) {
+      const k = i / 16
+      const x = out ? w - len + k * len : k * len
+      const level = curve(out ? 1 - k : k, c)
+      pts.push(`${x.toFixed(1)},${(h - level * h).toFixed(1)}`)
+    }
+    return pts
+  }
+  const inPts = fi >= 1 ? line(fi, fades.inCurve, false) : []
+  const outPts = fo >= 1 ? line(fo, fades.outCurve, true) : []
   return (
     <svg className="pointer-events-none absolute inset-0" width={w} height={h}>
       {fi >= 1 && (
         <>
-          <path d={`M0,0 L0,${h} Q${fi * 0.4},${h * 0.1} ${fi},0 Z`} fill="rgba(0,0,0,0.45)" />
-          <path d={`M0,${h} Q${fi * 0.4},${h * 0.1} ${fi},0`} stroke="rgba(255,255,255,0.8)" fill="none" strokeWidth="1" />
+          <path d={`M0,0 L${inPts.join(' L')} L${fi},0 Z`} fill="rgba(0,0,0,0.45)" />
+          <path d={`M${inPts.join(' L')}`} stroke="rgba(255,255,255,0.8)" fill="none" strokeWidth="1" />
         </>
       )}
       {fo >= 1 && (
         <>
-          <path d={`M${w},0 L${w},${h} Q${w - fo * 0.4},${h * 0.1} ${w - fo},0 Z`} fill="rgba(0,0,0,0.45)" />
-          <path
-            d={`M${w},${h} Q${w - fo * 0.4},${h * 0.1} ${w - fo},0`}
-            stroke="rgba(255,255,255,0.8)"
-            fill="none"
-            strokeWidth="1"
-          />
+          <path d={`M${w},0 L${w - fo},0 L${outPts.join(' L')} Z`} fill="rgba(0,0,0,0.45)" />
+          <path d={`M${outPts.join(' L')}`} stroke="rgba(255,255,255,0.8)" fill="none" strokeWidth="1" />
         </>
       )}
     </svg>

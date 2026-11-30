@@ -18,7 +18,12 @@ import type {
   Track,
   TrackKind,
   TransitionType,
+  Marker,
+  Region,
+  Nest,
+  Take,
 } from './types'
+import { mapNested } from '@/lib/flatten'
 
 /** Скорость события (по умолчанию 1). Время исходника = offset + (t − start) × rate. */
 export const rateOf = (e: { rate?: number }) => e.rate ?? 1
@@ -125,6 +130,8 @@ export interface EditorState {
   trimmer: { mediaId: string; in: number; out: number } | null
   motionTarget: { kind: 'event' | 'track'; id: string } | null
   fxTarget: string | null // событие, для которого открыто окно «Эффекты события»
+  multicamMode: boolean // режим мультикамеры: сетка ракурсов в превью, клавиши 1–9 переключают ракурс
+  nestStack: NestFrame[] // открытые вложенные таймлайны (правка внутри); пусто — основной проект
 }
 
 export const useEditor = create<EditorState>(() => ({
@@ -184,6 +191,8 @@ export const useEditor = create<EditorState>(() => ({
   trimmer: null,
   motionTarget: null,
   fxTarget: null,
+  multicamMode: false,
+  nestStack: [],
 }))
 
 const get = useEditor.getState
@@ -452,6 +461,26 @@ export function placeGenerator(gen: Generator, name: string, at: number, trackId
     return { ...r.doc, events: [...r.doc.events, e] }
   })
   set({ selectedIds: [id] })
+}
+
+/** Субтитры: новая верхняя видеодорожка «Субтитры» с текстовыми событиями (внизу кадра, с подложкой). */
+export function placeSubtitles(items: { start: number; end: number; text: string }[]) {
+  if (!items.length) return
+  commit(`Субтитры (${items.length})`, (d0) => {
+    const r = insertTrackDoc(d0, 'video', 'new:top')
+    const doc = { ...r.doc, tracks: r.doc.tracks.map((t) => (t.id === r.id ? { ...t, name: 'Субтитры' } : t)) }
+    const evs = items.map((it) =>
+      makeEvent({
+        trackId: r.id,
+        kind: 'video',
+        name: it.text.split('\n')[0].slice(0, 40),
+        start: q(it.start),
+        length: Math.max(0.1, q(it.end) - q(it.start)),
+        gen: { type: 'text', color: '#ffffff', color2: '#000000', text: it.text, size: 0.055, x: 0.5, y: 0.88, align: 'center', box: true, outline: 0.04 },
+      }),
+    )
+    return { ...doc, events: [...doc.events, ...evs] }
+  })
 }
 
 export function updateEvents(ids: string[], fn: (e: TLEvent) => TLEvent, label?: string) {
@@ -847,6 +876,8 @@ export function newProject(settings: Partial<ProjectSettings> = {}) {
     projectCreated: new Date().toISOString(),
     project: { ...get().project, name: 'Без названия', ...settings },
     lastAction: 'Новый проект',
+    nestStack: [],
+    multicamMode: false,
   })
 }
 
@@ -855,7 +886,8 @@ export function newProject(settings: Partial<ProjectSettings> = {}) {
  * v1 — ранние сборки (без путей к медиа), v2 — текущий: пути к файлам, даты, версия программы.
  */
 export const PROJECT_FORMAT = 'jurascodec-project'
-export const PROJECT_VERSION = 2
+// 3 — ключи Pan/Crop по группам параметров (частичные ключи), маска; 0.4.0 и старше такие файлы не поймут
+export const PROJECT_VERSION = 3
 export const PROJECT_EXT = 'jcproj'
 
 type MediaRecord = Pick<MediaItem, 'id' | 'name' | 'kind' | 'size' | 'mime' | 'duration' | 'width' | 'height' | 'hasVideo' | 'hasAudio'> & {
@@ -864,7 +896,7 @@ type MediaRecord = Pick<MediaItem, 'id' | 'name' | 'kind' | 'size' | 'mime' | 'd
 
 export interface ProjectFile {
   format: typeof PROJECT_FORMAT
-  version: 1 | 2
+  version: 1 | 2 | 3
   app?: { name: 'JurasCodec'; version: string }
   created?: string
   modified?: string
@@ -884,7 +916,7 @@ export function serialize(appVersion = ''): ProjectFile {
     created: s.projectCreated ?? now,
     modified: now,
     project: s.project,
-    doc: s.doc,
+    doc: rootDoc(),
     media: s.media.map(({ id, name, kind, size, mime, duration, width, height, hasVideo, hasAudio, path }) => ({
       id,
       name,
@@ -902,18 +934,59 @@ export function serialize(appVersion = ''): ProjectFile {
   }
 }
 
+const num = (v: unknown, d: number) => (typeof v === 'number' && Number.isFinite(v) ? v : d)
+const arr = <T,>(v: unknown): T[] => (Array.isArray(v) ? (v as T[]) : [])
+
+/** Проверка и дополнение структуры документа из файла: недостающие поля — значения по умолчанию, битые записи — отбрасываются. */
+export function normalizeDoc(raw: Partial<Doc> | undefined): Doc {
+  if (!raw || typeof raw !== 'object') throw new Error('Файл проекта повреждён: нет таймлайна')
+  const tracks = arr<Partial<Track>>(raw.tracks)
+    .filter((t) => t && typeof t.id === 'string' && (t.kind === 'video' || t.kind === 'audio'))
+    .map((t, i) => {
+      const base = makeTrack(t.kind!, i, t.name)
+      return { ...base, ...t, level: num(t.level, 1), pan: num(t.pan, 0), height: num(t.height, base.height) } as Track
+    })
+  const trackIds = new Set(tracks.map((t) => t.id))
+  const events = arr<Partial<TLEvent>>(raw.events)
+    .filter((e) => e && typeof e.id === 'string' && trackIds.has(e.trackId as string) && num(e.length, 0) > 0)
+    .map((e) =>
+      ({
+        ...makeEvent({ trackId: e.trackId!, kind: e.kind === 'audio' ? 'audio' : 'video', start: num(e.start, 0), length: num(e.length, 1) }),
+        ...e,
+        start: Math.max(0, num(e.start, 0)),
+        offset: num(e.offset, 0),
+        fadeIn: num(e.fadeIn, 0),
+        fadeOut: num(e.fadeOut, 0),
+        level: num(e.level, 1),
+        fx: arr<Fx>(e.fx).filter((f) => f && typeof f.type === 'string'),
+        panCrop: e.panCrop ? arr<Keyframe>(e.panCrop).filter((k) => k && Number.isFinite(k.t)) : undefined,
+      }) as TLEvent,
+    )
+  let nests: Record<string, Nest> | undefined
+  if (raw.nests && typeof raw.nests === 'object') {
+    nests = {}
+    for (const [id, n] of Object.entries(raw.nests)) {
+      if (!n || typeof n !== 'object') continue
+      const inner = normalizeDoc({ tracks: n.tracks, events: n.events })
+      nests[id] = { id, name: typeof n.name === 'string' ? n.name : 'Вложенный', tracks: inner.tracks, events: inner.events }
+    }
+  }
+  return {
+    tracks,
+    events,
+    nests,
+    markers: arr<Marker>(raw.markers).filter((m) => m && Number.isFinite(m.time)),
+    regions: arr<Region>(raw.regions).filter((r) => r && Number.isFinite(r.start) && Number.isFinite(r.end)),
+  }
+}
+
 /** Загрузить проект. Все медиа сначала офлайн — подключение выполняет reconnectProjectMedia(). */
 export function load(file: ProjectFile, projectPath: string | null = null) {
   if (file?.format !== PROJECT_FORMAT) throw new Error('Это не файл проекта JurasCodec')
   if (file.version > PROJECT_VERSION) throw new Error('Проект создан в более новой версии JurasCodec — обновите программу')
   set({
     project: file.project,
-    doc: {
-      tracks: file.doc.tracks ?? [],
-      events: file.doc.events ?? [],
-      markers: file.doc.markers ?? [],
-      regions: file.doc.regions ?? [],
-    },
+    doc: normalizeDoc(file.doc),
     notes: file.notes ?? '',
     media: file.media.map((m) => ({
       ...m,
@@ -933,5 +1006,281 @@ export function load(file: ProjectFile, projectPath: string | null = null) {
     cursor: 0,
     timeSel: null,
     lastAction: 'Проект открыт',
+    nestStack: [],
+    multicamMode: false,
   })
+}
+
+
+// ================================================================ вложенные таймлайны
+
+/** Открытый для правки вложенный таймлайн: что было снаружи и с чего начали. */
+export interface NestFrame {
+  nestId: string
+  eventId: string
+  name: string
+  parentDoc: Doc
+  entryDoc: Doc
+  past: HistoryEntry[]
+  future: HistoryEntry[]
+  cursor: number
+}
+
+/** Документ уровня выше с учётом правок внутри открытого вложенного таймлайна. */
+function foldFrame(f: NestFrame, child: Doc): Doc {
+  if (child === f.entryDoc) return f.parentDoc
+  const n = f.parentDoc.nests?.[f.nestId]
+  return {
+    ...f.parentDoc,
+    nests: { ...(child.nests ?? f.parentDoc.nests), [f.nestId]: { id: f.nestId, name: n?.name ?? f.name, tracks: child.tracks, events: child.events } },
+  }
+}
+
+/** Корневой документ проекта (для сохранения), даже если открыт вложенный таймлайн. */
+export function rootDoc(): Doc {
+  const s = get()
+  let d = s.doc
+  for (let i = s.nestStack.length - 1; i >= 0; i--) d = foldFrame(s.nestStack[i], d)
+  return d
+}
+
+/** Свернуть выделенные события во вложенный таймлайн (одно событие на месте выделения). */
+export function nestSelected(name = 'Вложенный') {
+  const s = get()
+  const ids = new Set(s.selectedIds)
+  const sel = s.doc.events.filter((e) => ids.has(e.id))
+  if (!sel.length) return null
+  const t0 = Math.min(...sel.map((e) => e.start))
+  const t1 = Math.max(...sel.map((e) => e.start + e.length))
+  const trackIds = new Set(sel.map((e) => e.trackId))
+  const nestTracks = s.doc.tracks.filter((t) => trackIds.has(t.id)).map((t) => ({ ...t, solo: false, mute: false }))
+  const nid = uid()
+  const nest: Nest = { id: nid, name, tracks: nestTracks, events: sel.map((e) => ({ ...e, start: e.start - t0, groupId: null })) }
+  // родитель — на верхней дорожке выделения (видео предпочтительнее)
+  const order = s.doc.tracks.map((t) => t.id)
+  const host = [...s.doc.tracks].filter((t) => trackIds.has(t.id)).sort((a, b) => (a.kind === b.kind ? order.indexOf(a.id) - order.indexOf(b.id) : a.kind === 'video' ? -1 : 1))[0]
+  const parent = makeEvent({ trackId: host.id, kind: host.kind, start: t0, length: t1 - t0, name, nestId: nid })
+  commit(`Вложенный таймлайн «${name}»`, (d) => ({
+    ...d,
+    nests: { ...d.nests, [nid]: nest },
+    events: [...d.events.filter((e) => !ids.has(e.id)), parent],
+  }))
+  set({ selectedIds: [parent.id] })
+  return parent.id
+}
+
+/** Развернуть вложенное событие обратно в обычные события на новых дорожках. */
+export function expandNest(eventId: string) {
+  const s = get()
+  const E = s.doc.events.find((e) => e.id === eventId)
+  const n = E?.nestId ? s.doc.nests?.[E.nestId] : undefined
+  const tr = E && s.doc.tracks.find((t) => t.id === E.trackId)
+  if (!E || !n || !tr) return
+  const idMap = new Map<string, string>()
+  const fresh = (id: string) => {
+    if (!idMap.has(id)) idMap.set(id, uid())
+    return idMap.get(id)!
+  }
+  const m = mapNested(E, tr, n, fresh)
+  const tracks = m.tracks
+  commit('Развернуть вложенный', (d) => {
+    const at = d.tracks.findIndex((t) => t.id === tr.id)
+    return {
+      ...d,
+      tracks: [...d.tracks.slice(0, at), ...tracks, ...d.tracks.slice(at)],
+      events: [...d.events.filter((e) => e.id !== eventId), ...m.events],
+    }
+  })
+  set({ selectedIds: m.events.map((e) => e.id) })
+}
+
+/** Открыть вложенный таймлайн для правки (как отдельный проект; «Назад» возвращает в основной). */
+export function enterNest(eventId: string) {
+  const s = get()
+  const E = s.doc.events.find((e) => e.id === eventId)
+  const n = E?.nestId ? s.doc.nests?.[E.nestId] : undefined
+  if (!E || !n) return
+  const inner: Doc = { tracks: n.tracks, events: n.events, markers: [], regions: [], nests: s.doc.nests }
+  const frame: NestFrame = { nestId: n.id, eventId, name: n.name, parentDoc: s.doc, entryDoc: inner, past: s.past, future: s.future, cursor: s.cursor }
+  set({
+    nestStack: [...s.nestStack, frame],
+    doc: inner,
+    past: [],
+    future: [],
+    selectedIds: [],
+    timeSel: null,
+    cursor: Math.max(0, s.cursor - E.start + E.offset),
+    lastAction: `Вложенный: ${n.name}`,
+  })
+}
+
+/** Вернуться из вложенного таймлайна; его правка — один шаг отмены снаружи. */
+export function exitNest() {
+  const s = get()
+  const f = s.nestStack[s.nestStack.length - 1]
+  if (!f) return
+  const parent = foldFrame(f, s.doc)
+  const changed = parent !== f.parentDoc
+  set({
+    nestStack: s.nestStack.slice(0, -1),
+    doc: parent,
+    past: changed ? [...f.past, { doc: f.parentDoc, label: `Правка вложенного «${f.name}»` }] : f.past,
+    future: changed ? [] : f.future,
+    selectedIds: [f.eventId],
+    timeSel: null,
+    cursor: f.cursor,
+    lastAction: changed ? `Правка вложенного «${f.name}»` : 'Основной проект',
+  })
+}
+
+// ================================================================ мультикамера
+
+/** Событие с ракурсами: подставить ракурс i (источник и время внутри него). */
+function withTake(e: TLEvent, i: number): TLEvent {
+  const tk = e.takes?.[i]
+  if (!tk) return e
+  return { ...e, takeIndex: i, mediaId: tk.mediaId, offset: tk.offset + (e.start - tk.start), name: `Мультикамера: ${tk.name}` }
+}
+
+/**
+ * Создать мультикамеру из выделенных видеособытий (уже синхронизированных): новая верхняя дорожка с одним
+ * событием на весь общий диапазон, ракурсы — дубли события. Исходные видеодорожки выключаются, звук остаётся.
+ */
+export function createMulticam() {
+  const s = get()
+  const sel = s.doc.events.filter((e) => s.selectedIds.includes(e.id) && e.kind === 'video' && e.mediaId && !e.nestId)
+  if (sel.length < 2) return false
+  const order = s.doc.tracks.map((t) => t.id)
+  sel.sort((a, b) => order.indexOf(a.trackId) - order.indexOf(b.trackId) || a.start - b.start)
+  const t0 = Math.min(...sel.map((e) => e.start))
+  const t1 = Math.max(...sel.map((e) => e.start + e.length))
+  const takes: Take[] = sel.map((e) => ({
+    mediaId: e.mediaId!,
+    name: mediaById(e.mediaId)?.name ?? e.name,
+    start: e.start - e.offset / rateOf(e),
+    offset: 0,
+  }))
+  const srcTracks = new Set(sel.map((e) => e.trackId))
+  let id = ''
+  commit('Мультикамера', (d0) => {
+    const r = insertTrackDoc(d0, 'video', 'new:top')
+    const base = makeEvent({ trackId: r.id, kind: 'video', start: t0, length: t1 - t0, takes })
+    const ev = withTake(base, 0)
+    id = ev.id
+    return {
+      ...r.doc,
+      tracks: r.doc.tracks.map((t) => (t.id === r.id ? { ...t, name: 'Мультикамера' } : srcTracks.has(t.id) ? { ...t, mute: true } : t)),
+      events: [...r.doc.events, ev],
+    }
+  })
+  set({ selectedIds: [id], multicamMode: true })
+  return true
+}
+
+/**
+ * Клавиши 1–9 в режиме мультикамеры. Во время воспроизведения — разрез в позиции курсора и новый ракурс справа
+ * (монтаж «вживую»); на паузе — смена ракурса события под курсором.
+ */
+export function multicamSwitch(i: number) {
+  const s = get()
+  const c = s.cursor
+  const cands = s.doc.events.filter((e) => (e.takes?.length ?? 0) > i && c >= e.start && c < e.start + e.length)
+  const e = cands.find((x) => s.selectedIds.includes(x.id)) ?? cands[0]
+  if (!e || (e.takeIndex ?? 0) === i) return
+  const label = `Ракурс ${i + 1}`
+  const cut = q(c)
+  if (!s.playing || cut - e.start < 0.5 / fps() || e.start + e.length - cut < 0.5 / fps()) {
+    updateEvents([e.id], (x) => withTake(x, i), label)
+    return
+  }
+  const left: TLEvent = { ...e, length: cut - e.start, fadeOut: 0 }
+  const right = withTake({ ...e, id: uid(), start: cut, length: e.start + e.length - cut, fadeIn: 0 }, i)
+  commit(label, (d) => ({ ...d, events: [...d.events.filter((x) => x.id !== e.id), left, right] }))
+}
+
+// ================================================================ синхронизация по звуку
+
+const SYNC_RATE = 50 // точек огибающей в секунду
+
+/** Огибающая звука события на шкале таймлайна (SYNC_RATE в секунду), из пиков медиа. */
+function envelopeOf(e: TLEvent, maxSec: number): Float32Array | null {
+  const m = mediaById(e.mediaId)
+  if (!m?.peaks || !m.peaksRate) return null
+  const n = Math.max(0, Math.floor(Math.min(e.length, maxSec) * SYNC_RATE))
+  const out = new Float32Array(n)
+  const step = m.peaksRate / SYNC_RATE
+  for (let i = 0; i < n; i++) {
+    const src = (e.offset + (i / SYNC_RATE) * rateOf(e)) * m.peaksRate
+    let v = 0
+    for (let k = Math.floor(src); k < Math.floor(src + step * rateOf(e)) && k < m.peaks.length; k++) v = Math.max(v, m.peaks[k])
+    out[i] = v
+  }
+  // начала звуков (рост огибающей) устойчивее к разной громкости и микрофонам
+  for (let i = n - 1; i > 0; i--) out[i] = Math.max(0, out[i] - out[i - 1])
+  if (n) out[0] = 0
+  return out
+}
+
+/**
+ * Сдвиг (в отсчётах огибающей) B относительно A, при котором звук совпадает лучше всего:
+ * нормированная взаимная корреляция, перекрытие не меньше minOverlap отсчётов. Возвращает lag и оценку 0..1.
+ */
+export function bestLag(A: Float32Array, B: Float32Array, minOverlap: number): { lag: number; score: number } {
+  let best = { lag: 0, score: -1 }
+  for (let j = -A.length + minOverlap; j <= B.length - minOverlap; j++) {
+    let sab = 0
+    let saa = 0
+    let sbb = 0
+    const i0 = Math.max(0, -j)
+    const i1 = Math.min(A.length, B.length - j)
+    for (let i = i0; i < i1; i++) {
+      const a = A[i]
+      const b = B[i + j]
+      sab += a * b
+      saa += a * a
+      sbb += b * b
+    }
+    const sc = saa > 0 && sbb > 0 ? sab / Math.sqrt(saa * sbb) : 0
+    if (sc > best.score) best = { lag: j, score: sc }
+  }
+  return best
+}
+
+/**
+ * Синхронизация по звуку: первое выделенное событие (по порядку дорожек) — опорное, остальные сдвигаются так,
+ * чтобы звук совпал. Вместе с событием сдвигается его группа (видео + звук одного файла).
+ * Возвращает число сдвинутых событий и оценки совпадения.
+ */
+export function syncByAudio(): { moved: number; scores: number[] } {
+  const s = get()
+  const order = s.doc.tracks.map((t) => t.id)
+  const sel = s.doc.events
+    .filter((e) => s.selectedIds.includes(e.id) && mediaById(e.mediaId)?.peaks)
+    .sort((a, b) => order.indexOf(a.trackId) - order.indexOf(b.trackId) || a.start - b.start)
+  // по одному событию на источник (видео и его звук — один и тот же файл)
+  const seen = new Set<string>()
+  const uniq = sel.filter((e) => (seen.has(e.mediaId!) ? false : (seen.add(e.mediaId!), true)))
+  if (uniq.length < 2) return { moved: 0, scores: [] }
+  const ref = uniq[0]
+  const A = envelopeOf(ref, 60)!
+  const shifts = new Map<string, number>()
+  const scores: number[] = []
+  for (const e of uniq.slice(1)) {
+    const B = envelopeOf(e, 600)
+    if (!B || !A.length) continue
+    const { lag, score } = bestLag(A, B, Math.min(A.length, B.length, 3 * SYNC_RATE))
+    scores.push(score)
+    // A[i] (время ref.start + i/R) совпадает с B[i + lag] (время e.start + (i + lag)/R)
+    const shift = ref.start - e.start - lag / SYNC_RATE
+    const groupIds = e.groupId ? s.doc.events.filter((x) => x.groupId === e.groupId).map((x) => x.id) : [e.id]
+    // события того же файла, выделенные отдельно, двигаются вместе
+    for (const x of s.doc.events) if (x.mediaId === e.mediaId && s.selectedIds.includes(x.id)) groupIds.push(x.id)
+    for (const id of groupIds) shifts.set(id, shift)
+  }
+  if (!shifts.size) return { moved: 0, scores }
+  commit('Синхронизация по звуку', (d) => ({
+    ...d,
+    events: d.events.map((x) => (shifts.has(x.id) ? { ...x, start: Math.max(0, x.start + shifts.get(x.id)!) } : x)),
+  }))
+  return { moved: shifts.size, scores }
 }

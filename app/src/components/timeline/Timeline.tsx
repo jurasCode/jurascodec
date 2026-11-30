@@ -15,7 +15,7 @@ import { importDropped } from '@/engine/media'
 import { toast } from 'sonner'
 import { log, waitMediaReady } from '@/lib/log'
 import { DND, TRANSITIONS } from '@/lib/dnd'
-import { effectiveFades } from '@/lib/fades'
+import { effectiveFades, FADE_CURVES } from '@/lib/fades'
 import { commandById, isMac, shortcutOf } from '@/lib/hotkeys'
 import { formatTimecode } from '@/lib/time'
 import {
@@ -23,6 +23,7 @@ import {
   beginGesture,
   endGesture,
   expandGroups,
+  exitNest,
   insertMarker,
   insertTrack,
   insertTrackDoc,
@@ -649,6 +650,7 @@ export function Timeline() {
 
   return (
     <div className="flex h-full flex-col bg-background">
+      <NestBar />
       <div className="flex min-h-0 flex-1">
       {/* колонка заголовков: своя вертикальная прокрутка синхронизирована с дорожками, по горизонтали не двигается */}
       <div className="flex shrink-0 flex-col border-r border-black/50" style={{ width: HEADER_W }}>
@@ -752,15 +754,70 @@ export function Timeline() {
               <ContextMenuSeparator />
               <CtxItem cmd="ev.group" />
               <CtxItem cmd="ev.ungroup" />
+              <CtxItem cmd="ev.nest" />
+              {ctx.nestId && (
+                <>
+                  <CtxItem cmd="ev.enterNest" />
+                  <CtxItem cmd="ev.expandNest" />
+                </>
+              )}
+              <ContextMenuSeparator />
+              <CtxItem cmd="mc.sync" />
+              <CtxItem cmd="mc.create" />
+              {(ctx.takes?.length ?? 0) > 1 && (
+                <ContextMenuSub>
+                  <ContextMenuSubTrigger>Ракурс / дубль</ContextMenuSubTrigger>
+                  <ContextMenuSubContent>
+                    {ctx.takes!.map((tk, i) => (
+                      <ContextMenuCheckboxItem
+                        key={i}
+                        checked={(ctx.takeIndex ?? 0) === i}
+                        onCheckedChange={() =>
+                          updateEvents(
+                            [ctx.id],
+                            (x) => ({ ...x, takeIndex: i, mediaId: tk.mediaId, offset: tk.offset + (x.start - tk.start), name: `Мультикамера: ${tk.name}` }),
+                            `Ракурс ${i + 1}`,
+                          )
+                        }
+                      >
+                        {i + 1}. {tk.name}
+                      </ContextMenuCheckboxItem>
+                    ))}
+                  </ContextMenuSubContent>
+                </ContextMenuSub>
+              )}
               <ContextMenuCheckboxItem
                 checked={ctx.mute}
                 onCheckedChange={(v) => updateEvents(get().selectedIds, (e) => ({ ...e, mute: !!v }), 'Заглушить событие')}
               >
                 Отключить событие
               </ContextMenuCheckboxItem>
+              {(['in', 'out'] as const).map((edge) => (
+                <ContextMenuSub key={edge}>
+                  <ContextMenuSubTrigger>{edge === 'in' ? 'Кривая появления' : 'Кривая затухания'}</ContextMenuSubTrigger>
+                  <ContextMenuSubContent>
+                    {FADE_CURVES.map((c) => (
+                      <ContextMenuCheckboxItem
+                        key={c.id}
+                        checked={((edge === 'in' ? ctx.fadeInCurve : ctx.fadeOutCurve) ?? 'linear') === c.id}
+                        onCheckedChange={() =>
+                          updateEvents(
+                            get().selectedIds,
+                            (e) => (edge === 'in' ? { ...e, fadeInCurve: c.id } : { ...e, fadeOutCurve: c.id }),
+                            'Кривая фейда',
+                          )
+                        }
+                      >
+                        {c.label}
+                      </ContextMenuCheckboxItem>
+                    ))}
+                  </ContextMenuSubContent>
+                </ContextMenuSub>
+              ))}
               {ctx.kind === 'video' && (
                 <>
                   <CtxItem cmd="ev.panCrop" />
+                  <ContextMenuItem onSelect={() => useEditor.setState({ fxTarget: ctx.id })}>Эффекты события…</ContextMenuItem>
                   <ContextMenuSub>
                     <ContextMenuSubTrigger>Переход на входе</ContextMenuSubTrigger>
                     <ContextMenuSubContent>
@@ -886,5 +943,38 @@ function MarkerLines({ pps }: { pps: number }) {
         <div key={m.id} className="absolute inset-y-0 border-l border-dashed border-orange-400/60" style={{ left: m.time * pps }} />
       ))}
     </>
+  )
+}
+
+/** Полоса «вы внутри вложенного таймлайна» с возвратом и индикатор режима мультикамеры. */
+function NestBar() {
+  const stack = useEditor((s) => s.nestStack)
+  const mc = useEditor((s) => s.multicamMode)
+  if (!stack.length && !mc) return null
+  return (
+    <div className="flex h-6 shrink-0 items-center gap-1.5 border-b bg-primary/10 px-2 text-[11px]">
+      {stack.length > 0 && (
+        <>
+          <button className="rounded bg-primary px-1.5 py-px font-medium text-primary-foreground hover:bg-primary/85" onClick={exitNest}>
+            ← Назад
+          </button>
+          <span className="text-muted-foreground">Основной проект</span>
+          {stack.map((f) => (
+            <span key={f.eventId} className="text-foreground">
+              › {f.name}
+            </span>
+          ))}
+          <span className="ml-2 text-muted-foreground">правка вложенного таймлайна — изменения видны в основном проекте</span>
+        </>
+      )}
+      {mc && (
+        <span className="ml-auto flex items-center gap-1.5 text-sky-300">
+          Режим мультикамеры: клавиши 1–9 выбирают ракурс (при воспроизведении — разрез)
+          <button className="rounded border border-sky-300/40 px-1 hover:bg-sky-300/10" onClick={() => useEditor.setState({ multicamMode: false })}>
+            Выйти
+          </button>
+        </span>
+      )}
+    </div>
   )
 }

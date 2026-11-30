@@ -3,6 +3,7 @@
 // размытие — трёхпроходный box blur (≈ гауссово).
 
 import type { Fx } from '@/store/types'
+import { fxParam } from '@/lib/dnd'
 
 type M = number[] // 12 элементов: 3 строки × (r, g, b, смещение)
 
@@ -108,6 +109,90 @@ function blur(img: ImageData, sigma: number) {
   }
 }
 
+/**
+ * Цветокоррекция: таблица на канал (экспозиция, баланс белого, lift/gamma/gain, контраст вокруг середины),
+ * затем насыщенность. amount — смешивание с исходником.
+ */
+function colorGrade(d: Uint8ClampedArray, f: Fx) {
+  const n = (k: string) => Number(fxParam(f, k))
+  const exp = Math.pow(2, n('exposure'))
+  const temp = n('temperature')
+  const tint = n('tint')
+  const wb = [1 + 0.25 * temp - 0.05 * tint, 1 + 0.12 * tint, 1 - 0.25 * temp - 0.05 * tint]
+  const lift = n('lift')
+  const gamma = n('gamma')
+  const gain = n('gain')
+  const con = n('contrast')
+  const sat = n('saturation')
+  const mix = Math.max(0, Math.min(1, f.amount))
+  const lut = [0, 1, 2].map((c) => {
+    const t = new Uint8ClampedArray(256)
+    for (let i = 0; i < 256; i++) {
+      let v = (i / 255) * exp * wb[c]
+      v = v * gain + lift * (1 - v) // lift поднимает тени, gain — света
+      v = Math.pow(Math.max(0, v), 1 / gamma)
+      v = (v - 0.5) * con + 0.5
+      t[i] = Math.round((i / 255) * (1 - mix) * 255 + v * mix * 255)
+    }
+    return t
+  })
+  const s = 1 + (sat - 1) * mix
+  for (let i = 0; i < d.length; i += 4) {
+    if (d[i + 3] === 0) continue
+    const r = lut[0][d[i]]
+    const g = lut[1][d[i + 1]]
+    const b = lut[2][d[i + 2]]
+    if (s === 1) {
+      d[i] = r
+      d[i + 1] = g
+      d[i + 2] = b
+    } else {
+      const y = 0.2126 * r + 0.7152 * g + 0.0722 * b
+      d[i] = y + (r - y) * s
+      d[i + 1] = y + (g - y) * s
+      d[i + 2] = y + (b - y) * s
+    }
+  }
+}
+
+const hex = (h: string) => {
+  const v = parseInt(h.replace('#', '').padEnd(6, '0').slice(0, 6), 16)
+  return [(v >> 16) & 255, (v >> 8) & 255, v & 255]
+}
+
+/**
+ * Хромакей: расстояние до цвета фона в плоскости цветности (Cb/Cr, BT.709) → прозрачность.
+ * Мягкость — плавный переход края, подавление ореола убирает отсвет фона с краёв объекта.
+ */
+function chromaKey(d: Uint8ClampedArray, f: Fx) {
+  const [kr, kg, kb] = hex(String(fxParam(f, 'key')))
+  const cb = (r: number, g: number, b: number) => -0.1146 * r - 0.3854 * g + 0.5 * b
+  const cr = (r: number, g: number, b: number) => 0.5 * r - 0.4542 * g - 0.0458 * b
+  const kcb = cb(kr, kg, kb)
+  const kcr = cr(kr, kg, kb)
+  const tol = Number(fxParam(f, 'tolerance')) * 180
+  const soft = Math.max(1, Number(fxParam(f, 'softness')) * 180)
+  const spill = Number(fxParam(f, 'spill'))
+  const mix = Math.max(0, Math.min(1, f.amount))
+  // канал, который доминирует в цвете фона (для подавления ореола)
+  const dom = kg >= kr && kg >= kb ? 1 : kb >= kr ? 2 : 0
+  for (let i = 0; i < d.length; i += 4) {
+    if (d[i + 3] === 0) continue
+    const r = d[i]
+    const g = d[i + 1]
+    const b = d[i + 2]
+    const dist = Math.hypot(cb(r, g, b) - kcb, cr(r, g, b) - kcr)
+    const a = dist <= tol ? 0 : dist >= tol + soft ? 1 : (dist - tol) / soft
+    const alpha = 1 - mix * (1 - a)
+    d[i + 3] = d[i + 3] * alpha
+    if (spill > 0 && a < 1 + 1e-6) {
+      const o = [r, g, b]
+      const other = (o[(dom + 1) % 3] + o[(dom + 2) % 3]) / 2
+      if (o[dom] > other) d[i + dom] = o[dom] - (o[dom] - other) * spill * mix
+    }
+  }
+}
+
 let support: boolean | null = null
 /** Поддерживает ли движок ctx.filter (Chrome — да, WebKit — нет). */
 export function canvasFilterSupported() {
@@ -133,6 +218,12 @@ export function applyFxPixels(canvas: HTMLCanvasElement | OffscreenCanvas, fx: F
     if (f.type === 'blur') {
       flush()
       blur(img, f.amount * scale)
+      continue
+    }
+    if (f.type === 'color' || f.type === 'chromakey') {
+      flush()
+      if (f.type === 'color') colorGrade(img.data, f)
+      else chromaKey(img.data, f)
       continue
     }
     const fm = matrixFor(f)

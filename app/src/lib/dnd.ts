@@ -16,6 +16,8 @@ export const FX_LIST: { type: FxType; label: string }[] = [
   { type: 'hue', label: 'Сдвиг оттенка' },
   { type: 'invert', label: 'Инверсия' },
   { type: 'blur', label: 'Размытие' },
+  { type: 'color', label: 'Цветокоррекция' },
+  { type: 'chromakey', label: 'Хромакей' },
 ]
 
 export const FX_RANGE: Record<FxType, [number, number, number]> = {
@@ -27,7 +29,44 @@ export const FX_RANGE: Record<FxType, [number, number, number]> = {
   hue: [-180, 180, 1],
   invert: [0, 1, 0.01],
   blur: [0, 40, 0.5],
+  color: [0, 1, 0.01],
+  chromakey: [0, 1, 0.01],
 }
+
+/** Параметры составных эффектов: ключ, подпись, мин, макс, шаг, по умолчанию. Цвет — строка '#rrggbb'. */
+export interface FxParam {
+  k: string
+  label: string
+  min?: number
+  max?: number
+  step?: number
+  def: number | string
+  color?: boolean
+}
+export const FX_PARAMS: Partial<Record<FxType, FxParam[]>> = {
+  color: [
+    { k: 'exposure', label: 'Экспозиция', min: -3, max: 3, step: 0.01, def: 0 },
+    { k: 'contrast', label: 'Контраст', min: 0, max: 2, step: 0.01, def: 1 },
+    { k: 'saturation', label: 'Насыщенность', min: 0, max: 2, step: 0.01, def: 1 },
+    { k: 'temperature', label: 'Температура', min: -1, max: 1, step: 0.01, def: 0 },
+    { k: 'tint', label: 'Оттенок', min: -1, max: 1, step: 0.01, def: 0 },
+    { k: 'lift', label: 'Тени (lift)', min: -0.5, max: 0.5, step: 0.005, def: 0 },
+    { k: 'gamma', label: 'Средние (gamma)', min: 0.2, max: 3, step: 0.01, def: 1 },
+    { k: 'gain', label: 'Света (gain)', min: 0, max: 2, step: 0.01, def: 1 },
+  ],
+  chromakey: [
+    { k: 'key', label: 'Цвет фона', def: '#00ff00', color: true },
+    { k: 'tolerance', label: 'Допуск', min: 0, max: 1, step: 0.005, def: 0.3 },
+    { k: 'softness', label: 'Мягкость края', min: 0, max: 1, step: 0.005, def: 0.1 },
+    { k: 'spill', label: 'Подавление ореола', min: 0, max: 1, step: 0.01, def: 0.5 },
+  ],
+}
+
+export const fxParam = (f: { type: FxType; params?: Record<string, number | string> }, k: string) =>
+  f.params?.[k] ?? FX_PARAMS[f.type]?.find((p) => p.k === k)?.def ?? 0
+
+/** Эффекты, которые считаются только попиксельно (нет аналога в CSS filter). */
+export const PIXEL_ONLY_FX: FxType[] = ['color', 'chromakey']
 
 export const fxLabel = (t: FxType) => FX_LIST.find((f) => f.type === t)?.label ?? t
 

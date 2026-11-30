@@ -377,6 +377,10 @@ function previewFilter(t: string) {
       return 'hue-rotate(120deg)'
     case 'invert':
       return 'invert(1)'
+    case 'color':
+      return 'saturate(1.6) contrast(1.2) sepia(0.25)'
+    case 'chromakey':
+      return 'hue-rotate(80deg) saturate(2)'
     case 'blur':
       return 'blur(3px)'
   }

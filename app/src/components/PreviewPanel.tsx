@@ -1,5 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
-import { Camera, Grid3x3, Pause, Play, Repeat, Settings2, Square } from 'lucide-react'
+import { Activity, Camera, Grid3x3, Pause, Play, Repeat, Settings2, Snowflake, Square } from 'lucide-react'
+import { ScopesPanel } from '@/components/Scopes'
+import { insertFreezeFrame } from '@/lib/freeze'
 import { toast } from 'sonner'
 import { Select, SelectContent, SelectGroup, SelectItem, SelectLabel, SelectSeparator, SelectTrigger, SelectValue } from '@/components/ui/select'
 import { ToolBtn, ToolSep } from '@/components/ToolBtn'
@@ -24,6 +26,7 @@ export function PreviewPanel() {
   const loop = useEditor((s) => s.loop)
   const [box, setBox] = useState({ w: 0, h: 0 })
   const [res, setRes] = useState({ w: 0, h: 0 })
+  const [scopes, setScopes] = useState(false)
 
   useEffect(() => {
     player.attach(canvasRef.current)
@@ -104,6 +107,13 @@ export function PreviewPanel() {
         <ToolBtn tip="Сохранить кадр как PNG…" onClick={snapshot}>
           <Camera />
         </ToolBtn>
+        <ToolBtn tip="Стоп-кадр: вставить текущий кадр на таймлайн" onClick={() => void insertFreezeFrame()}>
+          <Snowflake />
+        </ToolBtn>
+        <ToolSep />
+        <ToolBtn tip="Видеоскопы" active={scopes} onClick={() => setScopes(!scopes)}>
+          <Activity />
+        </ToolBtn>
       </div>
 
       <div ref={boxRef} className="relative min-h-0 flex-1 bg-neutral-950">
@@ -112,6 +122,7 @@ export function PreviewPanel() {
           className="absolute top-1/2 left-1/2 -translate-x-1/2 -translate-y-1/2 bg-black"
           style={{ width: dispW, height: dispH }}
         />
+        {scopes && <ScopesPanel onClose={() => setScopes(false)} />}
       </div>
 
       <div className="flex h-7 shrink-0 items-center justify-center gap-0.5 border-t">

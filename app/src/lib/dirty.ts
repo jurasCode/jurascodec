@@ -1,12 +1,12 @@
 // Несохранённые изменения: отметка в заголовке окна и вопрос «Сохранить?» перед закрытием.
 import { getCurrentWindow } from '@tauri-apps/api/window'
-import { useEditor, type EditorState } from '@/store/editor'
+import { rootDoc, useEditor, type EditorState } from '@/store/editor'
 
 type Snap = Pick<EditorState, 'doc' | 'project' | 'notes'> & { media: string }
 
 let clean: Snap | null = null
 const mediaKey = (s: EditorState) => s.media.map((m) => `${m.id}:${m.path ?? ''}`).join('|')
-const snap = (s: EditorState): Snap => ({ doc: s.doc, project: s.project, notes: s.notes, media: mediaKey(s) })
+const snap = (s: EditorState): Snap => ({ doc: rootDoc(), project: s.project, notes: s.notes, media: mediaKey(s) })
 
 /** Текущее состояние проекта — «сохранённое» (после создания, открытия, сохранения). */
 export function markClean() {
@@ -16,7 +16,7 @@ export function markClean() {
 
 function isDirty(s: EditorState) {
   if (!clean) return false
-  return s.doc !== clean.doc || s.project !== clean.project || s.notes !== clean.notes || mediaKey(s) !== clean.media
+  return rootDoc() !== clean.doc || s.project !== clean.project || s.notes !== clean.notes || mediaKey(s) !== clean.media
 }
 
 function updateTitle(s: EditorState) {
