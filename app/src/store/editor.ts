@@ -106,6 +106,8 @@ export interface EditorState {
   previewQuality: PreviewQuality
   previewSize: PreviewSize
   overlays: boolean
+  useProxies: boolean // превью по прокси (если созданы)
+  previewCache: import('@/lib/previewCache').CacheInfo | null // кэш превью (полоса на линейке)
   dockTab: DockTab
   notes: string
 
@@ -168,6 +170,8 @@ export const useEditor = create<EditorState>(() => ({
   previewQuality: 'preview',
   previewSize: 'auto',
   overlays: false,
+  useProxies: true,
+  previewCache: null,
   dockTab: 'media',
   notes: '',
 

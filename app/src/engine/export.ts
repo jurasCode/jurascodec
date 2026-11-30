@@ -88,14 +88,18 @@ class EventFrames {
   private input: Input | null = null
 
   private e: TLEvent
-  constructor(e: TLEvent) {
+  private proxy: boolean
+  constructor(e: TLEvent, proxy = false) {
     this.e = e
+    this.proxy = proxy
   }
 
   async open() {
     const m = mediaById(this.e.mediaId)
     if (!m?.url) return
-    const blob = await (await fetch(m.url)).blob()
+    // кэш превью читает прокси (быстрее), рендер — всегда оригинал
+    const url = this.proxy && m.proxyUrl ? m.proxyUrl : m.url
+    const blob = await (await fetch(url)).blob()
     this.input = new Input({ source: new BlobSource(blob), formats: ALL_FORMATS })
     const track = await this.input.getPrimaryVideoTrack()
     if (!track) return
@@ -262,12 +266,12 @@ export async function exportProject(o: ExportOptions): Promise<Blob> {
 }
 
 /** Декодеры кадров для видеособытий диапазона (последовательное чтение исходников). */
-async function openFrameSources(start: number, end: number) {
+export async function openFrameSources(start: number, end: number, proxy = false) {
   const frames = new Map<string, EventFrames>()
   for (const e of flatDoc(useEditor.getState().doc).events) {
     const m = mediaById(e.mediaId)
     if (e.kind !== 'video' || m?.kind !== 'video' || e.start >= end || e.start + e.length <= start) continue
-    const f = new EventFrames(e)
+    const f = new EventFrames(e, proxy)
     try {
       await f.open()
       frames.set(e.id, f)
@@ -279,7 +283,7 @@ async function openFrameSources(start: number, end: number) {
 }
 
 /** Отрисовать кадр таймлайна в момент t в canvas размера W×H. */
-async function renderFrame(canvas: HTMLCanvasElement, frames: Map<string, EventFrames>, t: number, W: number, H: number) {
+export async function renderFrame(canvas: HTMLCanvasElement, frames: Map<string, EventFrames>, t: number, W: number, H: number) {
   const events = flatDoc(useEditor.getState().doc).events
   const sources = new Map<string, FrameSource>()
   for (const [id, f] of frames) {

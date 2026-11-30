@@ -19,6 +19,10 @@ export interface MediaItem {
   peaksRate: number
   status: 'loading' | 'ready' | 'error' | 'offline'
   error?: string // причина, если файл не удалось прочитать
+  // прокси — лёгкая копия для плавного превью (рендер всегда из оригинала); в файл проекта не пишется
+  proxyUrl?: string | null
+  proxyState?: 'none' | 'queued' | 'making' | 'ready' | 'error' // none — проверено, прокси нет
+  proxyProgress?: number
 }
 
 export type GeneratorType = 'solid' | 'gradient' | 'text' | 'checker' | 'bars' | 'noise'

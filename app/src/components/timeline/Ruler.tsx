@@ -19,6 +19,7 @@ export const Ruler = memo(function Ruler({ width, pps, viewLeft, viewRight, onMa
   const regions = useEditor((s) => s.doc.regions)
   const timeSel = useEditor((s) => s.timeSel)
   const loop = useEditor((s) => s.loop)
+  const cache = useEditor((s) => s.previewCache)
   const { major, minor } = rulerSteps(pps, fps)
   const withFrames = major < 1
 
@@ -45,6 +46,16 @@ export const Ruler = memo(function Ruler({ width, pps, viewLeft, viewRight, onMa
 
   return (
     <div className="relative shrink-0 bg-[oklch(0.215_0.005_265)]" style={{ width, height: RULER_H }}>
+      {cache && (
+        <div
+          className="pointer-events-none absolute bottom-0 h-[3px]"
+          title="Кэш превью"
+          style={{ left: cache.start * pps, width: Math.max(1, (cache.target - cache.start) * pps) }}
+        >
+          <div className="absolute inset-0 bg-emerald-400/20" />
+          <div className="absolute inset-y-0 left-0 bg-emerald-400" style={{ width: Math.max(1, (cache.end - cache.start) * pps) }} />
+        </div>
+      )}
       {/* полоса маркеров и регионов; перетаскивание по ней задаёт цикл */}
       <div
         className="absolute inset-x-0 top-0 cursor-default border-b border-black/40 bg-[oklch(0.25_0.006_265)]"

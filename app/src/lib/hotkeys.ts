@@ -113,6 +113,9 @@ export const commands: Command[] = [
 
   // ---------------------------------------------------------------- воспроизведение
   { id: 'play.toggle', label: 'Воспроизведение / стоп', group: 'Воспроизведение', keys: ['Space'], run: () => player.toggle() },
+  { id: 'play.cache', label: 'Построить кэш превью (выделение или от курсора)', group: 'Воспроизведение', keys: ['shift+KeyB'], run: () => void import('@/lib/previewCache').then((m) => m.buildPreviewCache()) },
+  { id: 'play.cacheClear', label: 'Очистить кэш превью', group: 'Воспроизведение', keys: [], run: () => void import('@/lib/previewCache').then((m) => m.clearPreviewCache()) },
+  { id: 'app.clearProxies', label: 'Очистить кэш прокси на диске', group: 'Воспроизведение', keys: [], run: () => void import('@/lib/proxy').then((m) => m.clearProxyCache()) },
   { id: 'play.pause', label: 'Воспроизведение / пауза', group: 'Воспроизведение', keys: ['Enter', 'NumpadEnter'], run: () => player.togglePause() },
   { id: 'play.stop', label: 'Стоп', group: 'Воспроизведение', keys: ['Escape'], run: () => player.stop() },
   { id: 'play.fromStart', label: 'Воспроизвести с начала', group: 'Воспроизведение', keys: ['shift+Space'], run: () => player.playFromStart() },
@@ -385,7 +388,6 @@ export const plannedShortcuts: { keys: string; label: string; group: string }[] 
   { keys: 'alt+KeyS', label: 'Умное разрезание', group: 'События' },
   { keys: 'Equal', label: 'Повысить тон на полутон', group: 'События' },
   { keys: 'mod+KeyR', label: 'Запись', group: 'Воспроизведение' },
-  { keys: 'shift+KeyM', label: 'Выборочный пререндер видео', group: 'Воспроизведение' },
   { keys: 'mod+alt+Digit5', label: 'Микшерный пульт', group: 'Окна' },
   { keys: 'alt+KeyG', label: 'Режим цветокоррекции', group: 'Окна' },
 ]

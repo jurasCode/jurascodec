@@ -210,3 +210,101 @@ pub fn jc_enc_cancel(state: tauri::State<'_, Encoder>) {
         p.abort();
     }
 }
+
+// ---------------------------------------------------------------- прокси
+
+/// Стабильный хэш (FNV-1a): имя прокси не меняется между версиями программы.
+fn fnv(s: &str) -> u64 {
+    let mut h: u64 = 0xcbf29ce484222325;
+    for b in s.bytes() {
+        h ^= b as u64;
+        h = h.wrapping_mul(0x100000001b3);
+    }
+    h
+}
+
+/// Путь прокси для исходника: папка программы/proxies, имя — от пути, размера и времени изменения
+/// (изменённый файл получит новый прокси).
+fn proxy_file(app: &tauri::AppHandle, src: &str) -> Result<std::path::PathBuf, String> {
+    use tauri::Manager;
+    let meta = std::fs::metadata(src).map_err(|e| format!("исходник недоступен: {e}"))?;
+    let mtime = meta.modified().ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map(|d| d.as_secs()).unwrap_or(0);
+    let mut dir = app.path().app_data_dir().map_err(|e| e.to_string())?;
+    if cfg!(debug_assertions) {
+        dir = dir.join("dev");
+    }
+    let dir = dir.join("proxies");
+    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    Ok(dir.join(format!("{:016x}.mp4", fnv(&format!("{src}|{}|{mtime}", meta.len())))))
+}
+
+/// Готовый прокси (если уже создан), иначе null.
+#[tauri::command]
+pub fn proxy_existing(app: tauri::AppHandle, src: String) -> Option<String> {
+    proxy_file(&app, &src).ok().filter(|p| p.is_file()).map(|p| p.to_string_lossy().to_string())
+}
+
+#[derive(Clone, serde::Serialize)]
+struct ProxyProgress {
+    src: String,
+    p: f32,
+}
+
+/// Создать прокси (960×540 H.264) в фоне; прогресс — событие `proxy-progress`. Возвращает путь прокси.
+#[tauri::command]
+pub async fn make_proxy(app: tauri::AppHandle, src: String) -> Result<String, String> {
+    use tauri::Emitter;
+    let out = proxy_file(&app, &src)?;
+    if out.is_file() {
+        return Ok(out.to_string_lossy().to_string());
+    }
+    let exe = jcenc_path()?;
+    tauri::async_runtime::spawn_blocking(move || {
+        use std::io::BufRead;
+        let mut child = Command::new(exe)
+            .args(["--proxy-in", &src, "--out", &out.to_string_lossy()])
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .map_err(|e| format!("не удалось запустить: {e}"))?;
+        let stdout = child.stdout.take().ok_or("нет вывода")?;
+        for line in std::io::BufReader::new(stdout).lines().map_while(Result::ok) {
+            if let Some(p) = line.strip_prefix("progress ").and_then(|v| v.trim().parse::<f32>().ok()) {
+                let _ = app.emit("proxy-progress", ProxyProgress { src: src.clone(), p });
+            }
+        }
+        let mut err = String::new();
+        if let Some(mut e) = child.stderr.take() {
+            let _ = e.read_to_string(&mut err);
+        }
+        let status = child.wait().map_err(|e| e.to_string())?;
+        if !status.success() || !out.is_file() {
+            return Err(if err.trim().is_empty() { "прокси не создан".to_string() } else { err.trim().to_string() });
+        }
+        Ok(out.to_string_lossy().to_string())
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+/// Удалить все файлы прокси. Возвращает освобождённый объём, байт.
+#[tauri::command]
+pub fn clear_proxy_cache(app: tauri::AppHandle) -> Result<u64, String> {
+    use tauri::Manager;
+    let mut dir = app.path().app_data_dir().map_err(|e| e.to_string())?;
+    if cfg!(debug_assertions) {
+        dir = dir.join("dev");
+    }
+    let dir = dir.join("proxies");
+    let mut freed = 0;
+    if let Ok(rd) = std::fs::read_dir(&dir) {
+        for f in rd.flatten() {
+            let p = f.path();
+            if p.extension().is_some_and(|e| e == "mp4") {
+                freed += f.metadata().map(|m| m.len()).unwrap_or(0);
+                let _ = std::fs::remove_file(p);
+            }
+        }
+    }
+    Ok(freed)
+}

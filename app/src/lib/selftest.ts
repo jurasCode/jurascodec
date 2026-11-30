@@ -111,6 +111,29 @@ export async function runSelfTest(dir: string) {
       undoEd()
       step(`вложенный: яркость ${before.toFixed(1)} → ${nested.toFixed(1)}`)
       if (!nid || Math.abs(before - nested) > 1) throw new Error("вложенный таймлайн рисуется неверно")
+      // кэш превью: кадры строятся в память, совпадают с живым рендером и сбрасываются при правке
+      const pc = await import("@/lib/previewCache")
+      useEditor.setState({ timeSel: { start: 0, end: 2 } })
+      const tc = performance.now()
+      await pc.buildPreviewCache()
+      const info = useEditor.getState().previewCache
+      const bmp = pc.cachedFrame(1)
+      const bsize = `${bmp?.width}×${bmp?.height}`
+      const cc = document.createElement("canvas")
+      cc.width = bmp?.width ?? 1
+      cc.height = bmp?.height ?? 1
+      cc.getContext("2d")!.drawImage(bmp!, 0, 0)
+      const cd = cc.getContext("2d")!.getImageData(0, 0, cc.width, cc.height).data
+      let cs = 0
+      for (let i = 0; i < cd.length; i += 4) cs += cd[i] + cd[i + 1] + cd[i + 2]
+      const cachedLum = cs / (cd.length / 4) / 3
+      const { updateEvents: ue } = await import("@/store/editor")
+      ue([gen.id], (x) => ({ ...x, level: 0.99 }), "правка")
+      const cleared = useEditor.getState().previewCache === null && pc.cachedFrame(1) === null
+      undoEd()
+      useEditor.setState({ timeSel: null })
+      step(`кэш превью: ${info?.end?.toFixed(2)} с за ${Math.round(performance.now() - tc)} мс, кадр ${bsize}, яркость ${cachedLum.toFixed(1)} (живой ${before.toFixed(1)}), сброс при правке ${cleared}`)
+      if (!info || info.building || !bmp || !cleared || Math.abs(cachedLum - before) > 2) throw new Error("кэш превью работает неверно")
     }
     step(`проект: ${useEditor.getState().doc.events.length} событий, конец ${projectEnd().toFixed(2)} с`)
 
@@ -146,6 +169,29 @@ export async function runSelfTest(dir: string) {
       const [jid] = await importPaths([`${dir}/selftest-jurascodec.mp4`])
       const jm = useEditor.getState().media.find((x) => x.id === jid)
       step(`jurasCodec: ${jc.bytes} байт, ${jc.frames} кадров, режим ${jc.mode}, ${Math.round(performance.now() - t2)} мс; открывается: ${jm?.status}, ${jm?.width}×${jm?.height}, ${jm?.duration?.toFixed(2)} с, звук ${jm?.hasAudio}`)
+    }
+    {
+      // прокси: лёгкая копия 1080p-рендера, длительность как у исходника, превью переключается на неё
+      const { makeProxy } = await import('@/lib/proxy')
+      const jm = useEditor.getState().media.find((x) => x.path === `${dir}/selftest-jurascodec.mp4`)!
+      const t3 = performance.now()
+      makeProxy(jm.id)
+      for (let i = 0; i < 300; i++) {
+        const st = useEditor.getState().media.find((x) => x.id === jm.id)?.proxyState
+        if (st === 'ready' || st === 'error') break
+        await new Promise((r) => setTimeout(r, 100))
+      }
+      const pm = useEditor.getState().media.find((x) => x.id === jm.id)!
+      if (pm.proxyState !== 'ready' || !pm.proxyUrl) throw new Error(`прокси не создан: ${pm.proxyState}`)
+      const v = document.createElement('video')
+      v.muted = true
+      v.src = pm.proxyUrl
+      await new Promise((r, j) => {
+        v.onloadedmetadata = r
+        v.onerror = () => j(new Error('прокси не открывается'))
+      })
+      step(`прокси: ${v.videoWidth}×${v.videoHeight}, ${v.duration.toFixed(2)} с (исходник ${jm.duration.toFixed(2)} с), ${Math.round(performance.now() - t3)} мс`)
+      if (v.videoWidth > 960 || Math.abs(v.duration - jm.duration) > 0.1) throw new Error('прокси неверного размера или длительности')
     }
     // проект: импорт по пути, сохранение, открытие
     {

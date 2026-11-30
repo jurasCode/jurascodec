@@ -7,6 +7,7 @@ import { effectiveFades, fadeProgress } from "@/lib/fades"
 import { applyFxPixels, canvasFilterSupported } from "@/lib/pixelfx"
 import { PIXEL_ONLY_FX } from "@/lib/dnd"
 import { cellRect, flatDoc, type FlatEvent } from "@/lib/flatten"
+import { cachedFrame } from "@/lib/previewCache"
 import { imageObjectUrl } from "@/engine/media"
 import { rateOf, mediaById, projectEnd, setCursor, useEditor } from '@/store/editor'
 import { fontStack, TITLE_DEFAULTS } from '@/lib/titles'
@@ -19,6 +20,7 @@ interface Slot {
   gain?: GainNode
   pan?: StereoPannerNode
   connected: boolean
+  src: string
 }
 
 const fxFilter = (fx: Fx[], scale: number) =>
@@ -86,7 +88,7 @@ class Player {
   constructor() {
     useEditor.subscribe((s, prev) => {
       if (s.playing) return
-      if (s.cursor !== prev.cursor || s.doc !== prev.doc || s.multicamMode !== prev.multicamMode) this.sync(s.cursor, false)
+      if (s.cursor !== prev.cursor || s.doc !== prev.doc || s.multicamMode !== prev.multicamMode || s.useProxies !== prev.useProxies || s.media !== prev.media) this.sync(s.cursor, false)
       if (
         s.cursor !== prev.cursor ||
         s.doc !== prev.doc ||
@@ -95,7 +97,8 @@ class Player {
         s.previewQuality !== prev.previewQuality ||
         s.previewSize !== prev.previewSize ||
         s.overlays !== prev.overlays ||
-        s.multicamMode !== prev.multicamMode
+        s.multicamMode !== prev.multicamMode ||
+        s.useProxies !== prev.useProxies
       )
         this.requestRender()
     })
@@ -164,8 +167,10 @@ class Player {
   private slot(e: TLEvent): Slot | null {
     const m = mediaById(e.mediaId)
     if (!m?.url || m.kind === 'image') return null
+    // превью видео — по прокси, если он есть и включён (звук и рендер — из оригинала)
+    const src = e.kind === 'video' && m.proxyUrl && useEditor.getState().useProxies ? m.proxyUrl : m.url
     let s = this.slots.get(e.id)
-    if (s && s.mediaId !== m.id) {
+    if (s && (s.mediaId !== m.id || s.src !== src)) {
       this.drop(e.id)
       s = undefined
     }
@@ -177,10 +182,10 @@ class Player {
         el.muted = true
         el.playsInline = true
       }
-      el.src = m.url
+      el.src = src
       el.addEventListener('seeked', () => this.requestRender())
       el.addEventListener('loadeddata', () => this.requestRender())
-      s = { el, mediaId: m.id, kind: e.kind, connected: false }
+      s = { el, mediaId: m.id, kind: e.kind, connected: false, src }
       this.slots.set(e.id, s)
       this.connect(s)
     }
@@ -220,10 +225,13 @@ class Player {
     const audioSolo = doc.tracks.some((tr) => tr.kind === 'audio' && tr.solo)
     const rate = Math.abs(s.playRate)
     const fps = s.project.fps
+    // кадр есть в кэше превью — видео не декодируем (звук идёт как обычно)
+    const fromCache = !s.multicamMode && !!cachedFrame(t)
 
     for (const e of doc.events) {
       const tr = tracks.get(e.trackId)
       if (!tr || !e.mediaId) continue
+      if (fromCache && e.kind === 'video') continue
       const m = mediaById(e.mediaId)
       if (!m || m.kind === 'image') continue
       const end = e.start + e.length
@@ -403,6 +411,12 @@ class Player {
     ctx.fillRect(0, 0, W, H)
 
     const t = opts.time ?? s.cursor
+    const cached = !target && !s.multicamMode ? cachedFrame(t) : null
+    if (cached) {
+      ctx.drawImage(cached, 0, 0, W, H)
+      this.drawOverlays(ctx, s, target, W, H, scale)
+      return
+    }
     // сетка ракурсов мультикамеры — только в окне предпросмотра
     const doc = flatDoc(s.doc, s.multicamMode && !target)
     const videoTracks = doc.tracks.filter((tr) => tr.kind === 'video')
@@ -451,6 +465,10 @@ class Player {
       }
     }
 
+    this.drawOverlays(ctx, s, target, W, H, scale)
+  }
+
+  private drawOverlays(ctx: CanvasRenderingContext2D, s: ReturnType<typeof useEditor.getState>, target: HTMLCanvasElement | undefined, W: number, H: number, scale: number) {
     if (s.overlays && !target) {
       ctx.globalAlpha = 1
       ctx.filter = 'none'

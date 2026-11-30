@@ -1,3 +1,5 @@
+import { startProxies } from '@/lib/proxy'
+import { startPreviewCacheWatch } from '@/lib/previewCache'
 import { useEffect } from 'react'
 import { ResizableHandle, ResizablePanel, ResizablePanelGroup } from '@/components/ui/resizable'
 import { TooltipProvider } from '@/components/ui/tooltip'
@@ -35,6 +37,8 @@ function boot() {
   startDirtyTracking()
   startAutosave()
   startFileAutosave()
+  startProxies()
+  startPreviewCacheWatch()
   void connectQuitGuard()
   void connectNative()
   void connectNativeEvents()

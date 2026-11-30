@@ -30,7 +30,7 @@ function Item({ cmd, label, disabled }: { cmd: string; label?: string; disabled?
   )
 }
 
-type Flag = 'snap' | 'autoRipple' | 'ignoreGrouping' | 'autoCrossfade' | 'quantizeFrames' | 'loop' | 'wheelZoom' | 'overlays'
+type Flag = 'snap' | 'autoRipple' | 'ignoreGrouping' | 'autoCrossfade' | 'quantizeFrames' | 'loop' | 'wheelZoom' | 'overlays' | 'useProxies'
 
 function Check({ flag, label, cmd }: { flag: Flag; label: string; cmd?: string }) {
   const v = useEditor((s: EditorState) => s[flag])
@@ -43,6 +43,39 @@ function Check({ flag, label, cmd }: { flag: Flag; label: string; cmd?: string }
 }
 
 /** Параметры → Автосохранение в файл проекта: выкл / 1 / 5 / 10 / 15 минут. */
+const PROXY_MODES = { auto: 'Для видео больше 1080p', always: 'Для всех видео', never: 'Только вручную' } as const
+
+function ProxyMenu() {
+  const [mode, setMode] = useState(() => getSetting('proxyMode'))
+  return (
+    <MenubarSub>
+      <MenubarSubTrigger>Создавать прокси: {PROXY_MODES[mode].toLowerCase()}</MenubarSubTrigger>
+      <MenubarSubContent>
+        <MenubarRadioGroup
+          value={mode}
+          onValueChange={(v) => {
+            const m = v as keyof typeof PROXY_MODES
+            setMode(m)
+            setSetting('proxyMode', m)
+            // новый режим применяется и к уже добавленному видео
+            void import('@/lib/proxy').then(({ makeProxy, wantsProxy }) => {
+              for (const x of useEditor.getState().media) if (wantsProxy(x, m)) makeProxy(x.id)
+            })
+          }}
+        >
+          {(Object.keys(PROXY_MODES) as (keyof typeof PROXY_MODES)[]).map((k) => (
+            <MenubarRadioItem key={k} value={k}>
+              {PROXY_MODES[k]}
+            </MenubarRadioItem>
+          ))}
+        </MenubarRadioGroup>
+        <MenubarSeparator />
+        <MenubarItem disabled>Прокси 960×540 — только для превью, рендер из оригинала</MenubarItem>
+      </MenubarSubContent>
+    </MenubarSub>
+  )
+}
+
 function AutosaveMenu() {
   const [min, setMin] = useState(() => getSetting('fileAutosaveMinutes'))
   return (
@@ -166,6 +199,7 @@ export function AppMenuBar() {
           <Item cmd="tr.resetHeight" />
           <MenubarSeparator />
           <Check flag="overlays" label="Сетка и безопасные зоны в превью" />
+          <Check flag="useProxies" label="Превью по прокси (лёгкие копии видео)" />
         </MenubarContent>
       </MenubarMenu>
 
@@ -199,6 +233,9 @@ export function AppMenuBar() {
           <Item cmd="play.toggle" />
           <Item cmd="play.fromStart" />
           <Item cmd="play.loop" />
+          <Item cmd="play.cache" />
+          <Item cmd="play.cacheClear" />
+          <Item cmd="app.clearProxies" />
           <MenubarSeparator />
           <Item cmd="tr.mute" />
           <Item cmd="tr.solo" />
@@ -236,6 +273,7 @@ export function AppMenuBar() {
           <Check flag="wheelZoom" label="Колесо мыши масштабирует таймлайн" />
           <MenubarSeparator />
           <AutosaveMenu />
+          <ProxyMenu />
         </MenubarContent>
       </MenubarMenu>
 

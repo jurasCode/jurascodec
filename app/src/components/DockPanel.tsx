@@ -20,6 +20,8 @@ import { ToolBtn } from '@/components/ToolBtn'
 import { TrimmerTab } from "@/components/TrimmerTab"
 import { TitleControls } from "@/components/TitleControls"
 import { FxChain } from "@/components/FxChain"
+import { ContextMenu, ContextMenuContent, ContextMenuItem, ContextMenuSeparator, ContextMenuTrigger } from "@/components/ui/context-menu"
+import { dropProxy, makeProxy } from "@/lib/proxy"
 import { log } from "@/lib/log"
 import { openInTrimmer } from "@/lib/trimmer"
 import { importDropped, pickAndImport, removeMedia } from "@/engine/media"
@@ -190,6 +192,8 @@ function MediaTile({ m, selected, onSelect }: { m: MediaItem; selected: boolean;
   const ready = m.status === 'ready'
   const Icon = m.kind === 'video' ? Film : m.kind === 'audio' ? AudioLines : ImageIcon
   return (
+    <ContextMenu>
+    <ContextMenuTrigger asChild>
     <div
       draggable={ready || m.status === "loading"}
       onDragStart={(e) => {
@@ -224,6 +228,26 @@ function MediaTile({ m, selected, onSelect }: { m: MediaItem; selected: boolean;
           <Icon className="size-6 text-muted-foreground" />
         )}
         {m.status === 'loading' && <Loader2 className="absolute size-4 animate-spin text-white" />}
+        {m.kind === 'video' && m.proxyState && m.proxyState !== 'none' && (
+          <span
+            title={
+              m.proxyState === 'ready'
+                ? 'Прокси готов: превью идёт по лёгкой копии, рендер — из оригинала'
+                : m.proxyState === 'error'
+                  ? 'Прокси не создан'
+                  : 'Создаётся прокси для плавного превью'
+            }
+            className={cn(
+              'absolute top-1 left-1 overflow-hidden rounded px-1 text-[9px] font-semibold',
+              m.proxyState === 'ready' ? 'bg-emerald-500/80 text-black' : m.proxyState === 'error' ? 'bg-destructive text-white' : 'bg-black/70 text-white',
+            )}
+          >
+            {m.proxyState === 'making' ? `прокси ${Math.round((m.proxyProgress ?? 0) * 100)}%` : m.proxyState === 'queued' ? 'прокси…' : 'прокси'}
+            {m.proxyState === 'making' && (
+              <span className="absolute bottom-0 left-0 h-px bg-emerald-400" style={{ width: `${(m.proxyProgress ?? 0) * 100}%` }} />
+            )}
+          </span>
+        )}
         {m.status === 'error' && <TriangleAlert className="absolute size-4 text-destructive" />}
         {m.duration > 0 && Number.isFinite(m.duration) && (
           <span className="font-tc absolute right-1 bottom-0.5 rounded bg-black/70 px-1 text-[9px] text-white">
@@ -236,6 +260,28 @@ function MediaTile({ m, selected, onSelect }: { m: MediaItem; selected: boolean;
         <span className="truncate text-[11px]">{m.name}</span>
       </div>
     </div>
+    </ContextMenuTrigger>
+    <ContextMenuContent className="w-60">
+      <ContextMenuItem disabled={!ready} onSelect={() => openInTrimmer(m.id)}>
+        Открыть в Trimmer
+      </ContextMenuItem>
+      {m.kind === 'video' && (
+        <>
+          <ContextMenuSeparator />
+          <ContextMenuItem disabled={!ready || !m.path || m.proxyState === 'ready' || m.proxyState === 'making' || m.proxyState === 'queued'} onSelect={() => makeProxy(m.id)}>
+            Создать прокси для плавного превью
+          </ContextMenuItem>
+          <ContextMenuItem disabled={m.proxyState !== 'ready'} onSelect={() => dropProxy(m.id)}>
+            Не использовать прокси
+          </ContextMenuItem>
+        </>
+      )}
+      <ContextMenuSeparator />
+      <ContextMenuItem variant="destructive" onSelect={() => removeMedia(m.id)}>
+        Удалить из проекта
+      </ContextMenuItem>
+    </ContextMenuContent>
+    </ContextMenu>
   )
 }
 

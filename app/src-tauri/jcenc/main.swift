@@ -28,6 +28,37 @@ var it = CommandLine.arguments.dropFirst().makeIterator()
 while let k = it.next() { if k.hasPrefix("--"), let v = it.next() { opts[String(k.dropFirst(2))] = v } }
 func opt(_ k: String) -> String { guard let v = opts[k] else { fail("нет параметра --\(k)") }; return v }
 
+// ---------------------------------------------------------------- прокси
+// jcenc --proxy-in <исходник> --out <прокси.mp4> [--proxy-size 540]: лёгкая копия для монтажа (H.264,
+// аппаратное перекодирование системой), время и звук как у исходника. stdout: «progress 0.42», затем «done <байт>».
+if let src = opts["proxy-in"] {
+    let dst = URL(fileURLWithPath: opt("out"))
+    let tmp = dst.deletingLastPathComponent().appendingPathComponent(".tmp-" + dst.lastPathComponent)
+    try? FileManager.default.removeItem(at: tmp)
+    let asset = AVURLAsset(url: URL(fileURLWithPath: src))
+    let preset = (opts["proxy-size"] ?? "540") == "720" ? AVAssetExportPreset1280x720 : AVAssetExportPreset960x540
+    guard let ex = AVAssetExportSession(asset: asset, presetName: preset) else { fail("прокси: исходник не читается") }
+    ex.outputURL = tmp
+    ex.outputFileType = .mp4
+    ex.shouldOptimizeForNetworkUse = true
+    let sem = DispatchSemaphore(value: 0)
+    ex.exportAsynchronously { sem.signal() }
+    while sem.wait(timeout: .now() + 0.5) == .timedOut {
+        print(String(format: "progress %.3f", ex.progress))
+        fflush(stdout)
+    }
+    guard ex.status == .completed else {
+        try? FileManager.default.removeItem(at: tmp)
+        fail("прокси: \(ex.error?.localizedDescription ?? "ошибка перекодирования")")
+    }
+    try? FileManager.default.removeItem(at: dst)
+    do { try FileManager.default.moveItem(at: tmp, to: dst) } catch { fail("прокси: \(error.localizedDescription)") }
+    let size = (try? FileManager.default.attributesOfItem(atPath: dst.path)[.size] as? Int) ?? 0
+    print("done \(size)")
+    fflush(stdout)
+    exit(0)
+}
+
 let outURL = URL(fileURLWithPath: opt("out"))
 let width = Int(opt("width"))!, height = Int(opt("height"))!
 let fpsNum = Int32(opt("fps-num"))!, fpsDen = Int64(opt("fps-den"))!

@@ -25,6 +25,8 @@ export interface Settings {
   autoUpdate: boolean
   /** автосохранение в файл проекта, минуты (0 — выключено) */
   fileAutosaveMinutes: number
+  /** прокси: auto — для видео больше 1080p, always — для всех видео, never — только вручную */
+  proxyMode: 'auto' | 'always' | 'never'
 }
 
 const DEFAULTS: Settings = {
@@ -33,6 +35,7 @@ const DEFAULTS: Settings = {
   updateUrl: null,
   autoUpdate: true,
   fileAutosaveMinutes: 5,
+  proxyMode: 'auto',
 }
 
 let data: Settings = structuredClone(DEFAULTS)
