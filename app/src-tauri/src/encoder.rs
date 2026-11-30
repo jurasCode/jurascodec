@@ -241,7 +241,53 @@ fn proxy_file(app: &tauri::AppHandle, src: &str) -> Result<std::path::PathBuf, S
 /// Готовый прокси (если уже создан), иначе null.
 #[tauri::command]
 pub fn proxy_existing(app: tauri::AppHandle, src: String) -> Option<String> {
-    proxy_file(&app, &src).ok().filter(|p| p.is_file()).map(|p| p.to_string_lossy().to_string())
+    let p = proxy_file(&app, &src).ok().filter(|p| p.is_file())?;
+    // отметка использования: давно не нужные прокси удаляются автоматически (clean_proxy_cache)
+    if let Ok(f) = std::fs::File::options().append(true).open(&p) {
+        let _ = f.set_modified(std::time::SystemTime::now());
+    }
+    Some(p.to_string_lossy().to_string())
+}
+
+/// Автоочистка кэша прокси при запуске: удаляются прокси, не нужные 30 дней, и самые старые сверх 20 ГБ.
+pub fn clean_proxy_cache(app: &tauri::AppHandle) {
+    use tauri::Manager;
+    let Ok(mut dir) = app.path().app_data_dir() else { return };
+    if cfg!(debug_assertions) {
+        dir = dir.join("dev");
+    }
+    let Ok(rd) = std::fs::read_dir(dir.join("proxies")) else { return };
+    let now = std::time::SystemTime::now();
+    let mut files: Vec<(std::path::PathBuf, u64, std::time::SystemTime)> = rd
+        .flatten()
+        .filter_map(|f| {
+            let m = f.metadata().ok()?;
+            Some((f.path(), m.len(), m.modified().ok()?))
+        })
+        .collect();
+    files.retain(|(p, _, t)| {
+        let old = now.duration_since(*t).map(|d| d.as_secs() > 30 * 86400).unwrap_or(false);
+        if old {
+            let _ = std::fs::remove_file(p);
+        }
+        !old
+    });
+    files.sort_by_key(|(_, _, t)| std::cmp::Reverse(*t));
+    let mut total = 0u64;
+    for (p, len, _) in files {
+        total += len;
+        if total > 20 * 1024 * 1024 * 1024 {
+            let _ = std::fs::remove_file(p);
+        }
+    }
+}
+
+/// Объём оперативной памяти Mac, байт (для лимита кэша превью).
+#[tauri::command]
+pub fn system_memory() -> u64 {
+    Command::new("/usr/sbin/sysctl").args(["-n", "hw.memsize"]).output().ok()
+        .and_then(|o| String::from_utf8_lossy(&o.stdout).trim().parse().ok())
+        .unwrap_or(8 * 1024 * 1024 * 1024)
 }
 
 #[derive(Clone, serde::Serialize)]
@@ -312,19 +358,44 @@ pub fn clear_proxy_cache(app: tauri::AppHandle) -> Result<u64, String> {
 /// Проверка исходника для прямого пути jurasCodec: размер кадра в файле, пригодность (не HDR)
 /// и поворот кадра (матрица a b c d tx ty — видео с телефона).
 #[tauri::command]
-pub async fn jc_probe(path: String) -> Result<(u32, u32, bool, Vec<f64>), String> {
+pub async fn jc_probe(path: String) -> Result<(u32, u32, bool, Vec<f64>, bool), String> {
     let exe = jcenc_path()?;
     tauri::async_runtime::spawn_blocking(move || {
         let out = Command::new(exe).args(["--probe-in", &path]).output().map_err(|e| e.to_string())?;
         let s = String::from_utf8_lossy(&out.stdout);
         let v: Vec<&str> = s.split_whitespace().collect();
-        if v.len() == 10 && v[0] == "probe" {
+        if v.len() == 11 && v[0] == "probe" {
             let tr = v[4..10].iter().map(|x| x.parse().unwrap_or(0.0)).collect();
-            Ok((v[1].parse().unwrap_or(0), v[2].parse().unwrap_or(0), v[3] == "1", tr))
+            Ok((v[1].parse().unwrap_or(0), v[2].parse().unwrap_or(0), v[3] == "1", tr, v[10] == "1"))
         } else {
             Err("исходник не читается".into())
         }
     })
     .await
     .map_err(|e| e.to_string())?
+}
+
+/// Запустить кодировщик со вспомогательным режимом и вернуть его stdout (сырые байты).
+fn jcenc_bytes(args: Vec<String>) -> Result<Vec<u8>, String> {
+    let out = Command::new(jcenc_path()?).args(&args).output().map_err(|e| e.to_string())?;
+    if !out.status.success() {
+        return Err(String::from_utf8_lossy(&out.stderr).trim().to_string());
+    }
+    Ok(out.stdout)
+}
+
+/// Звук файла по частям: PCM float32 стерео с чередованием, частота rate (без загрузки файла в память).
+#[tauri::command]
+pub async fn jc_audio(path: String, from: f64, dur: f64, rate: u32) -> Result<tauri::ipc::Response, String> {
+    let args = vec!["--audio-in".into(), path, "--from".into(), from.to_string(), "--dur".into(), dur.to_string(), "--rate".into(), rate.to_string()];
+    let bytes = tauri::async_runtime::spawn_blocking(move || jcenc_bytes(args)).await.map_err(|e| e.to_string())??;
+    Ok(tauri::ipc::Response::new(bytes))
+}
+
+/// Волна звука: пиковые уровни float32, rate точек в секунду (для файлов любого размера).
+#[tauri::command]
+pub async fn jc_peaks(path: String, rate: u32) -> Result<tauri::ipc::Response, String> {
+    let args = vec!["--peaks-in".into(), path, "--rate".into(), rate.to_string()];
+    let bytes = tauri::async_runtime::spawn_blocking(move || jcenc_bytes(args)).await.map_err(|e| e.to_string())??;
+    Ok(tauri::ipc::Response::new(bytes))
 }

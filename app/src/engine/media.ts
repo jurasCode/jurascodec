@@ -32,6 +32,18 @@ function decoder() {
 const PEAKS_RATE = 200 // значений в секунду
 const MAX_DECODE_BYTES = 1024 * 1024 * 1024
 
+/** Волна звука: для файла с диска — нативно и без ограничения размера, иначе — декодированием в окне. */
+async function peaksFor(id: string, src: Source) {
+  const path = useEditor.getState().media.find((m) => m.id === id)?.path
+  if (path) {
+    const { invoke } = await import('@tauri-apps/api/core')
+    const raw = await invoke<ArrayBuffer>('jc_peaks', { path, rate: PEAKS_RATE }).catch(() => null)
+    if (raw && raw.byteLength >= 4) return patchMedia(id, { peaks: new Float32Array(raw) })
+  }
+  const p = await computePeaks(src)
+  if (p) patchMedia(id, { peaks: p.peaks })
+}
+
 async function computePeaks(src: Source): Promise<{ peaks: Float32Array; duration: number } | null> {
   if (src.size > MAX_DECODE_BYTES) return null
   try {
@@ -297,14 +309,14 @@ async function analyze(id: string, src: Source, kind: MediaKind, url: string) {
     if (kind === 'audio') {
       const duration = await probeAudioMeta(url)
       patchMedia(id, { duration, hasAudio: true, hasVideo: false, status: 'ready' })
-      void computePeaks(src).then((p) => p && patchMedia(id, { peaks: p.peaks }))
+      void peaksFor(id, src)
       return
     }
     await probeVideoMeta(id, url)
     const hasAudio = (await videoHasAudio(url)) ?? true
     patchMedia(id, { hasAudio, status: 'ready' })
     void probeVideoThumbs(id, url)
-    if (hasAudio) void computePeaks(src).then((p) => p && patchMedia(id, { peaks: p.peaks }))
+    if (hasAudio) void peaksFor(id, src)
   } catch (e) {
     const error = e instanceof Error ? e.message : String(e)
     patchMedia(id, { status: 'error', error })

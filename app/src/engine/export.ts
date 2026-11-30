@@ -13,6 +13,7 @@ import {
   Mp4OutputFormat,
   MovOutputFormat,
   Output,
+  UrlSource,
   VideoSampleSink,
   WebMOutputFormat,
   canEncodeAudio,
@@ -107,8 +108,9 @@ class EventFrames {
     if (!m?.url) return
     // кэш превью читает прокси (быстрее), рендер — всегда оригинал
     const url = this.proxy && m.proxyUrl ? m.proxyUrl : m.url
-    const blob = await (await fetch(url)).blob()
-    this.input = new Input({ source: new BlobSource(blob), formats: ALL_FORMATS })
+    // файл с диска читается по частям (запросы диапазонов), а не целиком в память
+    const source = m.path ? new UrlSource(url) : new BlobSource(await (await fetch(url)).blob())
+    this.input = new Input({ source, formats: ALL_FORMATS })
     const track = await this.input.getPrimaryVideoTrack()
     if (!track) return
     const sink = new VideoSampleSink(track)
@@ -157,6 +159,23 @@ class EventFrames {
 
 // ---------------------------------------------------------------- аудиомикс
 
+/** Кусок звука файла через нативный декодер: PCM стерео нужной частоты. null — звука нет или файл не читается. */
+async function nativeAudio(ctx: BaseAudioContext, path: string, from: number, dur: number, rate: number): Promise<AudioBuffer | null> {
+  const { invoke } = await import('@tauri-apps/api/core')
+  const raw = await invoke<ArrayBuffer>('jc_audio', { path, from: Math.max(0, from), dur, rate }).catch(() => null)
+  if (!raw || raw.byteLength < 8) return null
+  const pcm = new Float32Array(raw)
+  const n = Math.floor(pcm.length / 2)
+  const buf = ctx.createBuffer(2, n, rate)
+  const L = buf.getChannelData(0)
+  const R = buf.getChannelData(1)
+  for (let i = 0; i < n; i++) {
+    L[i] = pcm[2 * i]
+    R[i] = pcm[2 * i + 1]
+  }
+  return buf
+}
+
 export async function mixAudio(start: number, end: number, sampleRate: number, signal: AbortSignal): Promise<AudioBuffer | null> {
   const s = useEditor.getState()
   const doc = flatDoc(s.doc)
@@ -184,14 +203,24 @@ export async function mixAudio(start: number, end: number, sampleRate: number, s
       if (b <= a) continue
       const m = mediaById(e.mediaId)
       if (!m?.url) continue
-      if (!cache.has(m.id)) {
-        try {
-          cache.set(m.id, await ctx.decodeAudioData(await (await fetch(m.url)).arrayBuffer()))
-        } catch {
-          cache.set(m.id, null)
+      const from = e.offset + (a - e.start) * rateOf(e)
+      const dur = (b - a) * rateOf(e)
+      let buf: AudioBuffer | null
+      let bufOffset = from
+      if (m.path) {
+        // файл с диска: декодируется только нужный кусок, нативно — без загрузки всего файла в память
+        buf = await nativeAudio(ctx, m.path, from, dur + 0.05, sampleRate)
+        bufOffset = 0
+      } else {
+        if (!cache.has(m.id)) {
+          try {
+            cache.set(m.id, await ctx.decodeAudioData(await (await fetch(m.url)).arrayBuffer()))
+          } catch {
+            cache.set(m.id, null)
+          }
         }
+        buf = cache.get(m.id) ?? null
       }
-      const buf = cache.get(m.id)
       if (!buf) continue
       any = true
       const src = ctx.createBufferSource()
@@ -215,7 +244,7 @@ export async function mixAudio(start: number, end: number, sampleRate: number, s
       pan.pan.setValueCurveAtTime(p, a - start, b - a)
       // скорость события: исходник читается быстрее/медленнее (высота тона меняется, как у плёнки)
       src.playbackRate.value = rateOf(e)
-      src.start(a - start, e.offset + (a - e.start) * rateOf(e), (b - a) * rateOf(e))
+      src.start(a - start, bufOffset, dur)
     }
   }
   if (!any) return null
@@ -346,6 +375,7 @@ interface DirectLayer {
   xf: number[][]
   crop: number[][]
   plain: boolean[] // кадр ложится в проект без движения, обрезки, поворота и вписывания — достаточно масштабирования
+  hdr: boolean
 }
 
 /** Кусок прямого пути: кадры [first, first+frames); слои снизу (1 или 2 — кроссфейд); overlay — ключ слоя поверх. */
@@ -363,6 +393,7 @@ interface Probe {
   T: DOMMatrix // поворот кадра файла (видео с телефона) → изображение, как его показывают
   dw: number
   dh: number
+  hdr: boolean // HDR-исходник: кодировщик читает его уже переведённым в SDR и повёрнутым
 }
 
 /**
@@ -390,7 +421,7 @@ export async function planDirect(start: number, total: number, fps: number, W: n
     const m = mediaById(mediaId)
     let ok: Probe | null = null
     if (m?.kind === 'video' && m.path && m.status === 'ready') {
-      const r = await invoke<[number, number, boolean, number[]]>('jc_probe', { path: m.path }).catch(() => null)
+      const r = await invoke<[number, number, boolean, number[], boolean]>('jc_probe', { path: m.path }).catch(() => null)
       if (r && r[2] && r[0] > 0) {
         const [a, b, c, d, tx, ty] = r[3]
         const T = new DOMMatrix([a, b, c, d, tx, ty])
@@ -399,7 +430,10 @@ export async function planDirect(start: number, total: number, fps: number, W: n
         const minX = Math.min(...pts.map((p) => p.x))
         const minY = Math.min(...pts.map((p) => p.y))
         const N = new DOMMatrix().translate(-minX, -minY).multiply(T)
-        ok = { w: r[0], h: r[1], T: N, dw: Math.round(Math.max(...pts.map((p) => p.x)) - minX), dh: Math.round(Math.max(...pts.map((p) => p.y)) - minY) }
+        const dw = Math.round(Math.max(...pts.map((p) => p.x)) - minX)
+        const dh = Math.round(Math.max(...pts.map((p) => p.y)) - minY)
+        // HDR читается через видеокомпозицию: кадр приходит уже повёрнутым и размера изображения
+        ok = r[4] ? { w: dw, h: dh, T: new DOMMatrix(), dw, dh, hdr: true } : { w: r[0], h: r[1], T: N, dw, dh, hdr: false }
       }
     }
     probes.set(mediaId, ok)
@@ -456,7 +490,7 @@ export async function planDirect(start: number, total: number, fps: number, W: n
     const pr = ok && e.mediaId ? await probe(e.mediaId) : null
     if (!pr) return null
     const fade = p >= 1 ? 1 : ftype === 'dip' ? Math.max(0, 2 * p - 1) : p
-    return { e, path: m!.path!, src, alpha: tr.level * envAt(tr.levelEnv, t, 1) * e.level * fade, ...placement(tr, pc, pr) }
+    return { e, path: m!.path!, src, hdr: pr.hdr, alpha: tr.level * envAt(tr.levelEnv, t, 1) * e.level * fade, ...placement(tr, pc, pr) }
   }
 
   const segs: DirectSeg[] = []
@@ -489,7 +523,7 @@ export async function planDirect(start: number, total: number, fps: number, W: n
             frames: 1,
             key,
             overlay: frame.overlay,
-            layers: frame.layers.map((l) => ({ id: l.e.id, path: l.path, start: l.src, rate: rateOf(l.e), ops: opsOf(l.e)!, alpha: [], xf: [], crop: [], plain: [] })),
+            layers: frame.layers.map((l) => ({ id: l.e.id, path: l.path, start: l.src, rate: rateOf(l.e), ops: opsOf(l.e)!, alpha: [], xf: [], crop: [], plain: [], hdr: l.hdr })),
           }
         : null
     }
@@ -532,6 +566,7 @@ function segMessage(seg: DirectSeg, k: number, n: number, fps: number) {
       frames: n,
       rate: L.rate,
       ...(L.ops.length ? { ops: L.ops } : {}),
+      ...(L.hdr ? { tm: true } : {}),
       ...(alpha.length > 1 || alpha[0] < 0.9999 ? { alpha } : {}),
       // движение, поворот или обрезка хотя бы в одном кадре — отображение передаётся для всех кадров куска
       ...(L.plain.slice(k, k + n).every(Boolean) ? {} : { xf: pack(L.xf), crop: pack(L.crop) }),
@@ -559,8 +594,13 @@ export async function exportJurasCodec(o: ExportOptions, outPath: string): Promi
   const { start, end } = o.range
   const total = Math.max(1, Math.round((end - start) * fps))
 
-  const audioBuf = o.audio ? await mixAudio(start, end, project.sampleRate, o.signal) : null
-  const channels = audioBuf ? Math.min(2, audioBuf.numberOfChannels) : 0
+  // звук сводится окнами по 30 с (с захлёстом 2 с для хвостов эффектов) — память не растёт с длиной проекта
+  const sr = project.sampleRate
+  const flatNow = flatDoc(s.doc)
+  const audible = flatNow.events.some(
+    (e) => e.kind === 'audio' && !e.mute && !!e.mediaId && e.start < end && e.start + e.length > start && !flatNow.tracks.find((t) => t.id === e.trackId)?.mute,
+  )
+  const channels = o.audio && audible ? 2 : 0
   const avg = videoBitrate('jurascodec', o.quality, W, H, fps)
   const mode = await invoke<string>('jc_enc_start', {
     args: {
@@ -597,18 +637,36 @@ export async function exportJurasCodec(o: ExportOptions, outPath: string): Promi
   }
 
   // звук отправляется кусками по 1 с, чередуясь с кадрами — так кодировщику проще писать MP4
+  const WIN = 30
+  const PRE = 2
+  const totalSamples = Math.round((end - start) * sr)
+  let win: { k: number; L: Float32Array; R: Float32Array } | null = null
+  const windowAt = async (k: number) => {
+    if (win?.k === k) return win
+    const ws = start + k * WIN
+    const we = Math.min(end, ws + WIN)
+    const from = Math.max(start, ws - PRE)
+    const buf = await mixAudio(from, we, sr, o.signal)
+    const off = Math.round((ws - from) * sr)
+    const n = Math.round((we - ws) * sr)
+    const L = buf ? buf.getChannelData(0).slice(off, off + n) : new Float32Array(n)
+    const R = buf ? (buf.numberOfChannels > 1 ? buf.getChannelData(1) : buf.getChannelData(0)).slice(off, off + n) : L
+    win = { k, L, R }
+    return win
+  }
   let audioPos = 0
   const sendAudioUntil = async (sample: number) => {
-    if (!audioBuf) return
-    const len = audioBuf.length
-    const L = audioBuf.getChannelData(0)
-    const R = channels > 1 ? audioBuf.getChannelData(1) : L
-    while (audioPos < Math.min(sample, len)) {
-      const n = Math.min(project.sampleRate, len - audioPos)
-      const pcm = new Float32Array(n * channels)
-      for (let k = 0; k < n; k++) {
-        pcm[k * channels] = L[audioPos + k]
-        if (channels > 1) pcm[k * channels + 1] = R[audioPos + k]
+    if (!channels) return
+    while (audioPos < Math.min(sample, totalSamples)) {
+      const k = Math.floor(audioPos / (WIN * sr))
+      const w = await windowAt(k)
+      const local = audioPos - k * WIN * sr
+      const n = Math.min(sr, w.L.length - local, totalSamples - audioPos)
+      if (n <= 0) break
+      const pcm = new Float32Array(n * 2)
+      for (let q = 0; q < n; q++) {
+        pcm[2 * q] = w.L[local + q] ?? 0
+        pcm[2 * q + 1] = w.R[local + q] ?? 0
       }
       await send(2, new Uint8Array(pcm.buffer), audioPos)
       audioPos += n
@@ -641,8 +699,9 @@ export async function exportJurasCodec(o: ExportOptions, outPath: string): Promi
           }
           sentOverlay = seg.overlay
         }
-        // прямой путь: кодировщик сам читает исходник; длинные куски — частями по 20 с ради прогресса
-        const CHUNK = Math.round(fps * 20)
+        // прямой путь: кодировщик сам читает исходник
+        // частями по 5 с: прогресс обновляется чаще, а отмена срабатывает без долгого ожидания
+        const CHUNK = Math.round(fps * 5)
         for (let k = 0; k < seg.frames; k += CHUNK) {
           if (o.signal.aborted) throw new DOMException('Отменено', 'AbortError')
           const n = Math.min(CHUNK, seg.frames - k)

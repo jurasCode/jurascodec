@@ -5,8 +5,12 @@ import { toast } from 'sonner'
 import { useEditor, projectEnd } from '@/store/editor'
 import type { EditorState } from '@/store/editor'
 
-/** Лимит памяти кэша, байт (кадр 960×540 ≈ 2 МБ → около 500 кадров). */
-const BUDGET = 1024 * 1024 * 1024
+/** Лимит памяти кэша: 1/16 памяти Mac (8 ГБ → 512 МБ, 16 ГБ → 1 ГБ), от 256 МБ до 2 ГБ. */
+let budget = 512 * 1024 * 1024
+void import('@tauri-apps/api/core')
+  .then(({ invoke }) => invoke<number>('system_memory'))
+  .then((m) => (budget = Math.min(2048, Math.max(256, m / 16 / 1048576)) * 1048576))
+  .catch(() => {})
 /** Ширина кадра кэша: превью редко шире, а память растёт квадратично. */
 const MAX_W = 960
 
@@ -68,7 +72,7 @@ export async function buildPreviewCache() {
   const { project } = s
   const W = Math.min(MAX_W, project.width) & ~1
   const H = Math.max(2, Math.round((W * project.height) / project.width) & ~1)
-  const maxFrames = Math.max(30, Math.floor(BUDGET / (W * H * 4)))
+  const maxFrames = Math.max(30, Math.floor(budget / (W * H * 4)))
   fps = project.fps
   const end0 = projectEnd()
   start = s.timeSel ? s.timeSel.start : Math.min(s.cursor, Math.max(0, end0 - 1 / fps))

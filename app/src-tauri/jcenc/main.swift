@@ -60,6 +60,72 @@ if let src = opts["proxy-in"] {
     exit(0)
 }
 
+// ---------------------------------------------------------------- звук по частям
+// jcenc --audio-in <файл> --from <с> --dur <с> --rate <Гц>: PCM float32 стерео с чередованием в stdout.
+// jcenc --peaks-in <файл> --rate <точек/с>: пиковые уровни float32 (волна) в stdout — без загрузки файла в память.
+func readAudio(_ path: String, from: Double, dur: Double, rate: Int, _ sink: (UnsafeBufferPointer<Float>) -> Void) {
+    let asset = AVURLAsset(url: URL(fileURLWithPath: path))
+    let sem = DispatchSemaphore(value: 0)
+    var track: AVAssetTrack?
+    Task {
+        track = try? await asset.loadTracks(withMediaType: .audio).first
+        sem.signal()
+    }
+    sem.wait()
+    guard let track, let reader = try? AVAssetReader(asset: asset) else { return }
+    if dur > 0 { reader.timeRange = CMTimeRange(start: CMTime(seconds: from, preferredTimescale: 600_000), duration: CMTime(seconds: dur, preferredTimescale: 600_000)) }
+    let out = AVAssetReaderTrackOutput(track: track, outputSettings: [
+        AVFormatIDKey: kAudioFormatLinearPCM, AVSampleRateKey: rate, AVNumberOfChannelsKey: 2,
+        AVLinearPCMBitDepthKey: 32, AVLinearPCMIsFloatKey: true, AVLinearPCMIsNonInterleaved: false, AVLinearPCMIsBigEndianKey: false,
+    ])
+    guard reader.canAdd(out) else { return }
+    reader.add(out)
+    guard reader.startReading() else { return }
+    while let smp = out.copyNextSampleBuffer() {
+        guard let block = CMSampleBufferGetDataBuffer(smp) else { continue }
+        var len = 0
+        var ptr: UnsafeMutablePointer<CChar>?
+        guard CMBlockBufferGetDataPointer(block, atOffset: 0, lengthAtOffsetOut: nil, totalLengthOut: &len, dataPointerOut: &ptr) == noErr, let ptr else { continue }
+        if CMBlockBufferIsRangeContiguous(block, atOffset: 0, length: len) {
+            ptr.withMemoryRebound(to: Float.self, capacity: len / 4) { sink(UnsafeBufferPointer(start: $0, count: len / 4)) }
+        } else {
+            var tmp = [Float](repeating: 0, count: len / 4)
+            tmp.withUnsafeMutableBytes { _ = CMBlockBufferCopyDataBytes(block, atOffset: 0, dataLength: len, destination: $0.baseAddress!) }
+            tmp.withUnsafeBufferPointer { sink($0) }
+        }
+    }
+}
+
+if let src = opts["audio-in"] {
+    let out = FileHandle.standardOutput
+    readAudio(src, from: Double(opts["from"] ?? "0") ?? 0, dur: Double(opts["dur"] ?? "0") ?? 0, rate: Int(opts["rate"] ?? "48000") ?? 48000) { buf in
+        out.write(Data(buffer: buf))
+    }
+    exit(0)
+}
+
+if let src = opts["peaks-in"] {
+    // пики по 1/rate секунды из звука 8 кГц: точности хватает для волны и синхронизации, читается быстро
+    let pr = Int(opts["rate"] ?? "200") ?? 200
+    let sr = 8000
+    let per = sr / pr
+    var peaks: [Float] = []
+    var cur: Float = 0
+    var n = 0
+    readAudio(src, from: 0, dur: 0, rate: sr) { buf in
+        var i = 0
+        while i + 1 < buf.count {
+            cur = max(cur, abs(buf[i]), abs(buf[i + 1]))
+            n += 1
+            if n == per { peaks.append(cur); cur = 0; n = 0 }
+            i += 2
+        }
+    }
+    if n > 0 { peaks.append(cur) }
+    peaks.withUnsafeBufferPointer { FileHandle.standardOutput.write(Data(buffer: $0)) }
+    exit(0)
+}
+
 // jcenc --probe-in <файл>: «probe <ширина> <высота> <1 — без поворота>» — годится ли файл для прямого пути
 if let src = opts["probe-in"] {
     let asset = AVURLAsset(url: URL(fileURLWithPath: src))
@@ -68,13 +134,13 @@ if let src = opts["probe-in"] {
     Task {
         if let t = try? await asset.loadTracks(withMediaType: .video).first,
            let (size, tr, fmts) = try? await t.load(.naturalSize, .preferredTransform, .formatDescriptions) {
-            // HDR (HLG/PQ) и 10 бит идут обычным путём: прямой путь пишет 8-бит SDR
+            // HDR (HLG/PQ): прямой путь переводит его в SDR BT.709 системным преобразованием яркости
             let hdr = fmts.contains { f in
                 let tf = CMFormatDescriptionGetExtension(f, extensionKey: kCMFormatDescriptionExtension_TransferFunction) as? String
                 return tf == (kCVImageBufferTransferFunction_ITU_R_2100_HLG as String) || tf == (kCVImageBufferTransferFunction_SMPTE_ST_2084_PQ as String)
             }
             // размер кадра в файле, пригодность (не HDR) и поворот: a b c d tx ty
-            line = "probe \(Int(size.width)) \(Int(size.height)) \(hdr ? 0 : 1) \(tr.a) \(tr.b) \(tr.c) \(tr.d) \(tr.tx) \(tr.ty)"
+            line = "probe \(Int(size.width)) \(Int(size.height)) 1 \(tr.a) \(tr.b) \(tr.c) \(tr.d) \(tr.tx) \(tr.ty) \(hdr ? 1 : 0)"
         }
         sem.signal()
     }
@@ -327,6 +393,8 @@ struct Segment: Decodable {
     let ops: [Op]?; let alpha: [Double]?; let xf: [[Double]]?; let crop: [[Double]]?
     /// второй источник поверх (кроссфейд): те же поля, кадры читаются вторым читателем
     let b: [Segment]?
+    /// HDR-исходник: читать с преобразованием в SDR BT.709 (кадр уже повёрнут, как его показывают)
+    let tm: Bool?
     func at<T>(_ a: [T]?, _ j: Int) -> T? { guard let a, !a.isEmpty else { return nil }; return a[min(j, a.count - 1)] }
 }
 
@@ -334,11 +402,11 @@ struct Segment: Decodable {
 final class SourceReader {
     let path: String
     let reader: AVAssetReader
-    let out: AVAssetReaderTrackOutput
+    let out: AVAssetReaderOutput
     var cur: CMSampleBuffer?
     var next: CMSampleBuffer?
     var lastTs = -1.0
-    init(path: String, from: Double) {
+    init(path: String, from: Double, toneMap: Bool = false) {
         self.path = path
         let asset = AVURLAsset(url: URL(fileURLWithPath: path))
         let sem = DispatchSemaphore(value: 0)
@@ -350,11 +418,33 @@ final class SourceReader {
         sem.wait()
         guard let track, let reader = try? AVAssetReader(asset: asset) else { fail("прямой путь: исходник не читается") }
         reader.timeRange = CMTimeRange(start: CMTime(seconds: max(0, from - 0.5), preferredTimescale: 600_000), duration: .positiveInfinity)
-        let out = AVAssetReaderTrackOutput(track: track, outputSettings: [
+        let settings: [String: Any] = [
             kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange,
             kCVPixelBufferIOSurfacePropertiesKey as String: [:] as [String: Any],
-        ])
-        out.alwaysCopiesSampleData = false
+        ]
+        let out: AVAssetReaderOutput
+        if toneMap {
+            // HDR → SDR: видеокомпозиция с цветом BT.709 — система сама сжимает яркость HDR в обычный диапазон
+            var vc: AVMutableVideoComposition?
+            let s2 = DispatchSemaphore(value: 0)
+            Task {
+                vc = try? await AVMutableVideoComposition.videoComposition(withPropertiesOf: asset)
+                s2.signal()
+            }
+            s2.wait()
+            guard let vc else { fail("прямой путь: HDR не читается") }
+            vc.colorPrimaries = AVVideoColorPrimaries_ITU_R_709_2
+            vc.colorTransferFunction = AVVideoTransferFunction_ITU_R_709_2
+            vc.colorYCbCrMatrix = AVVideoYCbCrMatrix_ITU_R_709_2
+            let o = AVAssetReaderVideoCompositionOutput(videoTracks: [track], videoSettings: settings)
+            o.videoComposition = vc
+            o.alwaysCopiesSampleData = false
+            out = o
+        } else {
+            let o = AVAssetReaderTrackOutput(track: track, outputSettings: settings)
+            o.alwaysCopiesSampleData = false
+            out = o
+        }
         guard reader.canAdd(out) else { fail("прямой путь: дорожка не читается") }
         reader.add(out)
         guard reader.startReading() else { fail("прямой путь: \(reader.error?.localizedDescription ?? "")") }
@@ -505,7 +595,15 @@ func blendOverlay(_ dst: CVPixelBuffer) {
 func composeFrame(_ img: CVPixelBuffer) -> CVPixelBuffer {
     let sameSize = CVPixelBufferGetWidth(img) == width && CVPixelBufferGetHeight(img) == height
     guard let ov = overlay else {
-        if sameSize { return img }
+        // SD-исходник (матрица BT.601): перевод в BT.709, которым помечен файл, — иначе оттенки сдвигаются
+        let m = CVBufferCopyAttachment(img, kCVImageBufferYCbCrMatrixKey, nil) as? String
+        let sd = m != nil && m != (kCVImageBufferYCbCrMatrix_ITU_R_709_2 as String)
+        if sameSize && !sd { return img }
+        if sd {
+            VTSessionSetProperty(transferSession(), key: kVTPixelTransferPropertyKey_DestinationYCbCrMatrix, value: kCVImageBufferYCbCrMatrix_ITU_R_709_2)
+            VTSessionSetProperty(transferSession(), key: kVTPixelTransferPropertyKey_DestinationColorPrimaries, value: kCVImageBufferColorPrimaries_ITU_R_709_2)
+            VTSessionSetProperty(transferSession(), key: kVTPixelTransferPropertyKey_DestinationTransferFunction, value: kCVImageBufferTransferFunction_ITU_R_709_2)
+        }
         // другой размер — аппаратное масштабирование в размер проекта
         guard let pool = VTCompressionSessionGetPixelBufferPool(vt) else { fail("нет пула кадров") }
         var dst: CVPixelBuffer?
@@ -532,7 +630,7 @@ func reader(_ role: Int, _ seg: Segment) -> SourceReader {
     let step = (seg.rate ?? 1) / fps
     if let s = sources[role], s.path == seg.path, s.lastTs >= 0, abs(seg.start - (s.lastTs + step)) < step * 0.5 + 1e-4 { return s }
     sources[role]?.reader.cancelReading()
-    let r = SourceReader(path: seg.path, from: seg.start)
+    let r = SourceReader(path: seg.path, from: seg.start, toneMap: seg.tm ?? false)
     sources[role] = r
     return r
 }

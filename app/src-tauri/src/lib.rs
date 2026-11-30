@@ -85,6 +85,9 @@ pub fn run() {
             encoder::make_proxy,
             encoder::clear_proxy_cache,
             encoder::jc_probe,
+            encoder::jc_audio,
+            encoder::jc_peaks,
+            encoder::system_memory,
             files::locate_files,
             files::app_file_read,
             files::app_file_write,
@@ -100,6 +103,9 @@ pub fn run() {
         ])
         .setup(|app| {
             let handle = app.handle();
+            // автоочистка кэша прокси в фоне — не задерживает запуск
+            let h2 = handle.clone();
+            std::thread::spawn(move || encoder::clean_proxy_cache(&h2));
 
             let app_menu = SubmenuBuilder::new(handle, "JurasCodec")
                 .about(None)

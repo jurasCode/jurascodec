@@ -224,6 +224,9 @@ export async function runSelfTest(dir: string) {
       uev([clips[1].id], (e) => ({ ...e, start: 2.5 }), 'кроссфейд')
       const [rid] = await importPaths([`${dir}/rotated.mov`]).catch(() => [] as string[])
       if (rid) pm2(rid, 12, clips[0].trackId)
+      // HDR-ролик (HLG, BT.2020): кодировщик переводит его в SDR сам
+      const [hid] = await importPaths([`${dir}/hlg.mov`]).catch(() => [] as string[])
+      if (hid) pm2(hid, rid ? 15 : 12, clips[0].trackId)
       const end = projectEnd()
       const run = async (direct: boolean, file: string) => {
         const t = performance.now()
@@ -272,6 +275,36 @@ export async function runSelfTest(dir: string) {
       useEditor.setState(saved)
       step(`умный рендер: обычный ${slow.fps.toFixed(0)} кадр/с (${(slow.bytes / 1048576).toFixed(1)} МБ), прямой ${fast.fps.toFixed(0)} кадр/с (${(fast.bytes / 1048576).toFixed(1)} МБ, прямых кадров ${fast.direct}/${fast.frames}, перерисовок слоя ${overlays}); файл: ${dm?.status}, ${dm?.duration?.toFixed(2)} с; отличие от обычного пути (из 255): чистое ${dPlain.toFixed(2)}, титр ${dTitle.toFixed(2)}, цвет ${dColor.toFixed(2)}, наезд ${dZoom.toFixed(2)}, появление+обрезка+размытие ${dFade.toFixed(2)}, кроссфейд ${dXfade.toFixed(2)}, повёрнутое видео ${dRot.toFixed(2)}`)
       if (dm?.status !== 'ready' || fast.frames !== slow.frames || fast.direct < fast.frames * 0.9 || Math.abs((dm.duration ?? 0) - end) > 0.1 || Math.max(dTitle, dPlain, dColor, dZoom, dFade, dXfade, dRot) > 4) throw new Error('умный рендер работает неверно')
+    }
+    {
+      // звук длинного проекта сводится окнами по 30 с: громкость файла совпадает со сведением целиком
+      const ex = await import('@/engine/export')
+      const { placeMedia: pmA } = await import('@/store/editor')
+      const { measureLoudness } = await import('@/lib/loudness')
+      const saved = { doc: useEditor.getState().doc, project: useEditor.getState().project }
+      useEditor.setState((st) => ({ doc: { tracks: [], events: [], markers: [], regions: [] }, project: { ...st.project, width: 640, height: 360, fps: 30 } }))
+      const [toneId2] = await importPaths([`${dir}/tone.wav`])
+      for (let k = 0; k < 22; k++) pmA(toneId2, k * 3)
+      const end = projectEnd()
+      const whole = await ex.mixAudio(0, end, 48000, new AbortController().signal)
+      const lw = measureLoudness([whole!.getChannelData(0), whole!.getChannelData(1)], 48000)
+      const ta = performance.now()
+      await ex.exportJurasCodec(
+        { preset: 'jurascodec', quality: 'low', scale: 0.5, range: { start: 0, end }, audio: true, signal: new AbortController().signal, onProgress: () => {} },
+        `${dir}/selftest-longaudio.mp4`,
+      )
+      const { invoke } = await import('@tauri-apps/api/core')
+      const raw = new Float32Array(await invoke<ArrayBuffer>('jc_audio', { path: `${dir}/selftest-longaudio.mp4`, from: 0, dur: 0, rate: 48000 }))
+      const L = new Float32Array(raw.length / 2)
+      const R = new Float32Array(raw.length / 2)
+      for (let q = 0; q < L.length; q++) {
+        L[q] = raw[2 * q]
+        R[q] = raw[2 * q + 1]
+      }
+      const lf = measureLoudness([L, R], 48000)
+      useEditor.setState(saved)
+      step(`звук окнами: ${end.toFixed(0)} с, целиком ${lw.integrated.toFixed(2)} LUFS, в файле ${lf.integrated.toFixed(2)} LUFS, длина звука ${(L.length / 48000).toFixed(2)} с, ${Math.round(performance.now() - ta)} мс`)
+      if (Math.abs(lw.integrated - lf.integrated) > 0.5 || Math.abs(L.length / 48000 - end) > 0.2) throw new Error('звук длинного проекта сведён неверно')
     }
     {
       // ProRes 422: MOV со звуком PCM, открывается обратно
