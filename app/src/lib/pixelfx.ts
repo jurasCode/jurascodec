@@ -235,3 +235,74 @@ export function applyFxPixels(canvas: HTMLCanvasElement | OffscreenCanvas, fx: F
   flush()
   ctx.putImageData(img, 0, 0)
 }
+
+/** Таблицы и насыщенность цветокоррекции (как в colorGrade) — для нативной обработки. */
+function gradeTables(f: Fx): { lut: Uint8Array[]; sat: number } {
+  const n = (k: string) => Number(fxParam(f, k))
+  const exp = Math.pow(2, n('exposure'))
+  const temp = n('temperature')
+  const tint = n('tint')
+  const wb = [1 + 0.25 * temp - 0.05 * tint, 1 + 0.12 * tint, 1 - 0.25 * temp - 0.05 * tint]
+  const lift = n('lift')
+  const gamma = n('gamma')
+  const gain = n('gain')
+  const con = n('contrast')
+  const mix = Math.max(0, Math.min(1, f.amount))
+  const lut = [0, 1, 2].map((c) => {
+    const t = new Uint8Array(256)
+    for (let i = 0; i < 256; i++) {
+      let v = (i / 255) * exp * wb[c]
+      v = v * gain + lift * (1 - v)
+      v = Math.pow(Math.max(0, v), 1 / gamma)
+      v = (v - 0.5) * con + 0.5
+      t[i] = Math.max(0, Math.min(255, Math.round((i / 255) * (1 - mix) * 255 + v * mix * 255)))
+    }
+    return t
+  })
+  return { lut, sat: 1 + (n('saturation') - 1) * mix }
+}
+
+export type NativeOp = { k: 'matrix'; m: number[] } | { k: 'lut'; r: number[]; g: number[]; b: number[] } | { k: 'blur'; radius: number }
+
+/**
+ * Цепочка эффектов → операции нативного кодировщика (умный рендер), та же математика, что applyFxPixels.
+ * null — в цепочке есть эффект, который считается только здесь (хромакей).
+ */
+export function nativeOps(fx: Fx[], scale: number): NativeOp[] | null {
+  const out: NativeOp[] = []
+  let m: M = ID
+  let pending = false
+  const flush = () => {
+    if (pending) out.push({ k: 'matrix', m: [...m] })
+    m = ID
+    pending = false
+  }
+  for (const f of fx) {
+    if (f.type === 'chromakey') return null
+    if (f.type === 'blur') {
+      flush()
+      const sigma = f.amount * scale
+      if (sigma >= 0.5) out.push({ k: 'blur', radius: Math.max(1, Math.round(Math.sqrt((12 * sigma * sigma) / 3 + 1) / 2)) })
+      continue
+    }
+    if (f.type === 'color') {
+      flush()
+      const g = gradeTables(f)
+      out.push({ k: 'lut', r: [...g.lut[0]], g: [...g.lut[1]], b: [...g.lut[2]] })
+      if (g.sat !== 1) {
+        const s = g.sat
+        // y + (c − y)·s с весами BT.709 — линейная матрица
+        const w = [0.2126, 0.7152, 0.0722]
+        out.push({ k: 'matrix', m: [0, 1, 2].flatMap((r) => [...[0, 1, 2].map((c) => w[c] * (1 - s) + (r === c ? s : 0)), 0]) })
+      }
+      continue
+    }
+    const fm = matrixFor(f)
+    if (fm) {
+      m = mul(fm, m)
+      pending = true
+    }
+  }
+  flush()
+  return out
+}

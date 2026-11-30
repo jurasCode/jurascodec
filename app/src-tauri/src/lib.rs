@@ -84,6 +84,7 @@ pub fn run() {
             encoder::proxy_existing,
             encoder::make_proxy,
             encoder::clear_proxy_cache,
+            encoder::jc_probe,
             files::locate_files,
             files::app_file_read,
             files::app_file_write,

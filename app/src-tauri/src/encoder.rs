@@ -308,3 +308,23 @@ pub fn clear_proxy_cache(app: tauri::AppHandle) -> Result<u64, String> {
     }
     Ok(freed)
 }
+
+/// Проверка исходника для прямого пути jurasCodec: размер кадра в файле, пригодность (не HDR)
+/// и поворот кадра (матрица a b c d tx ty — видео с телефона).
+#[tauri::command]
+pub async fn jc_probe(path: String) -> Result<(u32, u32, bool, Vec<f64>), String> {
+    let exe = jcenc_path()?;
+    tauri::async_runtime::spawn_blocking(move || {
+        let out = Command::new(exe).args(["--probe-in", &path]).output().map_err(|e| e.to_string())?;
+        let s = String::from_utf8_lossy(&out.stdout);
+        let v: Vec<&str> = s.split_whitespace().collect();
+        if v.len() == 10 && v[0] == "probe" {
+            let tr = v[4..10].iter().map(|x| x.parse().unwrap_or(0.0)).collect();
+            Ok((v[1].parse().unwrap_or(0), v[2].parse().unwrap_or(0), v[3] == "1", tr))
+        } else {
+            Err("исходник не читается".into())
+        }
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}

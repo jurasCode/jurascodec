@@ -203,6 +203,77 @@ export async function runSelfTest(dir: string) {
       step(`jurasCodec: ${jc.bytes} байт, ${jc.frames} кадров, режим ${jc.mode}, ${Math.round(performance.now() - t2)} мс; открывается: ${jm?.status}, ${jm?.width}×${jm?.height}, ${jm?.duration?.toFixed(2)} с, звук ${jm?.hasAudio}`)
     }
     {
+      // умный рендер: 4 склейки 1080p без обработки — прямой путь против сборки каждого кадра в окне
+      const ex = await import('@/engine/export')
+      const { placeMedia: pm2 } = await import('@/store/editor')
+      const [sid] = await importPaths([`${dir}/selftest-jurascodec.mp4`])
+      const saved = { doc: useEditor.getState().doc, project: useEditor.getState().project }
+      useEditor.setState((st) => ({ doc: { tracks: [], events: [], markers: [], regions: [] }, project: { ...st.project, width: 1920, height: 1080, fps: 30 } }))
+      for (let k = 0; k < 4; k++) pm2(sid, k * 3)
+      // титр поверх видео: статичный кусок + появление (фейд) — проверка слоя поверх прямого пути
+      const { placeGenerator: pgen, updateEvents: uev } = await import('@/store/editor')
+      pgen({ type: 'text', color: '#ffffff', color2: '#000000', text: 'Титр поверх', box: true }, 'Титр', 2, 'new:top')
+      const title = useEditor.getState().doc.events.find((e) => e.gen?.type === 'text')!
+      uev([title.id], (e) => ({ ...e, length: 6, fadeIn: 0.5 }), 'фейд')
+      // обработка нижнего видео: цветокоррекция + яркость, наезд камеры (Pan/Crop), появление + обрезка + размытие
+      const clips = useEditor.getState().doc.events.filter((e) => e.mediaId === sid && e.kind === 'video').sort((x, y) => x.start - y.start)
+      uev([clips[1].id], (e) => ({ ...e, fx: [{ id: 'c', type: 'color', amount: 1, params: { exposure: 0.4, temperature: 0.3, saturation: 1.4, contrast: 1.1 } }, { id: 'b', type: 'brightness', amount: 1.1 }] }), 'цвет')
+      uev([clips[2].id], (e) => ({ ...e, panCrop: [{ t: 0, x: 0, y: 0, scale: 1, rotation: 0 }, { t: 3, x: 0.1, y: -0.05, scale: 1.5, rotation: 3 }] }), 'наезд')
+      uev([clips[3].id], (e) => ({ ...e, fadeIn: 1, level: 0.85, fx: [{ id: 'bl', type: 'blur', amount: 3 }], panCrop: [{ t: 0, x: 0, y: 0, scale: 1, rotation: 0, cropL: 0.1, cropR: 0.1 }] }), 'появление')
+      // кроссфейд: второй клип заходит на первый на 0,5 с; видео «с телефона» (поворот 90° в файле) в конце
+      uev([clips[1].id], (e) => ({ ...e, start: 2.5 }), 'кроссфейд')
+      const [rid] = await importPaths([`${dir}/rotated.mov`]).catch(() => [] as string[])
+      if (rid) pm2(rid, 12, clips[0].trackId)
+      const end = projectEnd()
+      const run = async (direct: boolean, file: string) => {
+        const t = performance.now()
+        const r = await ex.exportJurasCodec(
+          { preset: 'jurascodec', quality: 'high', scale: 1, range: { start: 0, end }, audio: true, signal: new AbortController().signal, onProgress: () => {}, direct },
+          `${dir}/${file}`,
+        )
+        return { ...r, fps: r.frames / ((performance.now() - t) / 1000), direct: ex.directFrames }
+      }
+      Object.assign(ex.slowStats, { render: 0, read: 0, send: 0, n: 0 })
+      const slow = await run(false, 'selftest-slow.mp4')
+      const ss = ex.slowStats
+      step(`обычный путь на кадр: рендер ${(ss.render / ss.n).toFixed(1)} мс, чтение ${(ss.read / ss.n).toFixed(1)} мс, передача ${(ss.send / ss.n).toFixed(1)} мс`)
+      const fast = await run(true, 'selftest-direct.mp4')
+      const overlays = ex.overlayRenders
+      const [did] = await importPaths([`${dir}/selftest-direct.mp4`])
+      const dm = useEditor.getState().media.find((x) => x.id === did)
+      // картинка прямого пути совпадает с обычным: средняя разница кадра с титром (4,5 с) и без (1 с)
+      const { ALL_FORMATS, Input, BlobSource, VideoSampleSink } = await import('mediabunny')
+      const { convertFileSrc } = await import('@tauri-apps/api/core')
+      const grab = async (file: string, ts: number) => {
+        const blob = await (await fetch(convertFileSrc(`${dir}/${file}`))).blob()
+        const tr = await new Input({ source: new BlobSource(blob), formats: ALL_FORMATS }).getPrimaryVideoTrack()
+        const smp = await new VideoSampleSink(tr!).getSample(ts)
+        const c = document.createElement('canvas')
+        c.width = 480
+        c.height = 270
+        smp!.draw(c.getContext('2d')!, 0, 0, 480, 270)
+        smp!.close()
+        return c.getContext('2d')!.getImageData(0, 0, 480, 270).data
+      }
+      const diff = async (ts: number) => {
+        const a = await grab('selftest-slow.mp4', ts)
+        const b = await grab('selftest-direct.mp4', ts)
+        let d = 0
+        for (let i = 0; i < a.length; i += 4) d += Math.abs(a[i] - b[i]) + Math.abs(a[i + 1] - b[i + 1]) + Math.abs(a[i + 2] - b[i + 2])
+        return d / (a.length / 4) / 3
+      }
+      const dTitle = await diff(4.5)
+      const dPlain = await diff(1)
+      const dColor = await diff(4.0)
+      const dZoom = await diff(7.5)
+      const dFade = await diff(9.4)
+      const dXfade = await diff(2.75)
+      const dRot = rid ? await diff(13.5) : -1
+      useEditor.setState(saved)
+      step(`умный рендер: обычный ${slow.fps.toFixed(0)} кадр/с (${(slow.bytes / 1048576).toFixed(1)} МБ), прямой ${fast.fps.toFixed(0)} кадр/с (${(fast.bytes / 1048576).toFixed(1)} МБ, прямых кадров ${fast.direct}/${fast.frames}, перерисовок слоя ${overlays}); файл: ${dm?.status}, ${dm?.duration?.toFixed(2)} с; отличие от обычного пути (из 255): чистое ${dPlain.toFixed(2)}, титр ${dTitle.toFixed(2)}, цвет ${dColor.toFixed(2)}, наезд ${dZoom.toFixed(2)}, появление+обрезка+размытие ${dFade.toFixed(2)}, кроссфейд ${dXfade.toFixed(2)}, повёрнутое видео ${dRot.toFixed(2)}`)
+      if (dm?.status !== 'ready' || fast.frames !== slow.frames || fast.direct < fast.frames * 0.9 || Math.abs((dm.duration ?? 0) - end) > 0.1 || Math.max(dTitle, dPlain, dColor, dZoom, dFade, dXfade, dRot) > 4) throw new Error('умный рендер работает неверно')
+    }
+    {
       // ProRes 422: MOV со звуком PCM, открывается обратно
       const { exportJurasCodec } = await import('@/engine/export')
       const tp = performance.now()

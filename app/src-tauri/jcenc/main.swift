@@ -6,7 +6,8 @@
 //
 // Протокол stdin: заголовок 10 байт little-endian — тип u8, флаги u8, индекс u32, длина u32 — затем данные.
 //   тип 1 — кадр RGBA (ширина×высота×4), флаг 1 — принудительный ключевой кадр, индекс — номер кадра
-//   тип 4 — кадр NV12 (Y ширина×высота, затем UV ширина×высота/2), флаги и индекс как у типа 1
+//   тип 5 — кусок прямого пути: JSON {path, start, frames, rate}, индекс — номер первого кадра
+//   тип 6 — слой поверх видео для кусков прямого пути: RGBA (длина 0 — убрать слой)
 //   тип 2 — звук PCM float32 с чередованием каналов (индекс — номер первого сэмпла)
 //   тип 3 — конец
 // stdout: строки «ready», «done <байт>»; ошибки — в stderr, код выхода ≠ 0.
@@ -56,6 +57,29 @@ if let src = opts["proxy-in"] {
     let size = (try? FileManager.default.attributesOfItem(atPath: dst.path)[.size] as? Int) ?? 0
     print("done \(size)")
     fflush(stdout)
+    exit(0)
+}
+
+// jcenc --probe-in <файл>: «probe <ширина> <высота> <1 — без поворота>» — годится ли файл для прямого пути
+if let src = opts["probe-in"] {
+    let asset = AVURLAsset(url: URL(fileURLWithPath: src))
+    let sem = DispatchSemaphore(value: 0)
+    var line = "probe 0 0 0"
+    Task {
+        if let t = try? await asset.loadTracks(withMediaType: .video).first,
+           let (size, tr, fmts) = try? await t.load(.naturalSize, .preferredTransform, .formatDescriptions) {
+            // HDR (HLG/PQ) и 10 бит идут обычным путём: прямой путь пишет 8-бит SDR
+            let hdr = fmts.contains { f in
+                let tf = CMFormatDescriptionGetExtension(f, extensionKey: kCMFormatDescriptionExtension_TransferFunction) as? String
+                return tf == (kCVImageBufferTransferFunction_ITU_R_2100_HLG as String) || tf == (kCVImageBufferTransferFunction_SMPTE_ST_2084_PQ as String)
+            }
+            // размер кадра в файле, пригодность (не HDR) и поворот: a b c d tx ty
+            line = "probe \(Int(size.width)) \(Int(size.height)) \(hdr ? 0 : 1) \(tr.a) \(tr.b) \(tr.c) \(tr.d) \(tr.tx) \(tr.ty)"
+        }
+        sem.signal()
+    }
+    sem.wait()
+    print(line)
     exit(0)
 }
 
@@ -255,35 +279,312 @@ func appendAudio(_ data: UnsafeRawBufferPointer, firstSample: Int) {
     }
 }
 
+/** Закодировать кадр с номером index (флаг 1 — ключевой). */
+func encode(_ pb: CVPixelBuffer, index: Int, key: Bool) {
+    let pts = CMTime(value: CMTimeValue(Int64(index) * fpsDen), timescale: fpsNum)
+    let dur = CMTime(value: CMTimeValue(fpsDen), timescale: fpsNum)
+    let props: CFDictionary? = key ? [kVTEncodeFrameOptionKey_ForceKeyFrame: true] as CFDictionary : nil
+    let s = VTCompressionSessionEncodeFrame(vt, imageBuffer: pb, presentationTimeStamp: pts, duration: dur,
+                                            frameProperties: props, infoFlagsOut: nil) { status, _, sample in
+        handleEncoded(status, sample)
+    }
+    if s != noErr { fail("кадр \(index) не закодирован (\(s))") }
+    frames += 1
+    if !started {
+        // формат дорожки известен только после первого закодированного кадра
+        VTCompressionSessionCompleteFrames(vt, untilPresentationTimeStamp: .invalid)
+        writerQueue.sync {
+            guard let first = pendingVideo.first, let fmt = CMSampleBufferGetFormatDescription(first) else { return }
+            startWriting(format: fmt)
+            for smp in pendingVideo { waitReady(videoInput!); _ = videoInput!.append(smp) }
+            pendingVideo.removeAll()
+            if let a = audioInput { for smp in pendingAudio { waitReady(a); _ = a.append(smp) } }
+            pendingAudio.removeAll()
+        }
+    }
+    if let e = writeError { fail(e) }
+}
+
+// ---------------------------------------------------------------- прямой путь (умный рендер)
+// Кусок таймлайна, где в кадре только одно видео без эффектов: исходник читается и кодируется здесь же,
+// без сборки кадра в окне. Кадры декодируются аппаратно сразу в YUV 4:2:0 — без пересчёта цвета через RGB.
+
+var transfer: VTPixelTransferSession?
+func transferSession() -> VTPixelTransferSession {
+    if transfer == nil { VTPixelTransferSessionCreate(allocator: nil, pixelTransferSessionOut: &transfer) }
+    return transfer!
+}
+
+/// Обработка кадра источника (та же математика, что в окне программы): цветовая матрица 3×4 (RGB, сдвиг в долях 0..1),
+/// таблицы на канал, размытие (3 прохода box blur ≈ гаусс).
+struct Op: Decodable { let k: String; let m: [Double]?; let r: [UInt8]?; let g: [UInt8]?; let b: [UInt8]?; let radius: Int? }
+
+/// Кусок прямого пути. Необязательные поля по кадрам (массив длины 1 — одно значение на весь кусок):
+/// alpha — непрозрачность над чёрным, xf — аффинное отображение пикселей исходника в кадр (a b c d tx ty),
+/// crop — используемая часть исходника (x y w h, пиксели).
+struct Segment: Decodable {
+    let path: String; let start: Double; let frames: Int; let rate: Double?
+    let ops: [Op]?; let alpha: [Double]?; let xf: [[Double]]?; let crop: [[Double]]?
+    /// второй источник поверх (кроссфейд): те же поля, кадры читаются вторым читателем
+    let b: [Segment]?
+    func at<T>(_ a: [T]?, _ j: Int) -> T? { guard let a, !a.isEmpty else { return nil }; return a[min(j, a.count - 1)] }
+}
+
+/// Открытое чтение исходника: следующий кусок того же файла, идущий подряд, продолжает его без перемотки.
+final class SourceReader {
+    let path: String
+    let reader: AVAssetReader
+    let out: AVAssetReaderTrackOutput
+    var cur: CMSampleBuffer?
+    var next: CMSampleBuffer?
+    var lastTs = -1.0
+    init(path: String, from: Double) {
+        self.path = path
+        let asset = AVURLAsset(url: URL(fileURLWithPath: path))
+        let sem = DispatchSemaphore(value: 0)
+        var track: AVAssetTrack?
+        Task {
+            track = try? await asset.loadTracks(withMediaType: .video).first
+            sem.signal()
+        }
+        sem.wait()
+        guard let track, let reader = try? AVAssetReader(asset: asset) else { fail("прямой путь: исходник не читается") }
+        reader.timeRange = CMTimeRange(start: CMTime(seconds: max(0, from - 0.5), preferredTimescale: 600_000), duration: .positiveInfinity)
+        let out = AVAssetReaderTrackOutput(track: track, outputSettings: [
+            kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange,
+            kCVPixelBufferIOSurfacePropertiesKey as String: [:] as [String: Any],
+        ])
+        out.alwaysCopiesSampleData = false
+        guard reader.canAdd(out) else { fail("прямой путь: дорожка не читается") }
+        reader.add(out)
+        guard reader.startReading() else { fail("прямой путь: \(reader.error?.localizedDescription ?? "")") }
+        self.reader = reader
+        self.out = out
+        next = out.copyNextSampleBuffer()
+    }
+    /// Кадр исходника для времени ts (последний с временем ≤ ts).
+    func frame(at ts: Double) -> CVPixelBuffer {
+        while let n = next, CMSampleBufferGetPresentationTimeStamp(n).seconds <= ts + 1e-4 {
+            cur = n
+            next = out.copyNextSampleBuffer()
+        }
+        if cur == nil { cur = next }
+        lastTs = ts
+        guard let smp = cur, let img = CMSampleBufferGetImageBuffer(smp) else { fail("прямой путь: нет кадра на \(ts) с") }
+        return img
+    }
+}
+var sources: [SourceReader?] = [nil, nil] // 0 — основной источник, 1 — второй (кроссфейд)
+
+/// Слой поверх видео (титры, логотипы, картинки): BGRA с premultiplied alpha; nil — слоя нет.
+var overlay: CVPixelBuffer?
+
+// ---------------------------------------------------------------- обработка кадра на векторных инструкциях
+
+var srcPools: [String: CVPixelBufferPool] = [:]
+func bgraBuffer(_ w: Int, _ h: Int) -> CVPixelBuffer {
+    if w == width && h == height {
+        var pb: CVPixelBuffer?
+        CVPixelBufferPoolCreatePixelBuffer(nil, bgraPool, &pb)
+        return pb!
+    }
+    let key = "\(w)x\(h)"
+    if srcPools[key] == nil {
+        var pool: CVPixelBufferPool?
+        CVPixelBufferPoolCreate(nil, nil, [kCVPixelBufferPixelFormatTypeKey: kCVPixelFormatType_32BGRA, kCVPixelBufferWidthKey: w,
+                                           kCVPixelBufferHeightKey: h, kCVPixelBufferIOSurfacePropertiesKey: [:] as [String: Any]] as CFDictionary, &pool)
+        srcPools[key] = pool
+    }
+    var pb: CVPixelBuffer?
+    CVPixelBufferPoolCreatePixelBuffer(nil, srcPools[key]!, &pb)
+    return pb!
+}
+func vbuf(_ pb: CVPixelBuffer) -> vImage_Buffer {
+    vImage_Buffer(data: CVPixelBufferGetBaseAddress(pb), height: vImagePixelCount(CVPixelBufferGetHeight(pb)),
+                  width: vImagePixelCount(CVPixelBufferGetWidth(pb)), rowBytes: CVPixelBufferGetBytesPerRow(pb))
+}
+var scratch: CVPixelBuffer?
+
+/// Цветовая матрица 3×4 (RGB) → матрица vImage для BGRA в памяти.
+func applyMatrix(_ buf: inout vImage_Buffer, _ m: [Double], alpha: Double = 1) {
+    let maxc = (m.enumerated().filter { $0.offset % 4 != 3 }.map { abs($0.element) }.max() ?? 1)
+    var divisor: Int32 = 4096
+    while Double(divisor) * maxc > 32000 && divisor > 16 { divisor /= 2 }
+    let d = Double(divisor)
+    var mat = [Int16](repeating: 0, count: 16)
+    // индексы каналов в памяти BGRA: R=2, G=1, B=0, A=3; mat[источник*4 + приёмник]
+    let ch = [2, 1, 0] // строки m: R, G, B; столбцы m: r, g, b
+    for row in 0..<3 { for col in 0..<3 { mat[ch[col] * 4 + ch[row]] = Int16((m[row * 4 + col] * d).rounded()) } }
+    mat[3 * 4 + 3] = Int16((Double(divisor) * alpha).rounded())
+    var bias = [Int32](repeating: 0, count: 4)
+    for row in 0..<3 { bias[ch[row]] = Int32((m[row * 4 + 3] * 255 * d).rounded()) }
+    vImageMatrixMultiply_ARGB8888(&buf, &buf, &mat, divisor, nil, &bias, vImage_Flags(kvImageNoFlags))
+}
+
+/// Обработка исходного кадра: движение/обрезка, эффекты, непрозрачность над чёрным → BGRA размера проекта.
+func processFrame(_ img: CVPixelBuffer, _ seg: Segment, _ j: Int) -> CVPixelBuffer {
+    let sw = CVPixelBufferGetWidth(img), sh = CVPixelBufferGetHeight(img)
+    let out = bgraBuffer(width, height)
+    if let xf = seg.at(seg.xf, j) {
+        // исходник в BGRA, затем аффинное отображение в кадр с прозрачным фоном (как drawImage с трансформацией)
+        let src = bgraBuffer(sw, sh)
+        guard VTPixelTransferSessionTransferImage(transferSession(), from: img, to: src) == noErr else { fail("обработка: перевод в RGB") }
+        CVPixelBufferLockBaseAddress(src, .readOnly)
+        CVPixelBufferLockBaseAddress(out, [])
+        var sb = vbuf(src)
+        var cx = 0.0, cy = 0.0
+        if let c = seg.at(seg.crop, j) {
+            // обрезка: используем только часть исходника, сдвигая начало буфера
+            let x0 = max(0, min(sw - 1, Int(c[0].rounded()))), y0 = max(0, min(sh - 1, Int(c[1].rounded())))
+            let w0 = max(1, min(sw - x0, Int(c[2].rounded()))), h0 = max(1, min(sh - y0, Int(c[3].rounded())))
+            sb.data = sb.data.advanced(by: y0 * sb.rowBytes + x0 * 4)
+            sb.width = vImagePixelCount(w0)
+            sb.height = vImagePixelCount(h0)
+            cx = Double(x0); cy = Double(y0)
+        }
+        var db = vbuf(out)
+        // xf отображает пиксели исходника (с учётом обрезки) в кадр; ось Y у программы — вниз, у vImage — вверх:
+        // переводим отображение в систему vImage (отражение по Y у исходника и у кадра)
+        let a0 = xf[0], b0 = xf[1], c0 = xf[2], d0 = xf[3]
+        let tx0 = xf[4] + a0 * cx + c0 * cy, ty0 = xf[5] + b0 * cx + d0 * cy
+        let hs = Double(sb.height), hd = Double(height)
+        var t = vImage_AffineTransform_Double(a: a0, b: -b0, c: -c0, d: d0, tx: tx0 + c0 * hs, ty: hd - (ty0 + d0 * hs))
+        var bg: [UInt8] = [0, 0, 0, 0]
+        vImageAffineWarpD_ARGB8888(&sb, &db, nil, &t, &bg, vImage_Flags(kvImageBackgroundColorFill | kvImageHighQualityResampling))
+        CVPixelBufferUnlockBaseAddress(src, .readOnly)
+    } else {
+        guard VTPixelTransferSessionTransferImage(transferSession(), from: img, to: out) == noErr else { fail("обработка: перевод в RGB") }
+        CVPixelBufferLockBaseAddress(out, [])
+    }
+    var b = vbuf(out)
+    for op in seg.ops ?? [] {
+        switch op.k {
+        case "matrix":
+            if let m = op.m { applyMatrix(&b, m) }
+        case "lut":
+            guard let r = op.r, let g = op.g, let bl = op.b else { break }
+            let ident = (0..<256).map { UInt8($0) }
+            // позиции в памяти BGRA: 0 — B, 1 — G, 2 — R, 3 — A
+            vImageTableLookUp_ARGB8888(&b, &b, bl, g, r, ident, vImage_Flags(kvImageNoFlags))
+        case "blur":
+            let rad = op.radius ?? 0
+            if rad < 1 { break }
+            if scratch == nil || CVPixelBufferGetWidth(scratch!) != width { scratch = bgraBuffer(width, height) }
+            CVPixelBufferLockBaseAddress(scratch!, [])
+            var tmp = vbuf(scratch!)
+            let k = UInt32(2 * rad + 1)
+            for _ in 0..<3 {
+                vImageBoxConvolve_ARGB8888(&b, &tmp, nil, 0, 0, k, k, nil, vImage_Flags(kvImageEdgeExtend))
+                vImageCopyBuffer(&tmp, &b, 4, vImage_Flags(kvImageNoFlags))
+            }
+            CVPixelBufferUnlockBaseAddress(scratch!, [])
+        default:
+            break
+        }
+    }
+    // прозрачность пикселя и непрозрачность события над чёрным фоном
+    vImagePremultiplyData_RGBA8888(&b, &b, vImage_Flags(kvImageNoFlags))
+    if let a = seg.at(seg.alpha, j), a < 0.9999 { applyMatrix(&b, [a, 0, 0, 0, 0, a, 0, 0, 0, 0, a, 0], alpha: a) }
+    CVPixelBufferUnlockBaseAddress(out, [])
+    return out
+}
+
+/// Наложить слой поверх (premultiplied BGRA) на кадр BGRA.
+func blendOverlay(_ dst: CVPixelBuffer) {
+    guard let ov = overlay else { return }
+    CVPixelBufferLockBaseAddress(dst, [])
+    CVPixelBufferLockBaseAddress(ov, .readOnly)
+    var top = vbuf(ov)
+    var bot = vbuf(dst)
+    vImagePremultipliedAlphaBlend_BGRA8888(&top, &bot, &bot, vImage_Flags(kvImageNoFlags))
+    CVPixelBufferUnlockBaseAddress(ov, .readOnly)
+    CVPixelBufferUnlockBaseAddress(dst, [])
+}
+
+/// Кадр исходника + слой поверх → буфер для кодера.
+func composeFrame(_ img: CVPixelBuffer) -> CVPixelBuffer {
+    let sameSize = CVPixelBufferGetWidth(img) == width && CVPixelBufferGetHeight(img) == height
+    guard let ov = overlay else {
+        if sameSize { return img }
+        // другой размер — аппаратное масштабирование в размер проекта
+        guard let pool = VTCompressionSessionGetPixelBufferPool(vt) else { fail("нет пула кадров") }
+        var dst: CVPixelBuffer?
+        CVPixelBufferPoolCreatePixelBuffer(nil, pool, &dst)
+        guard let dst, VTPixelTransferSessionTransferImage(transferSession(), from: img, to: dst) == noErr else { fail("прямой путь: масштабирование") }
+        return dst
+    }
+    // со слоем: кадр в BGRA (с масштабированием), затем наложение слоя на векторных инструкциях
+    var dst: CVPixelBuffer?
+    CVPixelBufferPoolCreatePixelBuffer(nil, bgraPool, &dst)
+    guard let dst, VTPixelTransferSessionTransferImage(transferSession(), from: img, to: dst) == noErr else { fail("прямой путь: перевод кадра в RGB") }
+    CVPixelBufferLockBaseAddress(dst, [])
+    CVPixelBufferLockBaseAddress(ov, .readOnly)
+    var top = vImage_Buffer(data: CVPixelBufferGetBaseAddress(ov), height: vImagePixelCount(height), width: vImagePixelCount(width), rowBytes: CVPixelBufferGetBytesPerRow(ov))
+    var bot = vImage_Buffer(data: CVPixelBufferGetBaseAddress(dst), height: vImagePixelCount(height), width: vImagePixelCount(width), rowBytes: CVPixelBufferGetBytesPerRow(dst))
+    vImagePremultipliedAlphaBlend_BGRA8888(&top, &bot, &bot, vImage_Flags(kvImageNoFlags))
+    CVPixelBufferUnlockBaseAddress(ov, .readOnly)
+    CVPixelBufferUnlockBaseAddress(dst, [])
+    return dst
+}
+
+/// Читатель источника для роли (0/1): кусок, идущий подряд в том же файле, продолжает чтение без перемотки.
+func reader(_ role: Int, _ seg: Segment) -> SourceReader {
+    let step = (seg.rate ?? 1) / fps
+    if let s = sources[role], s.path == seg.path, s.lastTs >= 0, abs(seg.start - (s.lastTs + step)) < step * 0.5 + 1e-4 { return s }
+    sources[role]?.reader.cancelReading()
+    let r = SourceReader(path: seg.path, from: seg.start)
+    sources[role] = r
+    return r
+}
+
+func needsProcessing(_ seg: Segment) -> Bool {
+    seg.ops?.isEmpty == false || seg.xf != nil || (seg.alpha?.contains { $0 < 0.9999 } ?? false) || seg.b != nil
+}
+
+func directSegment(_ seg: Segment, firstIndex: Int, key: Bool) {
+    let step = (seg.rate ?? 1) / fps
+    let src = reader(0, seg)
+    let top = seg.b?.first
+    let srcB = top.map { reader(1, $0) }
+    let processed = needsProcessing(seg)
+    for j in 0..<seg.frames {
+        let img = src.frame(at: seg.start + Double(j) * step)
+        if processed {
+            let pb = processFrame(img, seg, j)
+            if let top, let srcB {
+                // кроссфейд: второй источник со своей непрозрачностью поверх первого
+                let imgB = srcB.frame(at: top.start + Double(j) * (top.rate ?? 1) / fps)
+                let pbB = processFrame(imgB, top, j)
+                CVPixelBufferLockBaseAddress(pb, [])
+                CVPixelBufferLockBaseAddress(pbB, .readOnly)
+                var t = vbuf(pbB)
+                var d = vbuf(pb)
+                vImagePremultipliedAlphaBlend_BGRA8888(&t, &d, &d, vImage_Flags(kvImageNoFlags))
+                CVPixelBufferUnlockBaseAddress(pbB, .readOnly)
+                CVPixelBufferUnlockBaseAddress(pb, [])
+            }
+            blendOverlay(pb)
+            // кадр над чёрным фоном непрозрачен: альфа-канал — 255, чтобы кодер не учитывал её второй раз
+            CVPixelBufferLockBaseAddress(pb, [])
+            var ob = vbuf(pb)
+            vImageOverwriteChannelsWithScalar_ARGB8888(255, &ob, &ob, 0x1, vImage_Flags(kvImageNoFlags))
+            CVPixelBufferUnlockBaseAddress(pb, [])
+            encode(pb, index: firstIndex + j, key: key && j == 0)
+        } else {
+            encode(composeFrame(img), index: firstIndex + j, key: key && j == 0)
+        }
+    }
+    if top == nil { sources[1]?.reader.cancelReading(); sources[1] = nil }
+}
+
 loop: while readExact(&header, 10) {
     let type = header[0], flags = header[1]
     let index = Int(UInt32(header[2]) | UInt32(header[3]) << 8 | UInt32(header[4]) << 16 | UInt32(header[5]) << 24)
     let len = Int(UInt32(header[6]) | UInt32(header[7]) << 8 | UInt32(header[8]) << 16 | UInt32(header[9]) << 24)
     switch type {
-    case 1, 4:
-        var pb: CVPixelBuffer?
-        if type == 4 {
-            // NV12 (YUV 4:2:0 BT.709, видеодиапазон) — родной формат аппаратного кодера, без конвертации
-            guard len == width * height * 3 / 2, readExact(&rgba, len) else { fail("неверный размер кадра NV12 \(len)") }
-            guard let pool = VTCompressionSessionGetPixelBufferPool(vt) else { fail("нет пула кадров") }
-            CVPixelBufferPoolCreatePixelBuffer(nil, pool, &pb)
-            guard let pb else { fail("нет кадрового буфера") }
-            CVPixelBufferLockBaseAddress(pb, [])
-            rgba.withUnsafeBytes { src in
-                for plane in 0..<2 {
-                    let rows = plane == 0 ? height : height / 2
-                    let dst = CVPixelBufferGetBaseAddressOfPlane(pb, plane)!
-                    let stride = CVPixelBufferGetBytesPerRowOfPlane(pb, plane)
-                    let off = plane == 0 ? 0 : width * height
-                    for r in 0..<rows { memcpy(dst + r * stride, src.baseAddress! + off + r * width, width) }
-                }
-            }
-            CVPixelBufferUnlockBaseAddress(pb, [])
-            CVBufferSetAttachment(pb, kCVImageBufferYCbCrMatrixKey, kCVImageBufferYCbCrMatrix_ITU_R_709_2, .shouldPropagate)
-            CVBufferSetAttachment(pb, kCVImageBufferColorPrimariesKey, kCVImageBufferColorPrimaries_ITU_R_709_2, .shouldPropagate)
-            CVBufferSetAttachment(pb, kCVImageBufferTransferFunctionKey, kCVImageBufferTransferFunction_ITU_R_709_2, .shouldPropagate)
-        } else {
+    case 1:
         guard len == frameBytes, readExact(&rgba, len) else { fail("неверный размер кадра \(len)") }
+        var pb: CVPixelBuffer?
         CVPixelBufferPoolCreatePixelBuffer(nil, bgraPool, &pb)
         guard let pb else { fail("нет кадрового буфера") }
         CVPixelBufferLockBaseAddress(pb, [])
@@ -296,30 +597,30 @@ loop: while readExact(&header, 10) {
             vImagePermuteChannels_ARGB8888(&s, &d, map, vImage_Flags(kvImageNoFlags))
         }
         CVPixelBufferUnlockBaseAddress(pb, [])
+        encode(pb, index: index, key: (flags & 1) != 0)
+    case 6:
+        // слой поверх видео для следующих кусков прямого пути: RGBA ширина×высота; длина 0 — убрать слой
+        if len == 0 { overlay = nil; break }
+        guard len == frameBytes, readExact(&rgba, len) else { fail("неверный размер слоя \(len)") }
+        var pb: CVPixelBuffer?
+        CVPixelBufferCreate(nil, width, height, kCVPixelFormatType_32BGRA, nil, &pb)
+        guard let pb else { fail("нет буфера слоя") }
+        CVPixelBufferLockBaseAddress(pb, [])
+        rgba.withUnsafeMutableBytes { src in
+            var sbuf = vImage_Buffer(data: src.baseAddress, height: vImagePixelCount(height), width: vImagePixelCount(width), rowBytes: width * 4)
+            vImagePremultiplyData_RGBA8888(&sbuf, &sbuf, vImage_Flags(kvImageNoFlags))
+            var d = vImage_Buffer(data: CVPixelBufferGetBaseAddress(pb), height: vImagePixelCount(height), width: vImagePixelCount(width),
+                                  rowBytes: CVPixelBufferGetBytesPerRow(pb))
+            let map: [UInt8] = [2, 1, 0, 3]
+            vImagePermuteChannels_ARGB8888(&sbuf, &d, map, vImage_Flags(kvImageNoFlags))
         }
-        guard let pb else { fail("нет кадра") }
-        let pts = CMTime(value: CMTimeValue(Int64(index) * fpsDen), timescale: fpsNum)
-        let dur = CMTime(value: CMTimeValue(fpsDen), timescale: fpsNum)
-        let props: CFDictionary? = (flags & 1) != 0 ? [kVTEncodeFrameOptionKey_ForceKeyFrame: true] as CFDictionary : nil
-        let s = VTCompressionSessionEncodeFrame(vt, imageBuffer: pb, presentationTimeStamp: pts, duration: dur,
-                                                frameProperties: props, infoFlagsOut: nil) { status, _, sample in
-            handleEncoded(status, sample)
-        }
-        if s != noErr { fail("кадр \(index) не закодирован (\(s))") }
-        frames += 1
-        if !started {
-            // формат дорожки известен только после первого закодированного кадра
-            VTCompressionSessionCompleteFrames(vt, untilPresentationTimeStamp: .invalid)
-            writerQueue.sync {
-                guard let first = pendingVideo.first, let fmt = CMSampleBufferGetFormatDescription(first) else { return }
-                startWriting(format: fmt)
-                for smp in pendingVideo { waitReady(videoInput!); _ = videoInput!.append(smp) }
-                pendingVideo.removeAll()
-                if let a = audioInput { for smp in pendingAudio { waitReady(a); _ = a.append(smp) } }
-                pendingAudio.removeAll()
-            }
-        }
-        if let e = writeError { fail(e) }
+        CVPixelBufferUnlockBaseAddress(pb, [])
+        overlay = pb
+    case 5:
+        // кусок прямого пути: JSON {path, start, frames, rate}
+        var buf = [UInt8](repeating: 0, count: len)
+        guard readExact(&buf, len), let seg = try? JSONDecoder().decode(Segment.self, from: Data(buf)) else { fail("неверный кусок прямого пути") }
+        directSegment(seg, firstIndex: index, key: (flags & 1) != 0)
     case 2:
         var buf = [UInt8](repeating: 0, count: len)
         guard readExact(&buf, len) else { fail("обрыв звука") }

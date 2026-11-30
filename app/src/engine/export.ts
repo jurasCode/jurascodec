@@ -19,12 +19,13 @@ import {
   canEncodeVideo,
   type VideoSample,
 } from 'mediabunny'
-import { envAt } from '@/lib/automation'
+import { envAt, hasMask, IDENTITY, isIdentity, motionAt } from '@/lib/automation'
+import { nativeOps, type NativeOp } from '@/lib/pixelfx'
 import { effectiveFades, fadeProgress } from '@/lib/fades'
 import { flatDoc } from '@/lib/flatten'
 import { buildChain } from '@/lib/audiofx'
 import { rateOf, mediaById, projectEnd, useEditor } from '@/store/editor'
-import type { TLEvent } from '@/store/types'
+import type { Motion, TLEvent, Track } from '@/store/types'
 import { player, type FrameSource } from './player'
 
 export type ExportPreset = 'jurascodec' | 'h264' | 'hevc' | 'prores' | 'proreshq' | 'av1' | 'vp9'
@@ -38,6 +39,8 @@ export interface ExportOptions {
   audio: boolean
   onProgress: (p: number, frame: number, total: number) => void
   signal: AbortSignal
+  /** умный рендер jurasCodec: куски без обработки — прямо из исходника (по умолчанию включён) */
+  direct?: boolean
 }
 
 /** native — кодек нативного кодировщика (jcenc): запись сразу в файл, минуя движок окна. */
@@ -90,6 +93,7 @@ class EventFrames {
   private next: VideoSample | null = null
   private done = false
   private input: Input | null = null
+  private rot: OffscreenCanvas | null = null
 
   private e: TLEvent
   private proxy: boolean
@@ -122,7 +126,16 @@ class EventFrames {
       this.next = this.done ? null : await this.pull()
     }
     if (!this.cur) return null
-    return { src: this.cur.toCanvasImageSource(), w: this.cur.displayWidth, h: this.cur.displayHeight }
+    const c = this.cur
+    if (c.rotation || c.flip) {
+      // кадр с поворотом (видео с телефона): toCanvasImageSource отдаёт его без поворота — разворачиваем сами
+      if (!this.rot || this.rot.width !== c.displayWidth || this.rot.height !== c.displayHeight)
+        this.rot = new OffscreenCanvas(c.displayWidth, c.displayHeight)
+      const g = this.rot.getContext('2d')!
+      c.draw(g, 0, 0, c.displayWidth, c.displayHeight)
+      return { src: this.rot, w: c.displayWidth, h: c.displayHeight }
+    }
+    return { src: c.toCanvasImageSource(), w: c.displayWidth, h: c.displayHeight }
   }
 
   private async pull() {
@@ -273,9 +286,10 @@ export async function exportProject(o: ExportOptions): Promise<Blob> {
 }
 
 /** Декодеры кадров для видеособытий диапазона (последовательное чтение исходников). */
-export async function openFrameSources(start: number, end: number, proxy = false) {
+export async function openFrameSources(start: number, end: number, proxy = false, need?: Set<string>) {
   const frames = new Map<string, EventFrames>()
   for (const e of flatDoc(useEditor.getState().doc).events) {
+    if (need && !need.has(e.id)) continue
     const m = mediaById(e.mediaId)
     if (e.kind !== 'video' || m?.kind !== 'video' || e.start >= end || e.start + e.length <= start) continue
     const f = new EventFrames(e, proxy)
@@ -290,7 +304,7 @@ export async function openFrameSources(start: number, end: number, proxy = false
 }
 
 /** Отрисовать кадр таймлайна в момент t в canvas размера W×H. */
-export async function renderFrame(canvas: HTMLCanvasElement, frames: Map<string, EventFrames>, t: number, W: number, H: number) {
+export async function renderFrame(canvas: HTMLCanvasElement, frames: Map<string, EventFrames>, t: number, W: number, H: number, extra: { transparent?: boolean; skip?: Set<string> } = {}) {
   const events = flatDoc(useEditor.getState().doc).events
   const sources = new Map<string, FrameSource>()
   for (const [id, f] of frames) {
@@ -299,7 +313,7 @@ export async function renderFrame(canvas: HTMLCanvasElement, frames: Map<string,
     const fr = await f.frameAt(e.offset + (t - e.start) * rateOf(e))
     if (fr) sources.set(id, fr)
   }
-  player.render(canvas, { time: t, sources, size: { w: W, h: H } })
+  player.render(canvas, { time: t, sources, size: { w: W, h: H }, ...extra })
 }
 
 // ---------------------------------------------------------------- jurasCodec (бета)
@@ -321,6 +335,219 @@ function fpsFraction(fps: number): [number, number] {
  * аппаратный HEVC в режиме постоянного качества с потолком битрейта, ключевые кадры на склейках,
  * B-кадры, цвет BT.709, звук AAC 256 кбит/с, MP4 с быстрым стартом. Запись сразу в файл outPath.
  */
+/** Источник нижнего слоя куска: файл, время, обработка (эффекты — на весь кусок; остальное — по кадрам). */
+interface DirectLayer {
+  id: string
+  path: string
+  start: number
+  rate: number
+  ops: NativeOp[]
+  alpha: number[]
+  xf: number[][]
+  crop: number[][]
+  plain: boolean[] // кадр ложится в проект без движения, обрезки, поворота и вписывания — достаточно масштабирования
+}
+
+/** Кусок прямого пути: кадры [first, first+frames); слои снизу (1 или 2 — кроссфейд); overlay — ключ слоя поверх. */
+interface DirectSeg {
+  first: number
+  frames: number
+  key: string
+  layers: DirectLayer[]
+  overlay: string | null
+}
+
+interface Probe {
+  w: number
+  h: number
+  T: DOMMatrix // поворот кадра файла (видео с телефона) → изображение, как его показывают
+  dw: number
+  dh: number
+}
+
+/**
+ * Умный рендер: какие кадры можно отдать кодировщику прямо из исходников. Нижняя дорожка кадра — одно видео из файла
+ * или два (кроссфейд); кодировщик сам повторяет их обработку: эффекты, цветокоррекцию, Pan/Crop, обрезку, поворот кадра
+ * с телефона, фейды и прозрачность. Всё, что выше (титры, логотипы, картинки, видео в обычном режиме наложения), рисуется
+ * отдельным прозрачным слоем; неизменный слой (статичный титр) рисуется один раз на кусок.
+ */
+export async function planDirect(start: number, total: number, fps: number, W: number, H: number): Promise<{ segs: DirectSeg[]; slowIds: Set<string> }> {
+  const { invoke } = await import('@tauri-apps/api/core')
+  const s = useEditor.getState()
+  const doc = flatDoc(s.doc)
+  const vtracks = doc.tracks.filter((t) => t.kind === 'video')
+  const solo = vtracks.some((t) => t.solo)
+  const live = vtracks.filter((t) => !t.mute && (!solo || t.solo))
+  const trackOf = new Map(live.map((t) => [t.id, t]))
+  const order = new Map(live.map((t, i) => [t.id, i])) // 0 — верхняя дорожка
+  const vevents = doc.events.filter((e) => e.kind === 'video' && !e.mute && trackOf.has(e.trackId))
+  const byTrack = new Map<string, TLEvent[]>()
+  for (const e of doc.events) byTrack.set(e.trackId, [...(byTrack.get(e.trackId) ?? []), e])
+  const probes = new Map<string, Probe | null>()
+  /** Размер и поворот кадра исходника, если он годится для прямого пути (не HDR). */
+  const probe = async (mediaId: string) => {
+    if (probes.has(mediaId)) return probes.get(mediaId)!
+    const m = mediaById(mediaId)
+    let ok: Probe | null = null
+    if (m?.kind === 'video' && m.path && m.status === 'ready') {
+      const r = await invoke<[number, number, boolean, number[]]>('jc_probe', { path: m.path }).catch(() => null)
+      if (r && r[2] && r[0] > 0) {
+        const [a, b, c, d, tx, ty] = r[3]
+        const T = new DOMMatrix([a, b, c, d, tx, ty])
+        // изображение после поворота: прямоугольник кадра, сдвинутый в начало координат
+        const pts = [new DOMPoint(0, 0), new DOMPoint(r[0], 0), new DOMPoint(0, r[1]), new DOMPoint(r[0], r[1])].map((p) => p.matrixTransform(T))
+        const minX = Math.min(...pts.map((p) => p.x))
+        const minY = Math.min(...pts.map((p) => p.y))
+        const N = new DOMMatrix().translate(-minX, -minY).multiply(T)
+        ok = { w: r[0], h: r[1], T: N, dw: Math.round(Math.max(...pts.map((p) => p.x)) - minX), dh: Math.round(Math.max(...pts.map((p) => p.y)) - minY) }
+      }
+    }
+    probes.set(mediaId, ok)
+    return ok
+  }
+  const opsCache = new Map<string, NativeOp[] | null>()
+  const opsOf = (e: TLEvent) => {
+    if (!opsCache.has(e.id)) opsCache.set(e.id, e.fx.length ? nativeOps(e.fx, W / s.project.width) : [])
+    return opsCache.get(e.id)!
+  }
+  /** Как кадр исходника ложится в кадр проекта: та же цепочка, что у drawContent (движение дорожки, Pan/Crop, вписывание, обрезка). */
+  const placement = (tr: Track, pc: Motion, pr: Probe) => {
+    const sw = pr.dw
+    const sh = pr.dh
+    const M = new DOMMatrix()
+    for (const m of [tr.motion ?? IDENTITY, pc])
+      if (!isIdentity(m))
+        M.translateSelf(W / 2 + m.x * W, H / 2 + m.y * H).rotateSelf(m.rotation).scaleSelf(m.scale).translateSelf(-W / 2, -H / 2)
+    const k = Math.min(W / sw, H / sh)
+    const cl = pc.cropL ?? 0
+    const ct = pc.cropT ?? 0
+    const cw = Math.max(0.01, 1 - cl - (pc.cropR ?? 0))
+    const ch = Math.max(0.01, 1 - ct - (pc.cropB ?? 0))
+    const dx = (W - sw * k) / 2 + cl * sw * k
+    const dy = (H - sh * k) / 2 + ct * sh * k
+    // пиксели файла → повёрнутое изображение → кадр проекта
+    const A = M.multiply(new DOMMatrix([k, 0, 0, k, dx - cl * sw * k, dy - ct * sh * k])).multiply(pr.T)
+    const cropped = cl > 0 || ct > 0 || cw < 1 || ch < 1
+    // обрезка задана в повёрнутом изображении — переводим её прямоугольник в пиксели файла
+    const inv = pr.T.inverse()
+    const q = [new DOMPoint(cl * sw, ct * sh), new DOMPoint((cl + cw) * sw, (ct + ch) * sh)].map((p) => p.matrixTransform(inv))
+    const crop = [Math.min(q[0].x, q[1].x), Math.min(q[0].y, q[1].y), Math.abs(q[1].x - q[0].x), Math.abs(q[1].y - q[0].y)]
+    const plainFit = M.isIdentity && pr.T.isIdentity && !cropped && Math.abs(sw / sh - W / H) < 0.005
+    return { xf: [A.a, A.b, A.c, A.d, A.e, A.f], crop, plainFit }
+  }
+  const fadeOf = (e: TLEvent, t: number) => fadeProgress(e, effectiveFades(e, byTrack.get(e.trackId) ?? [], s.autoCrossfade), t)
+  /** Всё, от чего зависит картинка слоя поверх в момент t; совпадение ключей — слой можно не перерисовывать. */
+  const layerKey = (e: TLEvent, t: number) => {
+    const tr = trackOf.get(e.trackId)!
+    const m = mediaById(e.mediaId)
+    const moving = (m && m.kind === 'video') || e.gen?.type === 'noise'
+    return JSON.stringify([e.id, fadeOf(e, t)[0].toFixed(4), motionAt(e.panCrop, t - e.start), tr.motion, tr.level * envAt(tr.levelEnv, t, 1), moving ? t.toFixed(4) : 0])
+  }
+  /** Нижний слой, если кодировщик может повторить его сам. */
+  const asLayer = async (e: TLEvent, t: number) => {
+    const tr = trackOf.get(e.trackId)!
+    const m = mediaById(e.mediaId)
+    const src = e.offset + (t - e.start) * rateOf(e)
+    const [p, ftype] = fadeOf(e, t)
+    const pc = motionAt(e.panCrop, t - e.start)
+    const ok =
+      !e.gen && !hasMask(pc) && (p >= 1 || ftype === 'fade' || ftype === 'dip') && (!tr.blend || tr.blend === 'normal') &&
+      !!m && src < m.duration - 0.5 / fps && opsOf(e) !== null
+    const pr = ok && e.mediaId ? await probe(e.mediaId) : null
+    if (!pr) return null
+    const fade = p >= 1 ? 1 : ftype === 'dip' ? Math.max(0, 2 * p - 1) : p
+    return { e, path: m!.path!, src, alpha: tr.level * envAt(tr.levelEnv, t, 1) * e.level * fade, ...placement(tr, pc, pr) }
+  }
+
+  const segs: DirectSeg[] = []
+  const slowIds = new Set<string>()
+  let cur: DirectSeg | null = null
+  for (let i = 0; i < total; i++) {
+    const t = start + i / fps
+    const vis = vevents.filter((e) => t >= e.start && t < e.start + e.length)
+    let frame: { layers: NonNullable<Awaited<ReturnType<typeof asLayer>>>[]; overlay: string | null } | null = null
+    if (vis.length) {
+      // нижняя дорожка кадра: её события в том же порядке, в каком их рисует окно (кроссфейд — два события)
+      const bottom = vis.reduce((a, e) => (order.get(e.trackId)! > order.get(a.trackId)! ? e : a)).trackId
+      const lows = vis.filter((e) => e.trackId === bottom)
+      const above = vis.filter((e) => e.trackId !== bottom).sort((a, b) => order.get(a.trackId)! - order.get(b.trackId)!)
+      const normal = above.every((e) => !trackOf.get(e.trackId)!.blend || trackOf.get(e.trackId)!.blend === 'normal')
+      if (lows.length <= 2 && normal) {
+        const layers = await Promise.all(lows.map((e) => asLayer(e, t)))
+        if (layers.every(Boolean)) frame = { layers: layers as NonNullable<(typeof layers)[number]>[], overlay: above.length ? above.map((e) => layerKey(e, t)).join('|') : null }
+      }
+      if (frame) for (const e of above) if (mediaById(e.mediaId)?.kind === 'video') slowIds.add(e.id)
+    }
+    const key = frame ? frame.layers.map((l) => l.e.id).join('+') : ''
+    const cont = frame && cur && cur.key === key && cur.first + cur.frames === i && cur.overlay === frame.overlay
+    if (cont) cur!.frames++
+    else {
+      if (cur) segs.push(cur)
+      cur = frame
+        ? {
+            first: i,
+            frames: 1,
+            key,
+            overlay: frame.overlay,
+            layers: frame.layers.map((l) => ({ id: l.e.id, path: l.path, start: l.src, rate: rateOf(l.e), ops: opsOf(l.e)!, alpha: [], xf: [], crop: [], plain: [] })),
+          }
+        : null
+    }
+    if (frame && cur)
+      frame.layers.forEach((l, k) => {
+        const L = cur!.layers[k]
+        L.alpha.push(l.alpha)
+        L.xf.push(l.xf)
+        L.crop.push(l.crop)
+        L.plain.push(l.plainFit)
+      })
+    if (!frame) for (const e of vis) slowIds.add(e.id)
+  }
+  if (cur) segs.push(cur)
+  // нижнее видео, которое прямым путём идёт совсем недолго, не стоит открытия файла — собирается обычным путём
+  const runLen = new Map<string, number>()
+  for (const g of segs) runLen.set(g.key, (runLen.get(g.key) ?? 0) + g.frames)
+  const short = (g: DirectSeg) => g.layers.length === 1 && runLen.get(g.key)! < 6
+  for (const g of segs)
+    if (short(g))
+      for (let i = g.first; i < g.first + g.frames; i++) {
+        const t = start + i / fps
+        for (const e of vevents) if (t >= e.start && t < e.start + e.length) slowIds.add(e.id)
+      }
+  return { segs: segs.filter((g) => !short(g)), slowIds }
+}
+
+/** Сообщение кодировщику для кадров [k, k+n) куска: значения по кадрам сжимаются до одного, если не меняются. */
+function segMessage(seg: DirectSeg, k: number, n: number, fps: number) {
+  const layerMsg = (L: DirectLayer) => {
+    const pack = <T,>(a: T[]) => {
+      const part = a.slice(k, k + n)
+      const same = part.every((v) => JSON.stringify(v) === JSON.stringify(part[0]))
+      return same ? part.slice(0, 1) : part
+    }
+    const alpha = pack(L.alpha)
+    return {
+      path: L.path,
+      start: L.start + (k / fps) * L.rate,
+      frames: n,
+      rate: L.rate,
+      ...(L.ops.length ? { ops: L.ops } : {}),
+      ...(alpha.length > 1 || alpha[0] < 0.9999 ? { alpha } : {}),
+      // движение, поворот или обрезка хотя бы в одном кадре — отображение передаётся для всех кадров куска
+      ...(L.plain.slice(k, k + n).every(Boolean) ? {} : { xf: pack(L.xf), crop: pack(L.crop) }),
+    }
+  }
+  const [a, b] = seg.layers
+  return { ...layerMsg(a), ...(b ? { b: [layerMsg(b)] } : {}) }
+}
+
+/** Сколько кадров последнего рендера jurasCodec прошло прямым путём (для отчёта). */
+export let directFrames = 0
+/** Сколько раз за рендер перерисовывался слой поверх видео. */
+export let overlayRenders = 0
+/** Замер обычного пути: мс на рендер кадра, чтение пикселей и ожидание передачи (для отчёта самотеста). */
+export const slowStats = { render: 0, read: 0, send: 0, n: 0 }
+
 export async function exportJurasCodec(o: ExportOptions, outPath: string): Promise<{ bytes: number; frames: number; mode: string }> {
   const { invoke } = await import('@tauri-apps/api/core')
   const s = useEditor.getState()
@@ -391,16 +618,55 @@ export async function exportJurasCodec(o: ExportOptions, outPath: string): Promi
   const canvas = document.createElement('canvas')
   canvas.width = W
   canvas.height = H
-  const ctx = canvas.getContext('2d', { willReadFrequently: true })!
-  const frames = await openFrameSources(start, end)
+  // холст на видеокарте: чтение кадра быстрее, чем у холста в памяти процессора (замер: 39 мс против 55 на 1080p)
+  const ctx = canvas.getContext('2d', { willReadFrequently: false })!
+  const plan = o.direct === false ? null : await planDirect(start, total, fps, W, H)
+  const segAt = new Map((plan?.segs ?? []).map((g) => [g.first, g]))
+  const frames = await openFrameSources(start, end, false, plan ? plan.slowIds : undefined)
+  directFrames = 0
+  overlayRenders = 0
+  let sentOverlay: string | null = null
   try {
     for (let i = 0; i < total; i++) {
       if (o.signal.aborted) throw new DOMException('Отменено', 'AbortError')
+      const seg = segAt.get(i)
+      if (seg) {
+        // слой поверх видео: перерисовывается и передаётся, только если изменился
+        if (seg.overlay !== sentOverlay) {
+          if (seg.overlay === null) await send(6, new Uint8Array(0), i)
+          else {
+            await renderFrame(canvas, frames, start + i / fps, W, H, { transparent: true, skip: new Set(seg.layers.map((l) => l.id)) })
+            await send(6, new Uint8Array(ctx.getImageData(0, 0, W, H).data.buffer), i)
+            overlayRenders++
+          }
+          sentOverlay = seg.overlay
+        }
+        // прямой путь: кодировщик сам читает исходник; длинные куски — частями по 20 с ради прогресса
+        const CHUNK = Math.round(fps * 20)
+        for (let k = 0; k < seg.frames; k += CHUNK) {
+          if (o.signal.aborted) throw new DOMException('Отменено', 'AbortError')
+          const n = Math.min(CHUNK, seg.frames - k)
+          await sendAudioUntil(Math.ceil(((i + k + n + fps) / fps) * project.sampleRate))
+          const json = new TextEncoder().encode(JSON.stringify(segMessage(seg, k, n, fps)))
+          await send(5, json, i + k, k === 0 && cuts.has(i) ? 1 : 0)
+          if ((i + k) % 5 === 0 || n > 1) o.onProgress((i + k + n) / total, i + k + n, total)
+        }
+        directFrames += seg.frames
+        i += seg.frames - 1
+        continue
+      }
+      const t0 = performance.now()
       await renderFrame(canvas, frames, start + i / fps, W, H)
+      const t1 = performance.now()
       // конвейер: следующие кадры рендерятся, пока предыдущие передаются и кодируются
       const data = new Uint8Array(ctx.getImageData(0, 0, W, H).data.buffer)
+      const t2 = performance.now()
       await sendAudioUntil(Math.ceil(((i + fps) / fps) * project.sampleRate))
       await send(1, data, i, cuts.has(i) ? 1 : 0)
+      slowStats.render += t1 - t0
+      slowStats.read += t2 - t1
+      slowStats.send += performance.now() - t2
+      slowStats.n++
       if (i % 5 === 0) o.onProgress(i / total, i, total)
     }
     await sendAudioUntil(Infinity)

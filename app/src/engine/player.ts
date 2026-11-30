@@ -63,6 +63,10 @@ export interface RenderOpts {
   size?: { w: number; h: number }
   /** Готовые кадры для событий (экспорт): событие → кадр. */
   sources?: Map<string, FrameSource>
+  /** Прозрачный фон вместо чёрного (слой поверх видео для умного рендера). */
+  transparent?: boolean
+  /** События, которые не рисовать (видео снизу, которое кодировщик берёт прямо из файла). */
+  skip?: Set<string>
 }
 
 function applyMotion(ctx: CanvasRenderingContext2D, m: Motion, W: number, H: number) {
@@ -442,7 +446,8 @@ class Player {
     ctx.globalAlpha = 1
     ctx.filter = 'none'
     ctx.fillStyle = '#000'
-    ctx.fillRect(0, 0, W, H)
+    if (opts.transparent) ctx.clearRect(0, 0, W, H)
+    else ctx.fillRect(0, 0, W, H)
 
     const t = opts.time ?? s.cursor
     const cached = !target && !s.multicamMode ? cachedFrame(t) : null
@@ -461,7 +466,7 @@ class Player {
       const evs = doc.events.filter((e) => e.trackId === tr.id)
       let cleared = false
       for (const e of evs as FlatEvent[]) {
-        if (e.mute || t < e.start || t >= e.start + e.length) continue
+        if (e.mute || t < e.start || t >= e.start + e.length || opts.skip?.has(e.id)) continue
         if (!e.cell) {
           // режим наложения дорожки на всё, что под ней
           ctx.globalCompositeOperation = compositeOp(tr.blend)

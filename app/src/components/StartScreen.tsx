@@ -91,7 +91,13 @@ function StartPanel() {
         }
       }
       if (extra.length)
-        setRecents((r) => [...r, ...extra].sort((a, b) => +new Date(b.modified) - +new Date(a.modified)))
+        setRecents((r) => {
+          // без повторов: эффект может выполниться дважды, а Spotlight — вернуть путь несколько раз
+          const seen = new Set<string>()
+          return [...r, ...extra]
+            .filter((x) => (seen.has(x.path) ? false : (seen.add(x.path), true)))
+            .sort((a, b) => +new Date(b.modified) - +new Date(a.modified))
+        })
     })
   }, [])
 
