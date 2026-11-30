@@ -404,6 +404,12 @@ export async function renderFrame(canvas: HTMLCanvasElement, frames: Map<string,
  * 1080p: 0,8 ≈ 39,3 дБ при 8 Мбит/с, 0,85 ≈ 39,7 дБ при 10,7 Мбит/с (H.264 High: 39,15 дБ при 11,7 Мбит/с).
  */
 const JC_QUALITY: Record<ExportQuality, number> = { low: 0.7, medium: 0.8, high: 0.85, 'very-high': 0.9 }
+/**
+ * jurasCodec: опорный кадр раз в 5 с и шкала качества на 0,01 выше. Замер на стенде (1080p, сложная сцена):
+ * «Высокое» — 6,06 Мбит/с и 47,0 дБ против 6,52 Мбит/с и 46,3 дБ при прежних настройках (меньше и лучше).
+ */
+const JC_GOP = 5
+const jcQuality = (preset: ExportPreset, q: ExportQuality) => JC_QUALITY[q] + (preset === 'jurascodec' ? 0.01 : 0)
 
 /** Кадровая частота как дробь: 29,97 → 30000/1001, 23,976 → 24000/1001. */
 function fpsFraction(fps: number): [number, number] {
@@ -665,7 +671,8 @@ export async function exportJurasCodec(o: ExportOptions, outPath: string): Promi
       fps_den: fpsDen,
       codec: PRESETS[o.preset].native ?? 'hevc',
       rate_mode: PRESETS[o.preset].rateMode ?? 'quality',
-      quality: JC_QUALITY[o.quality],
+      quality: jcQuality(o.preset, o.quality),
+      gop: o.preset === 'jurascodec' ? JC_GOP : 2,
       bitrate: avg,
       max_bitrate: Math.min(240e6, avg * 3),
       channels,

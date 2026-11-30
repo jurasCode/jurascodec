@@ -55,6 +55,8 @@ pub struct EncodeArgs {
     max_bitrate: u64,
     channels: u32,
     audio_rate: u32,
+    #[serde(default)]
+    gop: Option<f64>,
 }
 
 fn default_rate_mode() -> String {
@@ -91,6 +93,7 @@ pub fn jc_enc_start(state: tauri::State<'_, Encoder>, args: EncodeArgs) -> Resul
             "--max-bitrate", &args.max_bitrate.to_string(),
             "--channels", &args.channels.to_string(),
             "--audio-rate", &args.audio_rate.to_string(),
+            "--gop", &args.gop.unwrap_or(2.0).to_string(),
         ])
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
