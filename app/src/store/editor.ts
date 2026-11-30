@@ -132,6 +132,7 @@ export interface EditorState {
   trimmer: { mediaId: string; in: number; out: number } | null
   motionTarget: { kind: 'event' | 'track'; id: string } | null
   fxTarget: string | null // событие, для которого открыто окно «Эффекты события»
+  afxTarget: string | null // аудиодорожка, для которой открыто окно эффектов
   multicamMode: boolean // режим мультикамеры: сетка ракурсов в превью, клавиши 1–9 переключают ракурс
   nestStack: NestFrame[] // открытые вложенные таймлайны (правка внутри); пусто — основной проект
 }
@@ -195,6 +196,7 @@ export const useEditor = create<EditorState>(() => ({
   trimmer: null,
   motionTarget: null,
   fxTarget: null,
+  afxTarget: null,
   multicamMode: false,
   nestStack: [],
 }))

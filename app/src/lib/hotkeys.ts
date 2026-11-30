@@ -113,6 +113,8 @@ export const commands: Command[] = [
 
   // ---------------------------------------------------------------- воспроизведение
   { id: 'play.toggle', label: 'Воспроизведение / стоп', group: 'Воспроизведение', keys: ['Space'], run: () => player.toggle() },
+  { id: 'audio.loudness', label: 'Анализ громкости (LUFS)…', group: 'Воспроизведение', keys: [], run: () => void import('@/lib/audioTools').then((m) => m.analyzeLoudness()) },
+  { id: 'audio.normalize', label: 'Нормализовать громкость событий', group: 'События', keys: [], run: () => void import('@/lib/audioTools').then((m) => m.normalizeSelected()) },
   { id: 'play.cache', label: 'Построить кэш превью (выделение или от курсора)', group: 'Воспроизведение', keys: ['shift+KeyB'], run: () => void import('@/lib/previewCache').then((m) => m.buildPreviewCache()) },
   { id: 'play.cacheClear', label: 'Очистить кэш превью', group: 'Воспроизведение', keys: [], run: () => void import('@/lib/previewCache').then((m) => m.clearPreviewCache()) },
   { id: 'app.clearProxies', label: 'Очистить кэш прокси на диске', group: 'Воспроизведение', keys: [], run: () => void import('@/lib/proxy').then((m) => m.clearProxyCache()) },

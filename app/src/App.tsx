@@ -13,6 +13,7 @@ import { Timeline } from '@/components/timeline/Timeline'
 import { Dialogs } from '@/components/Dialogs'
 import { MotionPanel } from "@/components/MotionPanel"
 import { EventFxPanel } from "@/components/FxChain"
+import { AudioFxPanel } from "@/components/AudioFxPanel"
 import { ExportDialog } from "@/components/ExportDialog"
 import { EventPropsDialog } from "@/components/EventPropsDialog"
 import { AboutDialog } from "@/components/AboutDialog"
@@ -97,6 +98,7 @@ export default function App() {
       <Dialogs />
       <MotionPanel />
       <EventFxPanel />
+      <AudioFxPanel />
       <ExportDialog />
       <EventPropsDialog />
       <AboutDialog />

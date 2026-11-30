@@ -8,6 +8,7 @@ import { applyFxPixels, canvasFilterSupported } from "@/lib/pixelfx"
 import { PIXEL_ONLY_FX } from "@/lib/dnd"
 import { cellRect, flatDoc, type FlatEvent } from "@/lib/flatten"
 import { cachedFrame } from "@/lib/previewCache"
+import { buildChain, chainKey } from "@/lib/audiofx"
 import { imageObjectUrl } from "@/engine/media"
 import { rateOf, mediaById, projectEnd, setCursor, useEditor } from '@/store/editor'
 import { fontStack, TITLE_DEFAULTS } from '@/lib/titles'
@@ -21,6 +22,7 @@ interface Slot {
   pan?: StereoPannerNode
   connected: boolean
   src: string
+  bus?: string // дорожка, на шину которой подключён звук
 }
 
 const fxFilter = (fx: Fx[], scale: number) =>
@@ -137,6 +139,30 @@ class Player {
   private updateMaster() {
     const s = useEditor.getState()
     if (this.master) this.master.gain.value = s.masterMute ? 0 : s.masterLevel
+  }
+
+  /** Шины дорожек: вход → эффекты дорожки → мастер. Перестраиваются при изменении эффектов. */
+  private buses = new Map<string, { input: GainNode; key: string; output: AudioNode }>()
+
+  private bus(trackId: string, fx: import('@/store/types').AudioFx[] | undefined): GainNode | null {
+    if (!this.audio || !this.master) return null
+    const key = chainKey(fx)
+    let b = this.buses.get(trackId)
+    if (b && b.key === key) return b.input
+    const chain = buildChain(this.audio, fx)
+    chain.output.connect(this.master)
+    if (b) {
+      // старая цепочка: вход переподключается к новой, хвост отключается от мастера
+      b.input.disconnect()
+      b.input.connect(chain.input)
+      b.output.disconnect()
+      this.buses.set(trackId, { input: b.input, key, output: chain.output })
+      return b.input
+    }
+    const input = this.audio.createGain()
+    input.connect(chain.input)
+    this.buses.set(trackId, { input, key, output: chain.output })
+    return input
   }
 
   private connect(slot: Slot) {
@@ -257,6 +283,13 @@ class Player {
         const audible = !tr.mute && !e.mute && (!audioSolo || tr.solo)
         slot.gain.gain.value = audible ? tr.level * envAt(tr.levelEnv, t, 1) * e.level * Math.sin((p * Math.PI) / 2) : 0
         slot.pan.pan.value = Math.max(-1, Math.min(1, envAt(tr.panEnv, t, tr.pan)))
+        // звук события идёт через шину своей дорожки (эффекты дорожки)
+        const input = this.bus(tr.id, tr.afx)
+        if (input && slot.bus !== tr.id) {
+          slot.pan.disconnect()
+          slot.pan.connect(input)
+          slot.bus = tr.id
+        }
       }
       if (playing && s.playRate > 0) {
         el.playbackRate = rate * rateOf(e)

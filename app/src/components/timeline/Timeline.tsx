@@ -762,6 +762,7 @@ export function Timeline() {
                 </>
               )}
               <ContextMenuSeparator />
+              {ctx.kind === 'audio' && <CtxItem cmd="audio.normalize" />}
               <CtxItem cmd="mc.sync" />
               <CtxItem cmd="mc.create" />
               {(ctx.takes?.length ?? 0) > 1 && (

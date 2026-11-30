@@ -134,6 +134,25 @@ export async function runSelfTest(dir: string) {
       useEditor.setState({ timeSel: null })
       step(`кэш превью: ${info?.end?.toFixed(2)} с за ${Math.round(performance.now() - tc)} мс, кадр ${bsize}, яркость ${cachedLum.toFixed(1)} (живой ${before.toFixed(1)}), сброс при правке ${cleared}`)
       if (!info || info.building || !bmp || !cleared || Math.abs(cachedLum - before) > 2) throw new Error("кэш превью работает неверно")
+      // аудиоэффекты дорожки и громкость: лимитер с потолком −6 dBFS ограничивает пик; все эффекты строятся
+      const { mixAudio } = await import("@/engine/export")
+      const { measureLoudness } = await import("@/lib/loudness")
+      const { defaultParams } = await import("@/lib/audiofx")
+      const { updateTrack } = await import("@/store/editor")
+      const atr = useEditor.getState().doc.tracks.find((x) => x.kind === "audio")!
+      const peakOf = async () => {
+        const b = (await mixAudio(0, 2.5, 48000, new AbortController().signal))!
+        return measureLoudness([b.getChannelData(0), b.getChannelData(1)], 48000)
+      }
+      const dry = await peakOf()
+      updateTrack(atr.id, { afx: [{ id: "l", type: "limiter", params: { ceiling: -6, gain: 12 } }] }, "лимитер")
+      const lim = await peakOf()
+      const all = (["eq", "highpass", "gate", "comp", "reverb", "delay"] as const).map((type, i) => ({ id: String(i), type, params: defaultParams(type) }))
+      updateTrack(atr.id, { afx: all }, "все эффекты")
+      const chain = await peakOf()
+      updateTrack(atr.id, { afx: [] }, "без эффектов")
+      step(`аудио: без эффектов ${dry.integrated.toFixed(1)} LUFS, пик ${dry.peak.toFixed(1)}; лимитер +12 дБ с потолком −6 → пик ${lim.peak.toFixed(1)}; цепочка из 6 эффектов → ${chain.integrated.toFixed(1)} LUFS`)
+      if (!(lim.peak < -4.5 && lim.peak > dry.peak && Number.isFinite(chain.integrated) && chain.integrated < 0)) throw new Error("аудиоэффекты работают неверно")
     }
     step(`проект: ${useEditor.getState().doc.events.length} событий, конец ${projectEnd().toFixed(2)} с`)
 

@@ -247,6 +247,9 @@ export function AppMenuBar() {
           <Item cmd="env.pan" />
           <Item cmd="env.show" />
           <MenubarSeparator />
+          <Item cmd="audio.normalize" />
+          <Item cmd="audio.loudness" />
+          <MenubarSeparator />
           <Item cmd="ev.nest" />
           <Item cmd="ev.enterNest" />
           <Item cmd="ev.exitNest" />

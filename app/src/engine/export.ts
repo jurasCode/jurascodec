@@ -22,6 +22,7 @@ import {
 import { envAt } from '@/lib/automation'
 import { effectiveFades, fadeProgress } from '@/lib/fades'
 import { flatDoc } from '@/lib/flatten'
+import { buildChain } from '@/lib/audiofx'
 import { rateOf, mediaById, projectEnd, useEditor } from '@/store/editor'
 import type { TLEvent } from '@/store/types'
 import { player, type FrameSource } from './player'
@@ -156,6 +157,9 @@ export async function mixAudio(start: number, end: number, sampleRate: number, s
   for (const tr of doc.tracks) {
     if (tr.kind !== 'audio' || tr.mute || (solo && !tr.solo)) continue
     const evs = doc.events.filter((e) => e.trackId === tr.id)
+    // шина дорожки с её эффектами — так же, как в превью
+    const chain = buildChain(ctx, tr.afx)
+    chain.output.connect(master)
     for (const e of evs) {
       if (signal.aborted) throw new DOMException('Отменено', 'AbortError')
       if (e.mute) continue
@@ -178,7 +182,7 @@ export async function mixAudio(start: number, end: number, sampleRate: number, s
       src.buffer = buf
       const gain = ctx.createGain()
       const pan = ctx.createStereoPanner()
-      src.connect(gain).connect(pan).connect(master)
+      src.connect(gain).connect(pan).connect(chain.input)
 
       // автоматизация с шагом 10 мс: громкость дорожки × огибающая × событие × фейды
       const fades = effectiveFades(e, evs, s.autoCrossfade)

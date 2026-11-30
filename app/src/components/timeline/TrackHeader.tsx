@@ -119,6 +119,15 @@ export const TrackHeader = memo(function TrackHeader({ track, index }: { track: 
                   onClick={() => useEditor.setState({ motionTarget: { kind: "track", id: track.id } })}
                 />
               )}
+              {!isVideo && (
+                <FlagBtn
+                  on={!!track.afx?.some((f) => !f.bypass)}
+                  label="FX"
+                  title="Аудиоэффекты дорожки: эквалайзер, компрессор, шумовой гейт…"
+                  tone="border-emerald-400 bg-emerald-400/80 text-black"
+                  onClick={() => useEditor.setState({ afxTarget: track.id })}
+                />
+              )}
               <FlagBtn
                 on={track.mute}
                 label="M"

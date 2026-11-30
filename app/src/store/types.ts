@@ -163,6 +163,17 @@ export interface Track {
   levelEnv?: EnvPoint[] | null // огибающая громкости (аудио) или композитного уровня (видео)
   panEnv?: EnvPoint[] | null // огибающая панорамы (аудио)
   motion?: Motion // Track Motion (видео)
+  afx?: AudioFx[] // цепочка аудиоэффектов дорожки (аудио)
+}
+
+export type AudioFxType = 'eq' | 'highpass' | 'comp' | 'limiter' | 'gate' | 'reverb' | 'delay'
+
+/** Аудиоэффект дорожки; параметры — AFX_PARAMS в lib/audiofx.ts. */
+export interface AudioFx {
+  id: string
+  type: AudioFxType
+  params: Record<string, number>
+  bypass?: boolean
 }
 
 export interface Marker {
