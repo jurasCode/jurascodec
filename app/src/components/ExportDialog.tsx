@@ -22,6 +22,8 @@ const CARDS: Record<ExportPreset, { title: string; sub: string }> = {
   jurascodec: { title: 'jurasCodec', sub: 'MP4 · лучшее качество и скорость' },
   h264: { title: 'H.264', sub: 'MP4 · совместимость' },
   hevc: { title: 'HEVC', sub: 'MP4 · меньше размер' },
+  prores: { title: 'ProRes 422', sub: 'MOV · для монтажа' },
+  proreshq: { title: 'ProRes HQ', sub: 'MOV · мастер-копия' },
   av1: { title: 'AV1', sub: 'MP4 · макс. сжатие' },
   vp9: { title: 'VP9', sub: 'WebM · для веба' },
 }
@@ -57,7 +59,8 @@ function ExportForm({ busy, setBusy }: { busy: boolean; setBusy: (b: boolean) =>
   const [preset, setPreset] = useState<ExportPreset>('jurascodec')
   const [quality, setQuality] = useState<ExportQuality>('high')
   const [scale, setScale] = useState('1')
-  const [range, setRange] = useState<'all' | 'sel'>(() => (useEditor.getState().timeSel ? 'sel' : 'all'))
+  const [range, setRange] = useState<'all' | 'sel' | 'regions'>(() => (useEditor.getState().timeSel ? 'sel' : 'all'))
+  const regions = useEditor((s) => s.doc.regions)
   const [audio, setAudio] = useState(true)
   const [support, setSupport] = useState<Record<ExportPreset, boolean> | null>(null)
   const [progress, setProgress] = useState({ p: 0, frame: 0, total: 0, eta: '' })
@@ -76,7 +79,8 @@ function ExportForm({ busy, setBusy }: { busy: boolean; setBusy: (b: boolean) =>
   }, [])
 
   const r = range === 'sel' ? defaultRange() : { start: 0, end: projectEnd() }
-  const dur = Math.max(0, r.end - r.start)
+  const regionList = [...regions].sort((a, b) => a.start - b.start).filter((g) => g.end > g.start)
+  const dur = range === 'regions' ? regionList.reduce((a, g) => a + g.end - g.start, 0) : Math.max(0, r.end - r.start)
   const k = +scale
   const outW = Math.round((project.width * k) / 2) * 2
   const outH = Math.round((project.height * k) / 2) * 2
@@ -103,14 +107,43 @@ function ExportForm({ busy, setBusy }: { busy: boolean; setBusy: (b: boolean) =>
       },
     }
     try {
-      if (preset === 'jurascodec') {
-        // jurasCodec пишет сразу в файл: путь выбирается до начала рендера
+      if (range === 'regions') {
+        // каждый регион — отдельный файл в выбранной папке: «Имя — Регион.ext»
+        const { open } = await import('@tauri-apps/plugin-dialog')
+        const { invoke } = await import('@tauri-apps/api/core')
+        const dir = await open({ directory: true, title: 'Папка для файлов регионов' })
+        if (typeof dir !== 'string') return
+        const safe = (x: string) => x.replace(/[\\/:*?"<>|]/g, '_').trim()
+        let done = 0
+        for (const [i, g] of regionList.entries()) {
+          if (abort.current.signal.aborted) throw new DOMException('Отменено', 'AbortError')
+          const file = `${dir}/${safe(name || 'render')} — ${safe(g.label || `Регион ${i + 1}`)}.${ext}`
+          const part = g.end - g.start
+          const o = {
+            ...opts,
+            range: { start: g.start, end: g.end },
+            onProgress: (p: number, frame: number, total: number) => opts.onProgress((done + p * part) / dur, frame, total),
+          }
+          if (PRESETS[preset].native) await exportJurasCodec(o, file)
+          else {
+            const blob = await exportProject(o)
+            await invoke('save_file', new Uint8Array(await blob.arrayBuffer()), { headers: { 'x-path': encodeURIComponent(file) } })
+          }
+          done += part
+        }
+        const secs = ((performance.now() - t0) / 1000).toFixed(1)
+        notifyRendered(`Регионы: ${regionList.length} файлов за ${secs} с`, dir)
+        useEditor.setState({ renderOpen: false })
+        return
+      }
+      if (PRESETS[preset].native) {
+        // нативный кодировщик (jurasCodec, ProRes) пишет сразу в файл: путь выбирается до начала рендера
         const { save } = await import('@tauri-apps/plugin-dialog')
-        const path = await save({ defaultPath: `${name || 'render'}.mp4`, filters: [{ name: 'MP4', extensions: ['mp4'] }] })
+        const path = await save({ defaultPath: `${name || 'render'}.${ext}`, filters: [{ name: ext.toUpperCase(), extensions: [ext] }] })
         if (!path) return
         const res = await exportJurasCodec(opts, path)
         const secs = (performance.now() - t0) / 1000
-        notifyRendered(`jurasCodec: готово за ${secs.toFixed(1)} с — ${(res.bytes / 1048576).toFixed(1)} МБ, ${(res.frames / secs).toFixed(0)} кадр/с`, path)
+        notifyRendered(`${CARDS[preset].title}: готово за ${secs.toFixed(1)} с — ${(res.bytes / 1048576).toFixed(1)} МБ, ${(res.frames / secs).toFixed(0)} кадр/с`, path)
         useEditor.setState({ renderOpen: false })
         return
       }
@@ -161,7 +194,7 @@ function ExportForm({ busy, setBusy }: { busy: boolean; setBusy: (b: boolean) =>
               </p>
             </div>
           </button>
-          <div className="grid grid-cols-4 gap-2">
+          <div className="grid grid-cols-3 gap-2">
             {(Object.keys(PRESETS) as ExportPreset[]).filter((p) => p !== 'jurascodec').map((p) => {
               const ok = support ? support[p] : true
               const active = preset === p
@@ -201,7 +234,7 @@ function ExportForm({ busy, setBusy }: { busy: boolean; setBusy: (b: boolean) =>
 
             <Row label="Качество">
               <div className="grid grid-cols-2 gap-2">
-                <Select value={quality} disabled={busy} onValueChange={(v) => setQuality(v as ExportQuality)}>
+                <Select value={quality} disabled={busy || preset.startsWith('prores')} onValueChange={(v) => setQuality(v as ExportQuality)}>
                   <SelectTrigger className="h-8 w-full">
                     <SelectValue />
                   </SelectTrigger>
@@ -229,18 +262,19 @@ function ExportForm({ busy, setBusy }: { busy: boolean; setBusy: (b: boolean) =>
             </Row>
 
             <Row label="Диапазон">
-              <div className="grid grid-cols-2 gap-1 rounded-md bg-muted p-0.5">
-                {(['all', 'sel'] as const).map((v) => (
+              <div className="grid grid-cols-3 gap-1 rounded-md bg-muted p-0.5">
+                {(['all', 'sel', 'regions'] as const).map((v) => (
                   <button
                     key={v}
-                    disabled={busy || (v === 'sel' && !hasSel)}
+                    title={v === 'regions' ? 'Каждый регион проекта — отдельный файл' : undefined}
+                    disabled={busy || (v === 'sel' && !hasSel) || (v === 'regions' && !regionList.length)}
                     onClick={() => setRange(v)}
                     className={cn(
                       'h-7 rounded-[5px] text-xs transition-colors disabled:opacity-40',
                       range === v ? 'bg-background text-foreground shadow-sm' : 'text-muted-foreground hover:text-foreground',
                     )}
                   >
-                    {v === 'all' ? 'Весь проект' : 'Выделение / цикл'}
+                    {v === 'all' ? 'Весь проект' : v === 'sel' ? 'Выделение / цикл' : `Регионы (${regionList.length})`}
                   </button>
                 ))}
               </div>
@@ -249,7 +283,7 @@ function ExportForm({ busy, setBusy }: { busy: boolean; setBusy: (b: boolean) =>
             <Row label="Звук">
               <label className="flex h-8 items-center gap-2">
                 <input type="checkbox" className="accent-primary" checked={audio} disabled={busy} onChange={(e) => setAudio(e.target.checked)} />
-                Включить аудио ({preset === 'vp9' ? 'Opus' : 'AAC'}, стерео)
+                Включить аудио ({preset === 'vp9' ? 'Opus' : preset.startsWith('prores') ? 'PCM 24 бит' : 'AAC'}, стерео)
               </label>
             </Row>
           </div>

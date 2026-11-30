@@ -8,8 +8,13 @@ import {
   ContextMenuSeparator,
   ContextMenuShortcut,
   ContextMenuTrigger,
+  ContextMenuSub,
+  ContextMenuSubContent,
+  ContextMenuSubTrigger,
+  ContextMenuCheckboxItem,
 } from '@/components/ui/context-menu'
 import { commandById, shortcutOf } from "@/lib/hotkeys"
+import { BLEND_MODES } from '@/lib/blend'
 import { cn } from '@/lib/utils'
 import {
   beginGesture,
@@ -193,6 +198,25 @@ export const TrackHeader = memo(function TrackHeader({ track, index }: { track: 
           <ContextMenuItem onSelect={() => useEditor.setState({ motionTarget: { kind: "track", id: track.id } })}>
             Движение дорожки (Track Motion)…
           </ContextMenuItem>
+        )}
+        {isVideo && (
+          <ContextMenuSub>
+            <ContextMenuSubTrigger>Режим наложения: {BLEND_MODES.find((b) => b.id === (track.blend ?? 'normal'))?.label}</ContextMenuSubTrigger>
+            <ContextMenuSubContent>
+              {BLEND_MODES.map((b) => (
+                <ContextMenuCheckboxItem
+                  key={b.id}
+                  checked={(track.blend ?? 'normal') === b.id}
+                  onCheckedChange={() => updateTrack(track.id, { blend: b.id }, `Наложение: ${b.label.toLowerCase()}`)}
+                >
+                  {b.label}
+                </ContextMenuCheckboxItem>
+              ))}
+            </ContextMenuSubContent>
+          </ContextMenuSub>
+        )}
+        {!isVideo && (
+          <ContextMenuItem onSelect={() => useEditor.setState({ afxTarget: track.id })}>Аудиоэффекты дорожки…</ContextMenuItem>
         )}
         <ContextMenuSeparator />
         <ContextMenuItem onSelect={() => setEditing(true)}>Переименовать</ContextMenuItem>

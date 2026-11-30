@@ -73,7 +73,9 @@ let fps = Double(fpsNum) / Double(fpsDen)
 // ---------------------------------------------------------------- запись MP4
 
 try? FileManager.default.removeItem(at: outURL)
-guard let writer = try? AVAssetWriter(outputURL: outURL, fileType: .mp4) else { fail("не удалось создать файл") }
+let isProRes = codec.hasPrefix("prores")
+// ProRes — монтажный формат для обмена с другими программами: MOV, звук PCM 24 бит без сжатия
+guard let writer = try? AVAssetWriter(outputURL: outURL, fileType: isProRes ? .mov : .mp4) else { fail("не удалось создать файл") }
 writer.shouldOptimizeForNetworkUse = true // moov в начале — быстрый старт в плеерах и браузерах
 let writerQueue = DispatchQueue(label: "jcenc.writer")
 var videoInput: AVAssetWriterInput?
@@ -91,18 +93,26 @@ func waitReady(_ input: AVAssetWriterInput) {
 func startWriting(format: CMFormatDescription) {
     let v = AVAssetWriterInput(mediaType: .video, outputSettings: nil, sourceFormatHint: format)
     v.expectsMediaDataInRealTime = true
-    guard writer.canAdd(v) else { fail("видео нельзя добавить в MP4") }
+    guard writer.canAdd(v) else { fail("видео нельзя добавить в файл") }
     writer.add(v)
     videoInput = v
     if channels > 0 {
-        let a = AVAssetWriterInput(mediaType: .audio, outputSettings: [
+        let a = AVAssetWriterInput(mediaType: .audio, outputSettings: isProRes ? [
+            AVFormatIDKey: kAudioFormatLinearPCM,
+            AVSampleRateKey: audioRate,
+            AVNumberOfChannelsKey: channels,
+            AVLinearPCMBitDepthKey: 24,
+            AVLinearPCMIsFloatKey: false,
+            AVLinearPCMIsBigEndianKey: false,
+            AVLinearPCMIsNonInterleaved: false,
+        ] : [
             AVFormatIDKey: kAudioFormatMPEG4AAC,
             AVSampleRateKey: audioRate,
             AVNumberOfChannelsKey: channels,
             AVEncoderBitRateKey: channels > 2 ? 384_000 : 256_000,
         ])
         a.expectsMediaDataInRealTime = true
-        guard writer.canAdd(a) else { fail("звук нельзя добавить в MP4") }
+        guard writer.canAdd(a) else { fail("звук нельзя добавить в файл") }
         writer.add(a)
         audioInput = a
     }
@@ -114,8 +124,12 @@ func startWriting(format: CMFormatDescription) {
 // ---------------------------------------------------------------- кодер VideoToolbox
 
 var session: VTCompressionSession?
-let codecType = codec == "h264" ? kCMVideoCodecType_H264 : kCMVideoCodecType_HEVC
-let spec: [CFString: Any] = [
+let codecType: CMVideoCodecType = codec == "h264" ? kCMVideoCodecType_H264
+    : codec == "prores" ? kCMVideoCodecType_AppleProRes422
+    : codec == "prores-hq" ? kCMVideoCodecType_AppleProRes422HQ
+    : kCMVideoCodecType_HEVC
+// ProRes аппаратно есть не на всех чипах (M1 Pro/Max и новее) — разрешаем и программный кодер
+let spec: [CFString: Any] = isProRes ? [kVTVideoEncoderSpecification_EnableHardwareAcceleratedVideoEncoder: true] : [
     kVTVideoEncoderSpecification_EnableHardwareAcceleratedVideoEncoder: true,
     kVTVideoEncoderSpecification_RequireHardwareAcceleratedVideoEncoder: true,
 ]
@@ -133,8 +147,10 @@ guard st == noErr, let vt = session else { fail("аппаратный кодер
 
 func set(_ key: CFString, _ value: Any) -> Bool { VTSessionSetProperty(vt, key: key, value: value as CFTypeRef) == noErr }
 _ = set(kVTCompressionPropertyKey_RealTime, false)
-_ = set(kVTCompressionPropertyKey_ProfileLevel, codec == "h264" ? kVTProfileLevel_H264_High_AutoLevel : kVTProfileLevel_HEVC_Main_AutoLevel)
-_ = set(kVTCompressionPropertyKey_AllowFrameReordering, true) // B-кадры
+if !isProRes {
+    _ = set(kVTCompressionPropertyKey_ProfileLevel, codec == "h264" ? kVTProfileLevel_H264_High_AutoLevel : kVTProfileLevel_HEVC_Main_AutoLevel)
+    _ = set(kVTCompressionPropertyKey_AllowFrameReordering, true) // B-кадры
+}
 _ = set(kVTCompressionPropertyKey_ExpectedFrameRate, fps)
 _ = set(kVTCompressionPropertyKey_MaxKeyFrameIntervalDuration, 2.0)
 _ = set(kVTCompressionPropertyKey_ColorPrimaries, kCVImageBufferColorPrimaries_ITU_R_709_2)
@@ -144,7 +160,9 @@ if #available(macOS 12.0, *) { _ = set(kVTCompressionPropertyKey_PrioritizeEncod
 // постоянное качество (как CRF) с потолком битрейта; если режим недоступен — средний битрейт
 let forceMode = opts["rate-mode"] ?? "quality"
 var rateMode: String
-if forceMode == "quality", set(kVTCompressionPropertyKey_Quality, quality) {
+if isProRes {
+    rateMode = "prores" // у ProRes постоянное качество задаётся самим профилем
+} else if forceMode == "quality", set(kVTCompressionPropertyKey_Quality, quality) {
     rateMode = "quality"
 } else {
     _ = set(kVTCompressionPropertyKey_AverageBitRate, fallbackBitrate)

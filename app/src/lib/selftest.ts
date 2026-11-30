@@ -111,6 +111,19 @@ export async function runSelfTest(dir: string) {
       undoEd()
       step(`вложенный: яркость ${before.toFixed(1)} → ${nested.toFixed(1)}`)
       if (!nid || Math.abs(before - nested) > 1) throw new Error("вложенный таймлайн рисуется неверно")
+      // режимы наложения: белый слой «Умножение» не меняет кадр, «Разница» с белым — инвертирует
+      {
+        const { placeGenerator: pg, updateTrack: ut, undo: un } = await import("@/store/editor")
+        pg({ type: "solid", color: "#ffffff", color2: "#ffffff", text: "" }, "Белый", 0, "new:top")
+        const wt = useEditor.getState().doc.tracks[0]
+        ut(wt.id, { blend: "multiply" }, "умножение")
+        const mul = lum()
+        ut(wt.id, { blend: "difference" }, "разница")
+        const diff = lum()
+        un(); un(); un()
+        step(`наложение: умножение на белый ${mul.toFixed(1)} (было ${before.toFixed(1)}), разница с белым ${diff.toFixed(1)}`)
+        if (Math.abs(mul - before) > 1.5 || Math.abs(diff - (255 - before)) > 3) throw new Error("режимы наложения работают неверно")
+      }
       // кэш превью: кадры строятся в память, совпадают с живым рендером и сбрасываются при правке
       const pc = await import("@/lib/previewCache")
       useEditor.setState({ timeSel: { start: 0, end: 2 } })
@@ -188,6 +201,19 @@ export async function runSelfTest(dir: string) {
       const [jid] = await importPaths([`${dir}/selftest-jurascodec.mp4`])
       const jm = useEditor.getState().media.find((x) => x.id === jid)
       step(`jurasCodec: ${jc.bytes} байт, ${jc.frames} кадров, режим ${jc.mode}, ${Math.round(performance.now() - t2)} мс; открывается: ${jm?.status}, ${jm?.width}×${jm?.height}, ${jm?.duration?.toFixed(2)} с, звук ${jm?.hasAudio}`)
+    }
+    {
+      // ProRes 422: MOV со звуком PCM, открывается обратно
+      const { exportJurasCodec } = await import('@/engine/export')
+      const tp = performance.now()
+      const pr = await exportJurasCodec(
+        { preset: 'prores', quality: 'high', scale: 0.5, range: { start: 0, end: 2 }, audio: true, signal: new AbortController().signal, onProgress: () => {} },
+        `${dir}/selftest-prores.mov`,
+      )
+      const [pid] = await importPaths([`${dir}/selftest-prores.mov`])
+      const pm = useEditor.getState().media.find((x) => x.id === pid)
+      step(`ProRes: ${(pr.bytes / 1048576).toFixed(1)} МБ, ${pr.frames} кадров, ${Math.round(performance.now() - tp)} мс; открывается: ${pm?.status}, ${pm?.width}×${pm?.height}, звук ${pm?.hasAudio}`)
+      if (pm?.status !== 'ready' || !pm.hasAudio) throw new Error('ProRes не открывается или без звука')
     }
     {
       // прокси: лёгкая копия 1080p-рендера, длительность как у исходника, превью переключается на неё

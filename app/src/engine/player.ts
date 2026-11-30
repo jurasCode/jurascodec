@@ -9,6 +9,7 @@ import { PIXEL_ONLY_FX } from "@/lib/dnd"
 import { cellRect, flatDoc, type FlatEvent } from "@/lib/flatten"
 import { cachedFrame } from "@/lib/previewCache"
 import { buildChain, chainKey } from "@/lib/audiofx"
+import { compositeOp } from "@/lib/blend"
 import { imageObjectUrl } from "@/engine/media"
 import { rateOf, mediaById, projectEnd, setCursor, useEditor } from '@/store/editor'
 import { fontStack, TITLE_DEFAULTS } from '@/lib/titles'
@@ -462,7 +463,10 @@ class Player {
       for (const e of evs as FlatEvent[]) {
         if (e.mute || t < e.start || t >= e.start + e.length) continue
         if (!e.cell) {
+          // режим наложения дорожки на всё, что под ней
+          ctx.globalCompositeOperation = compositeOp(tr.blend)
           this.drawEvent(ctx, e, tr, evs, t, W, H, scale, s.autoCrossfade, opts.sources)
+          ctx.globalCompositeOperation = 'source-over'
           continue
         }
         // ячейка сетки ракурсов: кадр ракурса уменьшен в свою клетку, активный обведён

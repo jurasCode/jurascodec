@@ -27,7 +27,7 @@ import { rateOf, mediaById, projectEnd, useEditor } from '@/store/editor'
 import type { TLEvent } from '@/store/types'
 import { player, type FrameSource } from './player'
 
-export type ExportPreset = 'jurascodec' | 'h264' | 'hevc' | 'av1' | 'vp9'
+export type ExportPreset = 'jurascodec' | 'h264' | 'hevc' | 'prores' | 'proreshq' | 'av1' | 'vp9'
 export type ExportQuality = 'low' | 'medium' | 'high' | 'very-high'
 
 export interface ExportOptions {
@@ -40,8 +40,11 @@ export interface ExportOptions {
   signal: AbortSignal
 }
 
-export const PRESETS: Record<ExportPreset, { label: string; codec: 'avc' | 'hevc' | 'av1' | 'vp9'; ext: string; hw: boolean }> = {
-  jurascodec: { label: 'MP4 — jurasCodec (бета): максимальное качество и скорость', codec: 'hevc', ext: 'mp4', hw: true },
+/** native — кодек нативного кодировщика (jcenc): запись сразу в файл, минуя движок окна. */
+export const PRESETS: Record<ExportPreset, { label: string; codec: 'avc' | 'hevc' | 'av1' | 'vp9'; ext: string; hw: boolean; native?: string }> = {
+  jurascodec: { label: 'MP4 — jurasCodec (бета): максимальное качество и скорость', codec: 'hevc', ext: 'mp4', hw: true, native: 'hevc' },
+  prores: { label: 'MOV — Apple ProRes 422 (монтаж, обмен с другими программами)', codec: 'hevc', ext: 'mov', hw: true, native: 'prores' },
+  proreshq: { label: 'MOV — Apple ProRes 422 HQ (мастер-копия)', codec: 'hevc', ext: 'mov', hw: true, native: 'prores-hq' },
   h264: { label: 'MP4 — H.264 (максимальная совместимость)', codec: 'avc', ext: 'mp4', hw: true },
   hevc: { label: 'MP4 — HEVC / H.265 (меньше размер, Apple)', codec: 'hevc', ext: 'mp4', hw: true },
   av1: { label: 'MP4 — AV1 (максимальное сжатие)', codec: 'av1', ext: 'mp4', hw: false },
@@ -51,7 +54,7 @@ export const PRESETS: Record<ExportPreset, { label: string; codec: 'avc' | 'hevc
 // Бит на пиксель кадра для H.264; остальные кодеки эффективнее (коэффициенты ниже).
 // 1080p30: низкое ≈ 4,4, среднее ≈ 7,5, высокое ≈ 12, очень высокое ≈ 20 Мбит/с; 4K — вчетверо больше.
 const BPP: Record<ExportQuality, number> = { low: 0.07, medium: 0.12, high: 0.2, 'very-high': 0.32 }
-const CODEC_EFFICIENCY: Record<ExportPreset, number> = { jurascodec: 0.65, h264: 1, hevc: 0.65, av1: 0.55, vp9: 0.7 }
+const CODEC_EFFICIENCY: Record<ExportPreset, number> = { jurascodec: 0.65, h264: 1, hevc: 0.65, prores: 1, proreshq: 1, av1: 0.55, vp9: 0.7 }
 
 /** Битрейт видео, бит/с. */
 export function videoBitrate(preset: ExportPreset, quality: ExportQuality, w: number, h: number, fps: number) {
@@ -64,8 +67,8 @@ export async function supportedPresets(): Promise<Record<ExportPreset, boolean>>
   // jurasCodec кодирует нативно (VideoToolbox), остальные — через WebCodecs движка окна
   const { width, height } = useEditor.getState().project
   const out = {} as Record<ExportPreset, boolean>
-  for (const [k, p] of Object.entries(PRESETS)) out[k as ExportPreset] = await canEncodeVideo(p.codec, { width, height }).catch(() => false)
-  out.jurascodec = true
+  for (const [k, p] of Object.entries(PRESETS)) if (!p.native) out[k as ExportPreset] = await canEncodeVideo(p.codec, { width, height }).catch(() => false)
+  for (const [k, p] of Object.entries(PRESETS)) if (p.native) out[k as ExportPreset] = true
   return out
 }
 
@@ -339,7 +342,7 @@ export async function exportJurasCodec(o: ExportOptions, outPath: string): Promi
       height: H,
       fps_num: fpsNum,
       fps_den: fpsDen,
-      codec: 'hevc',
+      codec: PRESETS[o.preset].native ?? 'hevc',
       quality: JC_QUALITY[o.quality],
       bitrate: avg,
       max_bitrate: Math.min(240e6, avg * 3),

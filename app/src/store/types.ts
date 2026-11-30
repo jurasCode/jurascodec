@@ -164,7 +164,24 @@ export interface Track {
   panEnv?: EnvPoint[] | null // огибающая панорамы (аудио)
   motion?: Motion // Track Motion (видео)
   afx?: AudioFx[] // цепочка аудиоэффектов дорожки (аудио)
+  blend?: BlendMode // режим наложения видеодорожки на нижние (по умолчанию обычный)
 }
+
+export type BlendMode =
+  | 'normal'
+  | 'multiply'
+  | 'screen'
+  | 'overlay'
+  | 'darken'
+  | 'lighten'
+  | 'add'
+  | 'difference'
+  | 'soft-light'
+  | 'hard-light'
+  | 'color-dodge'
+  | 'color-burn'
+  | 'color'
+  | 'luminosity'
 
 export type AudioFxType = 'eq' | 'highpass' | 'comp' | 'limiter' | 'gate' | 'reverb' | 'delay'
 
