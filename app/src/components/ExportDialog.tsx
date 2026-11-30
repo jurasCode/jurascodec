@@ -6,7 +6,6 @@ import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import { defaultRange, exportJurasCodec, exportProject, PRESETS, supportedPresets, videoBitrate, type ExportPreset, type ExportQuality } from '@/engine/export'
-import { saveBlob } from '@/lib/saveFile'
 import { formatTimecode } from '@/lib/time'
 import { cn } from '@/lib/utils'
 import { projectEnd, useEditor } from '@/store/editor'
@@ -110,7 +109,6 @@ function ExportForm({ busy, setBusy }: { busy: boolean; setBusy: (b: boolean) =>
       if (range === 'regions') {
         // каждый регион — отдельный файл в выбранной папке: «Имя — Регион.ext»
         const { open } = await import('@tauri-apps/plugin-dialog')
-        const { invoke } = await import('@tauri-apps/api/core')
         const dir = await open({ directory: true, title: 'Папка для файлов регионов' })
         if (typeof dir !== 'string') return
         const safe = (x: string) => x.replace(/[\\/:*?"<>|]/g, '_').trim()
@@ -125,10 +123,7 @@ function ExportForm({ busy, setBusy }: { busy: boolean; setBusy: (b: boolean) =>
             onProgress: (p: number, frame: number, total: number) => opts.onProgress((done + p * part) / dur, frame, total),
           }
           if (PRESETS[preset].native) await exportJurasCodec(o, file)
-          else {
-            const blob = await exportProject(o)
-            await invoke('save_file', new Uint8Array(await blob.arrayBuffer()), { headers: { 'x-path': encodeURIComponent(file) } })
-          }
+          else await exportProject(o, file)
           done += part
         }
         const secs = ((performance.now() - t0) / 1000).toFixed(1)
@@ -136,21 +131,19 @@ function ExportForm({ busy, setBusy }: { busy: boolean; setBusy: (b: boolean) =>
         useEditor.setState({ renderOpen: false })
         return
       }
+      // рендер пишет сразу в файл: путь выбирается до начала
+      const { save } = await import('@tauri-apps/plugin-dialog')
+      const path = await save({ defaultPath: `${name || 'render'}.${ext}`, filters: [{ name: ext.toUpperCase(), extensions: [ext] }] })
+      if (!path) return
       if (PRESETS[preset].native) {
-        // нативный кодировщик (jurasCodec, ProRes) пишет сразу в файл: путь выбирается до начала рендера
-        const { save } = await import('@tauri-apps/plugin-dialog')
-        const path = await save({ defaultPath: `${name || 'render'}.${ext}`, filters: [{ name: ext.toUpperCase(), extensions: [ext] }] })
-        if (!path) return
         const res = await exportJurasCodec(opts, path)
         const secs = (performance.now() - t0) / 1000
         notifyRendered(`${CARDS[preset].title}: готово за ${secs.toFixed(1)} с — ${(res.bytes / 1048576).toFixed(1)} МБ, ${(res.frames / secs).toFixed(0)} кадр/с`, path)
-        useEditor.setState({ renderOpen: false })
-        return
+      } else {
+        const bytes = await exportProject(opts, path)
+        const secs = ((performance.now() - t0) / 1000).toFixed(1)
+        notifyRendered(`Готово за ${secs} с — ${(bytes / 1048576).toFixed(1)} МБ`, path)
       }
-      const blob = await exportProject(opts)
-      const secs = ((performance.now() - t0) / 1000).toFixed(1)
-      const saved = await saveBlob(blob, `${name || 'render'}.${ext}`, ext)
-      if (saved) notifyRendered(`Готово за ${secs} с — ${(blob.size / 1048576).toFixed(1)} МБ`, saved)
       useEditor.setState({ renderOpen: false })
     } catch (e) {
       if ((e as Error).name === 'AbortError') toast.info('Рендер отменён')

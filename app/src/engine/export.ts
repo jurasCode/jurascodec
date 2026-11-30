@@ -7,12 +7,12 @@ import {
   ALL_FORMATS,
   AudioBufferSource,
   BlobSource,
-  BufferTarget,
   CanvasSource,
   Input,
   Mp4OutputFormat,
   MovOutputFormat,
   Output,
+  StreamTarget,
   UrlSource,
   VideoSampleSink,
   WebMOutputFormat,
@@ -45,12 +45,13 @@ export interface ExportOptions {
 }
 
 /** native — кодек нативного кодировщика (jcenc): запись сразу в файл, минуя движок окна. */
-export const PRESETS: Record<ExportPreset, { label: string; codec: 'avc' | 'hevc' | 'av1' | 'vp9'; ext: string; hw: boolean; native?: string }> = {
+export const PRESETS: Record<ExportPreset, { label: string; codec: 'avc' | 'hevc' | 'av1' | 'vp9'; ext: string; hw: boolean; native?: string; rateMode?: 'quality' | 'bitrate' }> = {
   jurascodec: { label: 'MP4 — jurasCodec (бета): максимальное качество и скорость', codec: 'hevc', ext: 'mp4', hw: true, native: 'hevc' },
   prores: { label: 'MOV — Apple ProRes 422 (монтаж, обмен с другими программами)', codec: 'hevc', ext: 'mov', hw: true, native: 'prores' },
   proreshq: { label: 'MOV — Apple ProRes 422 HQ (мастер-копия)', codec: 'hevc', ext: 'mov', hw: true, native: 'prores-hq' },
-  h264: { label: 'MP4 — H.264 (максимальная совместимость)', codec: 'avc', ext: 'mp4', hw: true },
-  hevc: { label: 'MP4 — HEVC / H.265 (меньше размер, Apple)', codec: 'hevc', ext: 'mp4', hw: true },
+  // H.264 и HEVC тоже идут через нативный кодировщик: умный рендер и запись прямо в файл
+  h264: { label: 'MP4 — H.264 (максимальная совместимость)', codec: 'avc', ext: 'mp4', hw: true, native: 'h264' },
+  hevc: { label: 'MP4 — HEVC / H.265 (заданный битрейт)', codec: 'hevc', ext: 'mp4', hw: true, native: 'hevc', rateMode: 'bitrate' },
   av1: { label: 'MP4 — AV1 (максимальное сжатие)', codec: 'av1', ext: 'mp4', hw: false },
   vp9: { label: 'WebM — VP9 + Opus (веб)', codec: 'vp9', ext: 'webm', hw: false },
 }
@@ -159,6 +160,30 @@ class EventFrames {
 
 // ---------------------------------------------------------------- аудиомикс
 
+/**
+ * Сведение звука окнами по win секунд (с захлёстом 2 с для хвостов эффектов): onWindow получает стерео-кусок
+ * следующих секунд. В памяти — не больше одного окна, сколько бы длился проект.
+ */
+export async function mixAudioWindows(
+  start: number,
+  end: number,
+  sampleRate: number,
+  signal: AbortSignal,
+  onWindow: (L: Float32Array, R: Float32Array) => Promise<void> | void,
+  win = 30,
+) {
+  for (let ws = start; ws < end - 1e-6; ws += win) {
+    const we = Math.min(end, ws + win)
+    const from = Math.max(start, ws - 2)
+    const buf = await mixAudio(from, we, sampleRate, signal)
+    const off = Math.round((ws - from) * sampleRate)
+    const n = Math.round((we - ws) * sampleRate)
+    const L = buf ? buf.getChannelData(0).slice(off, off + n) : new Float32Array(n)
+    const R = buf ? buf.getChannelData(Math.min(1, buf.numberOfChannels - 1)).slice(off, off + n) : new Float32Array(n)
+    await onWindow(L, R)
+  }
+}
+
 /** Кусок звука файла через нативный декодер: PCM стерео нужной частоты. null — звука нет или файл не читается. */
 async function nativeAudio(ctx: BaseAudioContext, path: string, from: number, dur: number, rate: number): Promise<AudioBuffer | null> {
   const { invoke } = await import('@tauri-apps/api/core')
@@ -253,7 +278,8 @@ export async function mixAudio(start: number, end: number, sampleRate: number, s
 
 // ---------------------------------------------------------------- экспорт
 
-export async function exportProject(o: ExportOptions): Promise<Blob> {
+/** Рендер через движок окна (VP9, WebM): файл пишется частями прямо на диск, звук сводится окнами. Возвращает размер. */
+export async function exportProject(o: ExportOptions, outPath: string): Promise<number> {
   const s = useEditor.getState()
   const { project } = s
   const preset = PRESETS[o.preset]
@@ -263,8 +289,20 @@ export async function exportProject(o: ExportOptions): Promise<Blob> {
   const { start, end } = o.range
   const total = Math.max(1, Math.round((end - start) * fps))
 
-  const format = preset.ext === 'webm' ? new WebMOutputFormat() : new Mp4OutputFormat({ fastStart: 'in-memory' })
-  const output = new Output({ format, target: new BufferTarget() })
+  const format = preset.ext === 'webm' ? new WebMOutputFormat() : new Mp4OutputFormat({ fastStart: false })
+  const { invoke } = await import('@tauri-apps/api/core')
+  let size = 0
+  let first = true
+  const writable = new WritableStream<{ type: 'write'; data: Uint8Array; position: number }>({
+    async write(chunk) {
+      const headers: Record<string, string> = { 'x-path': encodeURIComponent(outPath), 'x-offset': String(chunk.position) }
+      if (first) headers['x-truncate'] = '1'
+      first = false
+      await invoke('file_write_at', chunk.data, { headers })
+      size = Math.max(size, chunk.position + chunk.data.byteLength)
+    },
+  })
+  const output = new Output({ format, target: new StreamTarget(writable, { chunked: true, chunkSize: 4 * 1024 * 1024 }) })
 
   const canvas = document.createElement('canvas')
   canvas.width = W
@@ -280,14 +318,28 @@ export async function exportProject(o: ExportOptions): Promise<Blob> {
   })
   output.addVideoTrack(video, { frameRate: fps })
 
-  let audioBuf: AudioBuffer | null = null
+  // звук — окнами по 30 с вперемешку с кадрами: в памяти не больше одного окна
   let audio: AudioBufferSource | null = null
-  if (o.audio) {
-    audioBuf = await mixAudio(start, end, project.sampleRate, o.signal)
-    if (audioBuf) {
-      const codec = preset.ext === 'webm' ? 'opus' : (await canEncodeAudio('aac')) ? 'aac' : 'opus'
-      audio = new AudioBufferSource({ codec, bitrate: AUDIO_BITRATE[codec] })
-      output.addAudioTrack(audio)
+  const flatNow = flatDoc(s.doc)
+  const audible = flatNow.events.some((e) => e.kind === 'audio' && !e.mute && !!e.mediaId && e.start < end && e.start + e.length > start)
+  if (o.audio && audible) {
+    const codec = preset.ext === 'webm' ? 'opus' : (await canEncodeAudio('aac')) ? 'aac' : 'opus'
+    audio = new AudioBufferSource({ codec, bitrate: AUDIO_BITRATE[codec] })
+    output.addAudioTrack(audio)
+  }
+  const AWIN = 30
+  let audioUntil = start
+  const feedAudio = async (t: number) => {
+    while (audio && audioUntil < Math.min(end, t + 1)) {
+      const we = Math.min(end, audioUntil + AWIN)
+      const from = Math.max(start, audioUntil - 2)
+      const buf = await mixAudio(from, we, project.sampleRate, o.signal)
+      const off = Math.round((audioUntil - from) * project.sampleRate)
+      const n = Math.round((we - audioUntil) * project.sampleRate)
+      const part = new AudioBuffer({ numberOfChannels: 2, length: Math.max(1, n), sampleRate: project.sampleRate })
+      if (buf) for (let c = 0; c < 2; c++) part.copyToChannel(buf.getChannelData(Math.min(c, buf.numberOfChannels - 1)).subarray(off, off + n), c)
+      await audio.add(part)
+      audioUntil = we
     }
   }
 
@@ -297,11 +349,12 @@ export async function exportProject(o: ExportOptions): Promise<Blob> {
   try {
     for (let i = 0; i < total; i++) {
       if (o.signal.aborted) throw new DOMException('Отменено', 'AbortError')
+      await feedAudio(start + i / fps)
       await renderFrame(canvas, frames, start + i / fps, W, H)
       await video.add(i / fps, 1 / fps)
       if (i % 5 === 0) o.onProgress(i / total, i, total)
     }
-    if (audio && audioBuf) await audio.add(audioBuf)
+    await feedAudio(end)
     await output.finalize()
   } catch (err) {
     await output.cancel().catch(() => {})
@@ -310,8 +363,7 @@ export async function exportProject(o: ExportOptions): Promise<Blob> {
     for (const f of frames.values()) f.close()
   }
   o.onProgress(1, total, total)
-  const buf = (output.target as BufferTarget).buffer!
-  return new Blob([buf], { type: preset.ext === 'webm' ? 'video/webm' : 'video/mp4' })
+  return size
 }
 
 /** Декодеры кадров для видеособытий диапазона (последовательное чтение исходников). */
@@ -578,6 +630,8 @@ function segMessage(seg: DirectSeg, k: number, n: number, fps: number) {
 
 /** Сколько кадров последнего рендера jurasCodec прошло прямым путём (для отчёта). */
 export let directFrames = 0
+/** Время этапов последнего рендера jurasCodec, мс (для самотеста и поиска узких мест). */
+export const renderTimes = { plan: 0, audio: 0, total: 0 }
 /** Сколько раз за рендер перерисовывался слой поверх видео. */
 export let overlayRenders = 0
 /** Замер обычного пути: мс на рендер кадра, чтение пикселей и ожидание передачи (для отчёта самотеста). */
@@ -601,7 +655,7 @@ export async function exportJurasCodec(o: ExportOptions, outPath: string): Promi
     (e) => e.kind === 'audio' && !e.mute && !!e.mediaId && e.start < end && e.start + e.length > start && !flatNow.tracks.find((t) => t.id === e.trackId)?.mute,
   )
   const channels = o.audio && audible ? 2 : 0
-  const avg = videoBitrate('jurascodec', o.quality, W, H, fps)
+  const avg = videoBitrate(o.preset, o.quality, W, H, fps)
   const mode = await invoke<string>('jc_enc_start', {
     args: {
       out: outPath,
@@ -610,6 +664,7 @@ export async function exportJurasCodec(o: ExportOptions, outPath: string): Promi
       fps_num: fpsNum,
       fps_den: fpsDen,
       codec: PRESETS[o.preset].native ?? 'hevc',
+      rate_mode: PRESETS[o.preset].rateMode ?? 'quality',
       quality: JC_QUALITY[o.quality],
       bitrate: avg,
       max_bitrate: Math.min(240e6, avg * 3),
@@ -646,7 +701,9 @@ export async function exportJurasCodec(o: ExportOptions, outPath: string): Promi
     const ws = start + k * WIN
     const we = Math.min(end, ws + WIN)
     const from = Math.max(start, ws - PRE)
+    const ta = performance.now()
     const buf = await mixAudio(from, we, sr, o.signal)
+    renderTimes.audio += performance.now() - ta
     const off = Math.round((ws - from) * sr)
     const n = Math.round((we - ws) * sr)
     const L = buf ? buf.getChannelData(0).slice(off, off + n) : new Float32Array(n)
@@ -678,7 +735,11 @@ export async function exportJurasCodec(o: ExportOptions, outPath: string): Promi
   canvas.height = H
   // холст на видеокарте: чтение кадра быстрее, чем у холста в памяти процессора (замер: 39 мс против 55 на 1080p)
   const ctx = canvas.getContext('2d', { willReadFrequently: false })!
+  const tPlan = performance.now()
   const plan = o.direct === false ? null : await planDirect(start, total, fps, W, H)
+  renderTimes.plan = performance.now() - tPlan
+  renderTimes.audio = 0
+  const tAll = performance.now()
   const segAt = new Map((plan?.segs ?? []).map((g) => [g.first, g]))
   const frames = await openFrameSources(start, end, false, plan ? plan.slowIds : undefined)
   directFrames = 0
@@ -731,6 +792,7 @@ export async function exportJurasCodec(o: ExportOptions, outPath: string): Promi
     await sendAudioUntil(Infinity)
     await Promise.all(queue)
     const [bytes, nframes, finalMode] = (await invoke<string>('jc_enc_finish')).split(' ')
+    renderTimes.total = performance.now() - tAll
     o.onProgress(1, total, total)
     return { bytes: +bytes, frames: +nframes, mode: finalMode ?? mode }
   } catch (err) {

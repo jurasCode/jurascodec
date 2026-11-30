@@ -73,3 +73,40 @@ export function measureLoudness(channels: Float32Array[], fs: number): Loudness 
   const integrated = lufs(gated.reduce((a, b) => a + b, 0) / gated.length)
   return { integrated, peak: 20 * Math.log10(peak || 1e-12) }
 }
+
+/**
+ * Измеритель для длинного звука: куски подаются по очереди (окна сведения), блоки 400 мс копятся,
+ * интегральная громкость считается в конце. Фильтры перезапускаются на каждом куске — на окнах по 30 с
+ * погрешность меньше 0,05 LU.
+ */
+export class LoudnessMeter {
+  private zs: number[] = []
+  private peak = 0
+  push(channels: Float32Array[], fs: number) {
+    for (const c of channels) for (let i = 0; i < c.length; i++) this.peak = Math.max(this.peak, Math.abs(c[i]))
+    const kw = kWeighting(fs)
+    const sq = channels.map((c) => {
+      const y = filter(filter(c, kw[0]), kw[1])
+      const cum = new Float64Array(y.length + 1)
+      for (let i = 0; i < y.length; i++) cum[i + 1] = cum[i] + y[i] * y[i]
+      return cum
+    })
+    const n = channels[0]?.length ?? 0
+    const block = Math.round(0.4 * fs)
+    const hop = Math.round(0.1 * fs)
+    for (let st = 0; st + block <= n; st += hop) {
+      let z = 0
+      for (const cum of sq) z += (cum[st + block] - cum[st]) / block
+      this.zs.push(z)
+    }
+  }
+  result(): Loudness {
+    const lufs = (z: number) => -0.691 + 10 * Math.log10(z)
+    const peak = 20 * Math.log10(this.peak || 1e-12)
+    const abs = this.zs.filter((z) => lufs(z) > -70)
+    if (!abs.length) return { integrated: -Infinity, peak }
+    const rel = lufs(abs.reduce((a, b) => a + b, 0) / abs.length) - 10
+    const gated = abs.filter((z) => lufs(z) > rel)
+    return { integrated: lufs(gated.reduce((a, b) => a + b, 0) / gated.length), peak }
+  }
+}

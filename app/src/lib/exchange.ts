@@ -1,6 +1,6 @@
 // Обмен: экспорт звука в WAV, импорт и экспорт субтитров SRT.
 import { toast } from 'sonner'
-import { mixAudio } from '@/engine/export'
+import { mixAudioWindows } from '@/engine/export'
 import { saveBlob } from '@/lib/saveFile'
 import { placeSubtitles, projectEnd, useEditor } from '@/store/editor'
 
@@ -37,6 +37,42 @@ export function encodeWav(buf: AudioBuffer): Blob {
   return new Blob([data.buffer], { type: 'audio/wav' })
 }
 
+/** Заголовок WAV PCM 24 бит для n отсчётов. */
+export function wavHeader(n: number, ch: number, sr: number) {
+  const bps = 3
+  const d = new DataView(new ArrayBuffer(44))
+  const str = (o: number, t: string) => [...t].forEach((c, i) => d.setUint8(o + i, c.charCodeAt(0)))
+  str(0, 'RIFF')
+  d.setUint32(4, 36 + n * ch * bps, true)
+  str(8, 'WAVE')
+  str(12, 'fmt ')
+  d.setUint32(16, 16, true)
+  d.setUint16(20, 1, true)
+  d.setUint16(22, ch, true)
+  d.setUint32(24, sr, true)
+  d.setUint32(28, sr * ch * bps, true)
+  d.setUint16(32, ch * bps, true)
+  d.setUint16(34, 24, true)
+  str(36, 'data')
+  d.setUint32(40, n * ch * bps, true)
+  return new Uint8Array(d.buffer)
+}
+
+/** Стерео-кусок в PCM 24 бит с чередованием каналов. */
+export function pcm24(L: Float32Array, R: Float32Array) {
+  const out = new Uint8Array(L.length * 6)
+  let o = 0
+  for (let i = 0; i < L.length; i++)
+    for (const v0 of [L[i], R[i]]) {
+      const v = Math.round(Math.max(-1, Math.min(1, v0)) * 8388607)
+      out[o] = v & 255
+      out[o + 1] = (v >> 8) & 255
+      out[o + 2] = (v >> 16) & 255
+      o += 3
+    }
+  return out
+}
+
 /** Файл → Экспорт звука: микс проекта (или выделенного диапазона) в WAV 24 бит. */
 export async function exportAudioWav() {
   const s = useEditor.getState()
@@ -44,11 +80,25 @@ export async function exportAudioWav() {
   if (range.end - range.start <= 0) return toast.error('Нечего экспортировать: таймлайн пуст')
   const t = toast.loading('Сведение звука…')
   try {
-    const buf = await mixAudio(range.start, range.end, s.project.sampleRate, new AbortController().signal)
     toast.dismiss(t)
-    if (!buf) return toast.error('В проекте нет звука')
-    const path = await saveBlob(encodeWav(buf), `${s.project.name || 'звук'}.wav`, 'wav')
-    if (path) toast.success('Звук сохранён', { description: path })
+    const { save } = await import('@tauri-apps/plugin-dialog')
+    const path = await save({ defaultPath: `${s.project.name || 'звук'}.wav`, filters: [{ name: 'WAV', extensions: ['wav'] }] })
+    if (!path) return
+    const t2 = toast.loading('Сведение звука в WAV…')
+    // окнами по 30 с прямо в файл: заголовок, затем данные, в конце — настоящие размеры в заголовке
+    const { invoke } = await import('@tauri-apps/api/core')
+    const sr = s.project.sampleRate
+    const put = (data: Uint8Array, offset: number, truncate = false) =>
+      invoke('file_write_at', data, { headers: { 'x-path': encodeURIComponent(path), 'x-offset': String(offset), ...(truncate ? { 'x-truncate': '1' } : {}) } })
+    await put(wavHeader(0, 2, sr), 0, true)
+    let samples = 0
+    await mixAudioWindows(range.start, range.end, sr, new AbortController().signal, async (L, R) => {
+      await put(pcm24(L, R), 44 + samples * 6)
+      samples += L.length
+    })
+    await put(wavHeader(samples, 2, sr), 0)
+    toast.dismiss(t2)
+    toast.success('Звук сохранён', { description: path })
   } catch (e) {
     toast.dismiss(t)
     toast.error(`Экспорт звука: ${(e as Error).message}`)

@@ -27,6 +27,30 @@ const VIEW_ITEMS: &[(&str, &str, &str)] = &[
     ("help.shortcuts", "Горячие клавиши", "F1"),
 ];
 
+/// Потоковая запись: кусок байт в файл по смещению (x-path, x-offset; x-offset «0» с x-truncate — новый файл).
+/// Рендер VP9 и WAV пишет файл частями, не держа его целиком в памяти.
+#[tauri::command]
+fn file_write_at(request: tauri::ipc::Request<'_>) -> Result<(), String> {
+    use std::io::{Seek, SeekFrom, Write};
+    let tauri::ipc::InvokeBody::Raw(data) = request.body() else {
+        return Err("ожидались двоичные данные".into());
+    };
+    let h = |k: &str| request.headers().get(k).and_then(|v| v.to_str().ok()).map(str::to_string);
+    let path = percent_encoding::percent_decode_str(&h("x-path").ok_or("не указан путь")?)
+        .decode_utf8()
+        .map_err(|e| e.to_string())?
+        .to_string();
+    let offset: u64 = h("x-offset").and_then(|v| v.parse().ok()).unwrap_or(0);
+    let mut f = std::fs::OpenOptions::new()
+        .create(true)
+        .write(true)
+        .truncate(h("x-truncate").is_some())
+        .open(&path)
+        .map_err(|e| format!("не удалось открыть файл: {e}"))?;
+    f.seek(SeekFrom::Start(offset)).map_err(|e| e.to_string())?;
+    f.write_all(data).map_err(|e| format!("не удалось записать файл: {e}"))
+}
+
 /// Запись файла, выбранного в нативном диалоге. Тело запроса — сырые байты,
 /// путь передаётся в заголовке `x-path` (URI-кодирование, чтобы поддержать кириллицу).
 #[tauri::command]
@@ -72,6 +96,7 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             app_version,
             save_file,
+            file_write_at,
             updates::check_update,
             updates::install_update,
             updates::restart_app,

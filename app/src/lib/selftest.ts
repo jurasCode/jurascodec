@@ -170,12 +170,19 @@ export async function runSelfTest(dir: string) {
     step(`проект: ${useEditor.getState().doc.events.length} событий, конец ${projectEnd().toFixed(2)} с`)
 
     const t0 = performance.now()
-    const a = await exportProject({
-      preset: 'h264', quality: 'medium', scale: 0.5, range: { start: 0, end: 3 }, audio: true,
-      signal: new AbortController().signal, onProgress: () => {},
-    })
-    await write(`${dir}/selftest-h264.mp4`, new Uint8Array(await a.arrayBuffer()))
-    step(`h264: ${a.size} байт за ${Math.round(performance.now() - t0)} мс`)
+    const { exportJurasCodec: ejc } = await import('@/engine/export')
+    const a = await ejc(
+      { preset: 'h264', quality: 'medium', scale: 0.5, range: { start: 0, end: 3 }, audio: true, signal: new AbortController().signal, onProgress: () => {} },
+      `${dir}/selftest-h264.mp4`,
+    )
+    step(`h264 (нативно): ${a.bytes} байт, режим ${a.mode}, за ${Math.round(performance.now() - t0)} мс`)
+    // VP9 через движок окна: файл пишется на диск частями
+    const tv = performance.now()
+    const vbytes = await exportProject(
+      { preset: 'vp9', quality: 'medium', scale: 0.5, range: { start: 0, end: 3 }, audio: true, signal: new AbortController().signal, onProgress: () => {} },
+      `${dir}/selftest-vp9.webm`,
+    )
+    step(`vp9 (потоково): ${vbytes} байт за ${Math.round(performance.now() - tv)} мс`)
 
     // переимпорт — проверка декода видео в WebKit и рендера с реальным видеоисточником
     newProject()
@@ -184,12 +191,14 @@ export async function runSelfTest(dir: string) {
     step(`переимпорт: ${m?.status}, ${m?.width}×${m?.height}, ${m?.duration?.toFixed(2)} с, звук ${m?.hasAudio}`)
     placeMedia(vid, 0)
     const t1 = performance.now()
-    const b = await exportProject({
-      preset: 'hevc', quality: 'medium', scale: 0.5, range: { start: 0, end: projectEnd() }, audio: true,
-      signal: new AbortController().signal, onProgress: () => {},
-    })
-    await write(`${dir}/selftest-hevc.mp4`, new Uint8Array(await b.arrayBuffer()))
-    step(`hevc из видеоисточника: ${b.size} байт за ${Math.round(performance.now() - t1)} мс`)
+    const b = await ejc(
+      { preset: 'hevc', quality: 'medium', scale: 0.5, range: { start: 0, end: projectEnd() }, audio: true, signal: new AbortController().signal, onProgress: () => {} },
+      `${dir}/selftest-hevc.mp4`,
+    )
+    const [vp] = await importPaths([`${dir}/selftest-vp9.webm`])
+    const vm = useEditor.getState().media.find((x) => x.id === vp)
+    step(`hevc из видеоисточника: ${b.bytes} байт, режим ${b.mode}, за ${Math.round(performance.now() - t1)} мс; vp9 открывается: ${vm?.status}, ${vm?.duration?.toFixed(2)} с, звук ${vm?.hasAudio}`)
+    if (vm?.status !== 'ready') throw new Error('VP9 не открывается')
     {
       // jurasCodec: тот же таймлайн → MP4 через нативный кодировщик → повторный импорт
       const { exportJurasCodec } = await import('@/engine/export')
@@ -308,7 +317,8 @@ export async function runSelfTest(dir: string) {
     }
     {
       // ProRes 422: MOV со звуком PCM, открывается обратно
-      const { exportJurasCodec } = await import('@/engine/export')
+      const ex2 = await import('@/engine/export')
+      const { exportJurasCodec } = ex2
       const tp = performance.now()
       const pr = await exportJurasCodec(
         { preset: 'prores', quality: 'high', scale: 0.5, range: { start: 0, end: 2 }, audio: true, signal: new AbortController().signal, onProgress: () => {} },
@@ -316,6 +326,7 @@ export async function runSelfTest(dir: string) {
       )
       const [pid] = await importPaths([`${dir}/selftest-prores.mov`])
       const pm = useEditor.getState().media.find((x) => x.id === pid)
+      step(`ProRes этапы: план ${Math.round(ex2.renderTimes.plan)} мс, звук ${Math.round(ex2.renderTimes.audio)} мс, всё ${Math.round(ex2.renderTimes.total)} мс`)
       step(`ProRes: ${(pr.bytes / 1048576).toFixed(1)} МБ, ${pr.frames} кадров, ${Math.round(performance.now() - tp)} мс; открывается: ${pm?.status}, ${pm?.width}×${pm?.height}, звук ${pm?.hasAudio}`)
       if (pm?.status !== 'ready' || !pm.hasAudio) throw new Error('ProRes не открывается или без звука')
     }

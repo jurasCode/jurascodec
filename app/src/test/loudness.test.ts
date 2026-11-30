@@ -23,3 +23,29 @@ describe('громкость BS.1770', () => {
     expect(r.integrated).toBeCloseTo(-20, 0)
   })
 })
+
+describe('громкость по окнам', () => {
+  it('LoudnessMeter по кускам совпадает с измерением целиком', async () => {
+    const { LoudnessMeter } = await import('@/lib/loudness')
+    const fs = 48000
+    const x = new Float32Array(fs * 70)
+    for (let i = 0; i < x.length; i++) x[i] = (i < fs * 40 ? 0.3 : 0.05) * Math.sin((2 * Math.PI * 440 * i) / fs)
+    const whole = measureLoudness([x, x], fs)
+    const m = new LoudnessMeter()
+    for (let s = 0; s < x.length; s += fs * 30) m.push([x.subarray(s, s + fs * 30), x.subarray(s, s + fs * 30)], fs)
+    expect(m.result().integrated).toBeCloseTo(whole.integrated, 1)
+    expect(m.result().peak).toBeCloseTo(whole.peak, 3)
+  })
+})
+
+describe('WAV по частям', () => {
+  it('заголовок и PCM 24 бит', async () => {
+    const { wavHeader, pcm24 } = await import('@/lib/exchange')
+    const h = new DataView(wavHeader(1000, 2, 48000).buffer)
+    expect(h.getUint32(40, true)).toBe(6000)
+    expect(h.getUint16(34, true)).toBe(24)
+    const p = pcm24(new Float32Array([1, -1]), new Float32Array([0, 0.5]))
+    expect(p.length).toBe(12)
+    expect([p[0], p[1], p[2]]).toEqual([255, 255, 127]) // +1 → 8388607
+  })
+})

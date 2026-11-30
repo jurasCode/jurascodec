@@ -1,6 +1,6 @@
 import { toast } from 'sonner'
-import { mixAudio } from '@/engine/export'
-import { measureLoudness } from '@/lib/loudness'
+import { mixAudioWindows } from '@/engine/export'
+import { LoudnessMeter } from '@/lib/loudness'
 import { mediaById, projectEnd, rateOf, updateEvents, useEditor } from '@/store/editor'
 
 const TARGET = -14 // YouTube, Spotify, соцсети
@@ -12,11 +12,11 @@ export async function analyzeLoudness() {
   if (range.end - range.start <= 0.5) return toast.info('Слишком короткий фрагмент для измерения')
   const t = toast.loading('Измерение громкости…')
   try {
-    const buf = await mixAudio(range.start, range.end, s.project.sampleRate, new AbortController().signal)
+    // окнами по 30 с: память не зависит от длины проекта
+    const meter = new LoudnessMeter()
+    await mixAudioWindows(range.start, range.end, s.project.sampleRate, new AbortController().signal, (L, R) => meter.push([L, R], s.project.sampleRate))
     toast.dismiss(t)
-    if (!buf) return toast.info('В проекте нет звука')
-    const ch = Array.from({ length: buf.numberOfChannels }, (_, i) => buf.getChannelData(i))
-    const r = measureLoudness(ch, buf.sampleRate)
+    const r = meter.result()
     if (!Number.isFinite(r.integrated)) return toast.info('Звук слишком тихий для измерения (ниже −70 LUFS)')
     const delta = TARGET - r.integrated
     const newPeak = r.peak + delta
