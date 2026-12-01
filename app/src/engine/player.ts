@@ -232,6 +232,14 @@ class Player {
     this.slots.delete(id)
   }
 
+  /** Дождаться загрузки фото (рендер в файл): иначе первые кадры с ним выйдут чёрными. */
+  async ensureImage(mediaId: string) {
+    const img = this.image(mediaId)
+    if (!img) return
+    for (let i = 0; i < 200 && !(img.complete && img.naturalWidth); i++) await new Promise((r) => setTimeout(r, 10))
+    await img.decode().catch(() => {})
+  }
+
   private image(mediaId: string): HTMLImageElement | null {
     const m = mediaById(mediaId)
     if (!m?.url) return null

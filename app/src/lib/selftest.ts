@@ -246,6 +246,30 @@ export async function runSelfTest(dir: string) {
       }), 'хромакей и маска')
       uev([extra[1].id], (e) => ({ ...e, fadeIn: 1.5, fadeInType: 'wipe' }), 'шторка')
       uev([extra[2].id], (e) => ({ ...e, fadeOut: 1.5, fadeOutType: 'iris' }), 'диафрагма')
+      // слайд-шоу: фото с наездом камеры (кодировщик читает фото сам), затем титр на чёрном (рисуется один раз)
+      {
+        const c = document.createElement('canvas')
+        c.width = 1600
+        c.height = 1200
+        const g = c.getContext('2d')!
+        const grd = g.createRadialGradient(800, 600, 50, 800, 600, 900)
+        grd.addColorStop(0, '#f6c453')
+        grd.addColorStop(1, '#5b2a86')
+        g.fillStyle = grd
+        g.fillRect(0, 0, 1600, 1200)
+        g.fillStyle = '#fff'
+        for (let k = 0; k < 40; k++) g.fillRect(100 + k * 35, 300 + ((k * 97) % 600), 12, 12)
+        const png = await new Promise<Blob | null>((r) => c.toBlob(r, 'image/png'))
+        await write(`${dir}/photo.png`, new Uint8Array(await png!.arrayBuffer()))
+      }
+      const [pid] = await importPaths([`${dir}/photo.png`])
+      for (let q = 0; q < 50 && useEditor.getState().media.find((m) => m.id === pid)?.width === 0; q++) await new Promise((r) => setTimeout(r, 50))
+      pm2(pid, 27, clips[0].trackId)
+      const photo = useEditor.getState().doc.events.find((e) => e.mediaId === pid)!
+      uev([photo.id], (e) => ({ ...e, length: 4, panCrop: [{ t: 0, x: 0, y: 0, scale: 1, rotation: 0 }, { t: 4, x: -0.05, y: 0.03, scale: 1.3, rotation: 0 }] }), 'кен бёрнс')
+      pgen({ type: 'text', color: '#ffffff', color2: '#000000', text: 'Конец', box: false }, 'Конец', 31, clips[0].trackId)
+      const fin = useEditor.getState().doc.events.find((e) => e.gen?.text === 'Конец')!
+      uev([fin.id], (e) => ({ ...e, length: 3 }), 'титр в конце')
       const end = projectEnd()
       const t0r = performance.now()
       const fast = await ex.exportJurasCodec(
@@ -255,6 +279,7 @@ export async function runSelfTest(dir: string) {
       const fastFps = fast.frames / ((performance.now() - t0r) / 1000)
       const direct = ex.directFrames
       const overlays = ex.overlayRenders
+      const stills = ex.stillRenders
       const [did] = await importPaths([`${dir}/selftest-direct.mp4`])
       const dm = useEditor.getState().media.find((x) => x.id === did)
       // эталон — тот же кадр, собранный в окне программы; сравнение уменьшенных кадров (480×270)
@@ -277,7 +302,7 @@ export async function runSelfTest(dir: string) {
       const points: [string, number][] = [
         ['чистое', 1], ['кроссфейд', 2.75], ['цвет', 4.0], ['титр', 4.5], ['наезд', 7.5], ['появление+обрезка+размытие', 9.4],
         ...(rid ? ([['повёрнутое', 13.5]] as [string, number][]) : []),
-        ['хромакей+маска', 19.5], ['шторка', 21.7], ['диафрагма', 26.0],
+        ['хромакей+маска', 19.5], ['шторка', 21.7], ['диафрагма', 26.0], ['фото с наездом', 29.0], ['титр на чёрном', 32.5],
       ]
       for (const [name, ts] of points) {
         const t = Math.round(ts * 30) / 30 + 1 / 60
@@ -289,11 +314,22 @@ export async function runSelfTest(dir: string) {
         let d = 0
         for (let q = 0; q < a.length; q += 4) d += Math.abs(a[q] - b[q]) + Math.abs(a[q + 1] - b[q + 1]) + Math.abs(a[q + 2] - b[q + 2])
         results[name] = d / (a.length / 4) / 3
+        if (results[name] > 4) {
+          // расхождение — оба кадра картинками для разбора
+          for (const [tag, px] of [['ref', a], ['out', b]] as const) {
+            const c = document.createElement('canvas')
+            c.width = 480
+            c.height = 270
+            c.getContext('2d')!.putImageData(new ImageData(new Uint8ClampedArray(px), 480, 270), 0, 0)
+            const png = await new Promise<Blob | null>((r) => c.toBlob(r, 'image/png'))
+            if (png) await write(`${dir}/diff-${tag}-${ts}.png`, new Uint8Array(await png.arrayBuffer()))
+          }
+        }
       }
       for (const f of refFrames.values()) f.close()
       useEditor.setState(saved)
       const worst = Math.max(...Object.values(results))
-      step(`умный рендер: ${fastFps.toFixed(0)} кадр/с, ${(fast.bytes / 1048576).toFixed(1)} МБ, прямых кадров ${direct}/${fast.frames}, перерисовок слоя ${overlays}; файл: ${dm?.status}, ${dm?.duration?.toFixed(2)} с; отличие от сборки в окне (из 255): ${Object.entries(results).map(([k, v]) => `${k} ${v.toFixed(2)}`).join(', ')}`)
+      step(`умный рендер: ${fastFps.toFixed(0)} кадр/с, ${(fast.bytes / 1048576).toFixed(1)} МБ, прямых кадров ${direct}/${fast.frames}, перерисовок слоя ${overlays}, неизменных кадров нарисовано ${stills}; файл: ${dm?.status}, ${dm?.duration?.toFixed(2)} с; отличие от сборки в окне (из 255): ${Object.entries(results).map(([k, v]) => `${k} ${v.toFixed(2)}`).join(', ')}`)
       // пустые промежутки (их и так нечего кодировать) идут обычным путём — допуск 15 %
       if (dm?.status !== 'ready' || direct < fast.frames * 0.85 || Math.abs((dm.duration ?? 0) - end) > 0.1 || worst > 4) throw new Error('умный рендер работает неверно')
     }

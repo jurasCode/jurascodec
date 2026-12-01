@@ -414,11 +414,60 @@ struct Segment: Decodable {
     let mask: [[Double]]?
     /// переход по кадрам: [тип 1 — шторка, 2 — диафрагма; прогресс 0..1]
     let clip: [[Double]]?
+    /// источник — фото (один кадр на весь кусок)
+    let img: Bool?
     func at<T>(_ a: [T]?, _ j: Int) -> T? { guard let a, !a.isEmpty else { return nil }; return a[min(j, a.count - 1)] }
 }
 
 /// Открытое чтение исходника: следующий кусок того же файла, идущий подряд, продолжает его без перемотки.
-final class SourceReader {
+/// Источник кадров куска: видео (чтение по порядку) или фото (один кадр на весь кусок).
+protocol FrameProvider: AnyObject {
+    var path: String { get }
+    var lastTs: Double { get set }
+    func frame(at ts: Double) -> CVPixelBuffer
+    func close()
+}
+
+/// Фото с диска: ориентация EXIF применяется, как при показе; кадр BGRA создаётся один раз.
+final class ImageSource: FrameProvider {
+    let path: String
+    var lastTs = -1.0
+    let buffer: CVPixelBuffer
+    init(path: String) {
+        self.path = path
+        guard let src = CGImageSourceCreateWithURL(URL(fileURLWithPath: path) as CFURL, nil),
+              let props = CGImageSourceCopyPropertiesAtIndex(src, 0, nil) as? [CFString: Any],
+              let pw = props[kCGImagePropertyPixelWidth] as? Int, let ph = props[kCGImagePropertyPixelHeight] as? Int,
+              let img = CGImageSourceCreateThumbnailAtIndex(src, 0, [
+                  kCGImageSourceCreateThumbnailFromImageAlways: true,
+                  kCGImageSourceCreateThumbnailWithTransform: true,
+                  kCGImageSourceThumbnailMaxPixelSize: max(pw, ph),
+              ] as CFDictionary)
+        else { fail("фото не читается: \(path)") }
+        let w = img.width, h = img.height
+        var pb: CVPixelBuffer?
+        CVPixelBufferCreate(nil, w, h, kCVPixelFormatType_32BGRA, [kCVPixelBufferIOSurfacePropertiesKey: [:] as [String: Any]] as CFDictionary, &pb)
+        guard let pb else { fail("нет буфера для фото") }
+        CVPixelBufferLockBaseAddress(pb, [])
+        // без premultiply: прозрачность фото учитывается дальше в обработке, как в окне программы
+        let ctx = CGContext(data: CVPixelBufferGetBaseAddress(pb), width: w, height: h, bitsPerComponent: 8,
+                            bytesPerRow: CVPixelBufferGetBytesPerRow(pb), space: CGColorSpace(name: CGColorSpace.sRGB)!,
+                            bitmapInfo: CGImageAlphaInfo.premultipliedFirst.rawValue | CGBitmapInfo.byteOrder32Little.rawValue)!
+        ctx.clear(CGRect(x: 0, y: 0, width: w, height: h))
+        ctx.draw(img, in: CGRect(x: 0, y: 0, width: w, height: h))
+        CVPixelBufferUnlockBaseAddress(pb, [])
+        // CGContext хранит premultiplied — переводим в обычную альфу, как отдаёт холст окна
+        CVPixelBufferLockBaseAddress(pb, [])
+        var vb = vImage_Buffer(data: CVPixelBufferGetBaseAddress(pb), height: vImagePixelCount(h), width: vImagePixelCount(w), rowBytes: CVPixelBufferGetBytesPerRow(pb))
+        vImageUnpremultiplyData_RGBA8888(&vb, &vb, vImage_Flags(kvImageNoFlags)) // альфа последняя — порядок цветов не важен
+        CVPixelBufferUnlockBaseAddress(pb, [])
+        buffer = pb
+    }
+    func frame(at ts: Double) -> CVPixelBuffer { lastTs = ts; return buffer }
+    func close() {}
+}
+
+final class SourceReader: FrameProvider {
     let path: String
     let reader: AVAssetReader
     let out: AVAssetReaderOutput
@@ -482,8 +531,9 @@ final class SourceReader {
         guard let smp = cur, let img = CMSampleBufferGetImageBuffer(smp) else { fail("прямой путь: нет кадра на \(ts) с") }
         return img
     }
+    func close() { reader.cancelReading() }
 }
-var sources: [SourceReader?] = [nil, nil] // 0 — основной источник, 1 — второй (кроссфейд)
+var sources: [FrameProvider?] = [nil, nil] // 0 — основной источник, 1 — второй (кроссфейд)
 
 /// Слой поверх видео (титры, логотипы, картинки): BGRA с premultiplied alpha; nil — слоя нет.
 var overlay: CVPixelBuffer?
@@ -726,11 +776,11 @@ func composeFrame(_ img: CVPixelBuffer) -> CVPixelBuffer {
 }
 
 /// Читатель источника для роли (0/1): кусок, идущий подряд в том же файле, продолжает чтение без перемотки.
-func reader(_ role: Int, _ seg: Segment) -> SourceReader {
+func reader(_ role: Int, _ seg: Segment) -> FrameProvider {
     let step = (seg.rate ?? 1) / fps
-    if let s = sources[role], s.path == seg.path, s.lastTs >= 0, abs(seg.start - (s.lastTs + step)) < step * 0.5 + 1e-4 { return s }
-    sources[role]?.reader.cancelReading()
-    let r = SourceReader(path: seg.path, from: seg.start, toneMap: seg.tm ?? false)
+    if let s = sources[role], s.path == seg.path, (s is ImageSource) || (s.lastTs >= 0 && abs(seg.start - (s.lastTs + step)) < step * 0.5 + 1e-4) { return s }
+    sources[role]?.close()
+    let r: FrameProvider = seg.img == true ? ImageSource(path: seg.path) : SourceReader(path: seg.path, from: seg.start, toneMap: seg.tm ?? false)
     sources[role] = r
     return r
 }
@@ -772,7 +822,7 @@ func directSegment(_ seg: Segment, firstIndex: Int, key: Bool) {
             encode(composeFrame(img), index: firstIndex + j, key: key && j == 0)
         }
     }
-    if top == nil { sources[1]?.reader.cancelReading(); sources[1] = nil }
+    if top == nil { sources[1]?.close(); sources[1] = nil }
 }
 
 loop: while readExact(&header, 10) {
@@ -796,6 +846,24 @@ loop: while readExact(&header, 10) {
         }
         CVPixelBufferUnlockBaseAddress(pb, [])
         encode(pb, index: index, key: (flags & 1) != 0)
+    case 7:
+        // неизменный кадр (заставка, титры на фоне): первые 4 байта — число кадров, затем RGBA; кодируется n раз
+        guard len == 4 + frameBytes else { fail("неверный размер неизменного кадра \(len)") }
+        var cnt = [UInt8](repeating: 0, count: 4)
+        guard readExact(&cnt, 4), readExact(&rgba, frameBytes) else { fail("обрыв неизменного кадра") }
+        let n = Int(UInt32(cnt[0]) | UInt32(cnt[1]) << 8 | UInt32(cnt[2]) << 16 | UInt32(cnt[3]) << 24)
+        var pb: CVPixelBuffer?
+        CVPixelBufferCreate(nil, width, height, kCVPixelFormatType_32BGRA, [kCVPixelBufferIOSurfacePropertiesKey: [:] as [String: Any]] as CFDictionary, &pb)
+        guard let pb else { fail("нет кадрового буфера") }
+        CVPixelBufferLockBaseAddress(pb, [])
+        rgba.withUnsafeMutableBytes { src in
+            var sb = vImage_Buffer(data: src.baseAddress, height: vImagePixelCount(height), width: vImagePixelCount(width), rowBytes: width * 4)
+            var d = vImage_Buffer(data: CVPixelBufferGetBaseAddress(pb), height: vImagePixelCount(height), width: vImagePixelCount(width), rowBytes: CVPixelBufferGetBytesPerRow(pb))
+            let map: [UInt8] = [2, 1, 0, 3]
+            vImagePermuteChannels_ARGB8888(&sb, &d, map, vImage_Flags(kvImageNoFlags))
+        }
+        CVPixelBufferUnlockBaseAddress(pb, [])
+        for k in 0..<n { encode(pb, index: index + k, key: (flags & 1) != 0 && k == 0) }
     case 6:
         // слой поверх видео для следующих кусков прямого пути: RGBA ширина×высота; длина 0 — убрать слой
         if len == 0 { overlay = nil; break }

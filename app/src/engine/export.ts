@@ -109,11 +109,19 @@ class EventFrames {
     if (!m?.url) return
     // кэш превью читает прокси (быстрее), рендер — всегда оригинал
     const url = this.proxy && m.proxyUrl ? m.proxyUrl : m.url
-    // файл с диска читается по частям (запросы диапазонов), а не целиком в память
-    const source = m.path ? new UrlSource(url) : new BlobSource(await (await fetch(url)).blob())
-    this.input = new Input({ source, formats: ALL_FORMATS })
-    const track = await this.input.getPrimaryVideoTrack()
-    if (!track) return
+    // файл с диска читается по частям (запросы диапазонов), а не целиком в память;
+    // при сбое — ещё одна попытка, затем чтение файла целиком, чтобы клип не пропал из кадра молча
+    let track = null
+    for (let attempt = 0; attempt < 3 && !track; attempt++) {
+      try {
+        const source = m.path && attempt < 2 ? new UrlSource(url) : new BlobSource(await (await fetch(url)).blob())
+        this.input = new Input({ source, formats: ALL_FORMATS })
+        track = await this.input.getPrimaryVideoTrack()
+      } catch (e) {
+        if (attempt === 2) throw e
+      }
+    }
+    if (!track) throw new Error(`видео «${m.name}» не читается`)
     const sink = new VideoSampleSink(track)
     this.iter = sink.samples(this.e.offset, this.e.offset + this.e.length * rateOf(this.e) + 1)
   }
@@ -386,8 +394,11 @@ export async function openFrameSources(start: number, end: number, proxy = false
     try {
       await f.open()
       frames.set(e.id, f)
-    } catch {
+    } catch (err) {
       f.close()
+      // лучше остановить рендер с понятной ошибкой, чем молча выпустить ролик без клипа
+      for (const g of frames.values()) g.close()
+      throw err
     }
   }
   return frames
@@ -396,6 +407,9 @@ export async function openFrameSources(start: number, end: number, proxy = false
 /** Отрисовать кадр таймлайна в момент t в canvas размера W×H. */
 export async function renderFrame(canvas: HTMLCanvasElement, frames: Map<string, EventFrames>, t: number, W: number, H: number, extra: { transparent?: boolean; skip?: Set<string> } = {}) {
   const events = flatDoc(useEditor.getState().doc).events
+  // фото в кадре должны быть загружены до рисования
+  for (const e of events)
+    if (e.kind === 'video' && t >= e.start && t < e.start + e.length && mediaById(e.mediaId)?.kind === 'image') await player.ensureImage(e.mediaId!)
   const sources = new Map<string, FrameSource>()
   for (const [id, f] of frames) {
     const e = events.find((x) => x.id === id)!
@@ -445,6 +459,7 @@ interface DirectLayer {
   crop: number[][]
   plain: boolean[] // кадр ложится в проект без движения, обрезки, поворота и вписывания — достаточно масштабирования
   hdr: boolean
+  image: boolean
   mask: number[][] // маска Pan/Crop по кадрам ([0] — нет)
   clip: number[][] // переход «шторка»/«диафрагма» по кадрам ([0] — нет)
 }
@@ -456,6 +471,8 @@ interface DirectSeg {
   key: string
   layers: DirectLayer[]
   overlay: string | null
+  /** неизменный кадр без файлов (заставка на фоне, титры на чёрном, пустота): рисуется один раз */
+  still?: boolean
 }
 
 interface Probe {
@@ -465,6 +482,7 @@ interface Probe {
   dw: number
   dh: number
   hdr: boolean // HDR-исходник: кодировщик читает его уже переведённым в SDR и повёрнутым
+  image?: boolean // фото: кодировщик читает его сам (с поворотом EXIF), один кадр на весь кусок
 }
 
 /**
@@ -491,7 +509,10 @@ export async function planDirect(start: number, total: number, fps: number, W: n
     if (probes.has(mediaId)) return probes.get(mediaId)!
     const m = mediaById(mediaId)
     let ok: Probe | null = null
-    if (m?.kind === 'video' && m.path && m.status === 'ready') {
+    if (m?.kind === 'image' && m.path && m.status === 'ready' && m.width > 0) {
+      // фото: размеры уже с учётом поворота EXIF (как его показывает окно)
+      ok = { w: m.width, h: m.height, T: new DOMMatrix(), dw: m.width, dh: m.height, hdr: false, image: true }
+    } else if (m?.kind === 'video' && m.path && m.status === 'ready') {
       const r = await invoke<[number, number, boolean, number[], boolean]>('jc_probe', { path: m.path }).catch(() => null)
       if (r && r[2] && r[0] > 0) {
         const [a, b, c, d, tx, ty] = r[3]
@@ -537,7 +558,8 @@ export async function planDirect(start: number, total: number, fps: number, W: n
     const inv = pr.T.inverse()
     const q = [new DOMPoint(cl * sw, ct * sh), new DOMPoint((cl + cw) * sw, (ct + ch) * sh)].map((p) => p.matrixTransform(inv))
     const crop = [Math.min(q[0].x, q[1].x), Math.min(q[0].y, q[1].y), Math.abs(q[1].x - q[0].x), Math.abs(q[1].y - q[0].y)]
-    const plainFit = M.isIdentity && pr.T.isIdentity && !cropped && Math.abs(sw / sh - W / H) < 0.005
+    // фото всегда проходит обработку: у него может быть прозрачность, а размер почти никогда не совпадает с кадром
+    const plainFit = !pr.image && M.isIdentity && pr.T.isIdentity && !cropped && Math.abs(sw / sh - W / H) < 0.005
     // маска задана в кадре события и движется вместе с ним: передаём её фигуру и обратное движение
     let mask = [0]
     if (hasMask(pc)) {
@@ -578,7 +600,7 @@ export async function planDirect(start: number, total: number, fps: number, W: n
     // фейд/затемнение — прозрачность; шторка/диафрагма — покрытие кадра
     const fade = p >= 1 || ftype === 'wipe' || ftype === 'iris' ? 1 : ftype === 'dip' ? Math.max(0, 2 * p - 1) : p
     const clip = p < 1 && (ftype === 'wipe' || ftype === 'iris') ? [ftype === 'wipe' ? 1 : 2, p] : [0]
-    return { e, path: m!.path!, src, hdr: pr.hdr, clip, alpha: tr.level * envAt(tr.levelEnv, t, 1) * e.level * fade, ...placement(tr, pc, pr) }
+    return { e, path: m!.path!, src: pr.image ? 0 : src, hdr: pr.hdr, image: !!pr.image, clip, alpha: tr.level * envAt(tr.levelEnv, t, 1) * e.level * fade, ...placement(tr, pc, pr) }
   }
 
   const segs: DirectSeg[] = []
@@ -600,8 +622,21 @@ export async function planDirect(start: number, total: number, fps: number, W: n
       }
       if (frame) for (const e of above) if (mediaById(e.mediaId)?.kind === 'video') slowIds.add(e.id)
     }
+    // кадр без видео и фото из файлов (только генераторы, титры или пустота): неизменный — рисуется один раз
+    const stillKey =
+      !frame && vis.every((e) => !(mediaById(e.mediaId)?.kind === 'video'))
+        ? 'still|' + vis.sort((a, b) => order.get(a.trackId)! - order.get(b.trackId)!).map((e) => layerKey(e, t)).join('|')
+        : null
+    if (stillKey) {
+      if (cur && cur.still && cur.key === stillKey && cur.first + cur.frames === i) cur.frames++
+      else {
+        if (cur) segs.push(cur)
+        cur = { first: i, frames: 1, key: stillKey, layers: [], overlay: null, still: true }
+      }
+      continue
+    }
     const key = frame ? frame.layers.map((l) => l.e.id).join('+') : ''
-    const cont = frame && cur && cur.key === key && cur.first + cur.frames === i && cur.overlay === frame.overlay
+    const cont = frame && cur && !cur.still && cur.key === key && cur.first + cur.frames === i && cur.overlay === frame.overlay
     if (cont) cur!.frames++
     else {
       if (cur) segs.push(cur)
@@ -611,7 +646,7 @@ export async function planDirect(start: number, total: number, fps: number, W: n
             frames: 1,
             key,
             overlay: frame.overlay,
-            layers: frame.layers.map((l) => ({ id: l.e.id, path: l.path, start: l.src, rate: rateOf(l.e), ops: opsOf(l.e)!, alpha: [], xf: [], crop: [], plain: [], hdr: l.hdr, mask: [], clip: [] })),
+            layers: frame.layers.map((l) => ({ id: l.e.id, path: l.path, start: l.src, rate: rateOf(l.e), ops: opsOf(l.e)!, alpha: [], xf: [], crop: [], plain: [], hdr: l.hdr, image: l.image, mask: [], clip: [] })),
           }
         : null
     }
@@ -631,7 +666,7 @@ export async function planDirect(start: number, total: number, fps: number, W: n
   // нижнее видео, которое прямым путём идёт совсем недолго, не стоит открытия файла — собирается обычным путём
   const runLen = new Map<string, number>()
   for (const g of segs) runLen.set(g.key, (runLen.get(g.key) ?? 0) + g.frames)
-  const short = (g: DirectSeg) => g.layers.length === 1 && runLen.get(g.key)! < 6
+  const short = (g: DirectSeg) => !g.still && g.layers.length === 1 && runLen.get(g.key)! < 6
   for (const g of segs)
     if (short(g))
       for (let i = g.first; i < g.first + g.frames; i++) {
@@ -657,6 +692,7 @@ function segMessage(seg: DirectSeg, k: number, n: number, fps: number) {
       rate: L.rate,
       ...(L.ops.length ? { ops: L.ops } : {}),
       ...(L.hdr ? { tm: true } : {}),
+      ...(L.image ? { img: true, start: 0, rate: 1 } : {}),
       ...(L.mask.slice(k, k + n).some((v) => v[0]) ? { mask: pack(L.mask), xf: pack(L.xf), crop: pack(L.crop) } : {}),
       ...(L.clip.slice(k, k + n).some((v) => v[0]) ? { clip: pack(L.clip) } : {}),
       ...(alpha.length > 1 || alpha[0] < 0.9999 ? { alpha } : {}),
@@ -674,6 +710,8 @@ export let directFrames = 0
 export const renderTimes = { plan: 0, audio: 0, total: 0 }
 /** Сколько раз за рендер перерисовывался слой поверх видео. */
 export let overlayRenders = 0
+/** Сколько неизменных кадров нарисовано (заставки, титры на фоне). */
+export let stillRenders = 0
 /** Замер обычного пути: мс на рендер кадра, чтение пикселей и ожидание передачи (для отчёта самотеста). */
 export const slowStats = { render: 0, read: 0, send: 0, n: 0 }
 
@@ -785,11 +823,26 @@ export async function exportJurasCodec(o: ExportOptions, outPath: string): Promi
   const frames = await openFrameSources(start, end, false, plan ? plan.slowIds : undefined)
   directFrames = 0
   overlayRenders = 0
+  stillRenders = 0
   let sentOverlay: string | null = null
   try {
     for (let i = 0; i < total; i++) {
       if (o.signal.aborted) throw new DOMException('Отменено', 'AbortError')
       const seg = segAt.get(i)
+      if (seg?.still) {
+        // неизменный кадр: рисуется один раз, кодировщик повторяет его нужное число раз
+        await sendAudioUntil(Math.ceil(((i + seg.frames + fps) / fps) * project.sampleRate))
+        await renderFrame(canvas, frames, start + i / fps, W, H)
+        const px = new Uint8Array(4 + W * H * 4)
+        new DataView(px.buffer).setUint32(0, seg.frames, true)
+        px.set(new Uint8Array(ctx.getImageData(0, 0, W, H).data.buffer), 4)
+        await send(7, px, i, cuts.has(i) ? 1 : 0)
+        directFrames += seg.frames
+        stillRenders++
+        i += seg.frames - 1
+        o.onProgress(i / total, i, total)
+        continue
+      }
       if (seg) {
         // слой поверх видео: перерисовывается и передаётся, только если изменился
         if (seg.overlay !== sentOverlay) {
