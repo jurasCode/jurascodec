@@ -402,3 +402,21 @@ pub async fn jc_peaks(path: String, rate: u32) -> Result<tauri::ipc::Response, S
     let bytes = tauri::async_runtime::spawn_blocking(move || jcenc_bytes(args)).await.map_err(|e| e.to_string())??;
     Ok(tauri::ipc::Response::new(bytes))
 }
+
+/// Точный пик звука куска файла (0..1+) — для нормализации событий.
+#[tauri::command]
+pub async fn jc_peak(path: String, from: f64, dur: f64) -> Result<f64, String> {
+    let args = vec!["--peak-in".into(), path, "--from".into(), from.to_string(), "--dur".into(), dur.to_string()];
+    let out = tauri::async_runtime::spawn_blocking(move || jcenc_bytes(args)).await.map_err(|e| e.to_string())??;
+    String::from_utf8_lossy(&out)
+        .trim()
+        .strip_prefix("peak ")
+        .and_then(|v| v.parse().ok())
+        .ok_or_else(|| "пик не измерен".into())
+}
+
+/// Удалить недописанный файл рендера (отмена или ошибка).
+#[tauri::command]
+pub fn remove_render_file(path: String) {
+    let _ = std::fs::remove_file(path);
+}

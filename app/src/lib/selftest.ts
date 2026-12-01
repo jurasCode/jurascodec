@@ -236,54 +236,66 @@ export async function runSelfTest(dir: string) {
       // HDR-ролик (HLG, BT.2020): кодировщик переводит его в SDR сам
       const [hid] = await importPaths([`${dir}/hlg.mov`]).catch(() => [] as string[])
       if (hid) pm2(hid, rid ? 15 : 12, clips[0].trackId)
+      // хромакей + маска с растушёвкой, переход «шторка», переход «диафрагма» — тоже через кодировщик
+      for (const at of [18, 21, 24]) pm2(sid, at, clips[0].trackId)
+      const extra = useEditor.getState().doc.events.filter((e) => e.mediaId === sid && e.kind === 'video' && e.start >= 17.9).sort((x, y) => x.start - y.start)
+      uev([extra[0].id], (e) => ({
+        ...e,
+        fx: [{ id: 'k', type: 'chromakey', amount: 1, params: { key: '#10b981', tolerance: 0.06, softness: 0.08, spill: 0.4 } }],
+        panCrop: [{ t: 0, x: 0, y: 0, scale: 1, rotation: 0, mask: 'ellipse', maskX: 0.5, maskY: 0.5, maskW: 0.7, maskH: 0.6, maskFeather: 0.05 }],
+      }), 'хромакей и маска')
+      uev([extra[1].id], (e) => ({ ...e, fadeIn: 1.5, fadeInType: 'wipe' }), 'шторка')
+      uev([extra[2].id], (e) => ({ ...e, fadeOut: 1.5, fadeOutType: 'iris' }), 'диафрагма')
       const end = projectEnd()
-      const run = async (direct: boolean, file: string) => {
-        const t = performance.now()
-        const r = await ex.exportJurasCodec(
-          { preset: 'jurascodec', quality: 'high', scale: 1, range: { start: 0, end }, audio: true, signal: new AbortController().signal, onProgress: () => {}, direct },
-          `${dir}/${file}`,
-        )
-        return { ...r, fps: r.frames / ((performance.now() - t) / 1000), direct: ex.directFrames }
-      }
-      Object.assign(ex.slowStats, { render: 0, read: 0, send: 0, n: 0 })
-      const slow = await run(false, 'selftest-slow.mp4')
-      const ss = ex.slowStats
-      step(`обычный путь на кадр: рендер ${(ss.render / ss.n).toFixed(1)} мс, чтение ${(ss.read / ss.n).toFixed(1)} мс, передача ${(ss.send / ss.n).toFixed(1)} мс`)
-      const fast = await run(true, 'selftest-direct.mp4')
+      const t0r = performance.now()
+      const fast = await ex.exportJurasCodec(
+        { preset: 'jurascodec', quality: 'high', scale: 1, range: { start: 0, end }, audio: true, signal: new AbortController().signal, onProgress: () => {} },
+        `${dir}/selftest-direct.mp4`,
+      )
+      const fastFps = fast.frames / ((performance.now() - t0r) / 1000)
+      const direct = ex.directFrames
       const overlays = ex.overlayRenders
       const [did] = await importPaths([`${dir}/selftest-direct.mp4`])
       const dm = useEditor.getState().media.find((x) => x.id === did)
-      // картинка прямого пути совпадает с обычным: средняя разница кадра с титром (4,5 с) и без (1 с)
+      // эталон — тот же кадр, собранный в окне программы; сравнение уменьшенных кадров (480×270)
       const { ALL_FORMATS, Input, BlobSource, VideoSampleSink } = await import('mediabunny')
       const { convertFileSrc } = await import('@tauri-apps/api/core')
-      const grab = async (file: string, ts: number) => {
-        const blob = await (await fetch(convertFileSrc(`${dir}/${file}`))).blob()
-        const tr = await new Input({ source: new BlobSource(blob), formats: ALL_FORMATS }).getPrimaryVideoTrack()
-        const smp = await new VideoSampleSink(tr!).getSample(ts)
+      const blob = await (await fetch(convertFileSrc(`${dir}/selftest-direct.mp4`))).blob()
+      const vtrack = await new Input({ source: new BlobSource(blob), formats: ALL_FORMATS }).getPrimaryVideoTrack()
+      const sink = new VideoSampleSink(vtrack!)
+      const small = (draw: (g: CanvasRenderingContext2D) => void) => {
         const c = document.createElement('canvas')
         c.width = 480
         c.height = 270
-        smp!.draw(c.getContext('2d')!, 0, 0, 480, 270)
+        const g = c.getContext('2d')!
+        draw(g)
+        return g.getImageData(0, 0, 480, 270).data
+      }
+      const big = document.createElement('canvas')
+      const refFrames = await ex.openFrameSources(0, end)
+      const results: Record<string, number> = {}
+      const points: [string, number][] = [
+        ['чистое', 1], ['кроссфейд', 2.75], ['цвет', 4.0], ['титр', 4.5], ['наезд', 7.5], ['появление+обрезка+размытие', 9.4],
+        ...(rid ? ([['повёрнутое', 13.5]] as [string, number][]) : []),
+        ['хромакей+маска', 19.5], ['шторка', 21.7], ['диафрагма', 26.0],
+      ]
+      for (const [name, ts] of points) {
+        const t = Math.round(ts * 30) / 30 + 1 / 60
+        await ex.renderFrame(big, refFrames, t, 1920, 1080)
+        const a = small((g) => g.drawImage(big, 0, 0, 480, 270))
+        const smp = await sink.getSample(t)
+        const b = small((g) => smp!.draw(g, 0, 0, 480, 270))
         smp!.close()
-        return c.getContext('2d')!.getImageData(0, 0, 480, 270).data
-      }
-      const diff = async (ts: number) => {
-        const a = await grab('selftest-slow.mp4', ts)
-        const b = await grab('selftest-direct.mp4', ts)
         let d = 0
-        for (let i = 0; i < a.length; i += 4) d += Math.abs(a[i] - b[i]) + Math.abs(a[i + 1] - b[i + 1]) + Math.abs(a[i + 2] - b[i + 2])
-        return d / (a.length / 4) / 3
+        for (let q = 0; q < a.length; q += 4) d += Math.abs(a[q] - b[q]) + Math.abs(a[q + 1] - b[q + 1]) + Math.abs(a[q + 2] - b[q + 2])
+        results[name] = d / (a.length / 4) / 3
       }
-      const dTitle = await diff(4.5)
-      const dPlain = await diff(1)
-      const dColor = await diff(4.0)
-      const dZoom = await diff(7.5)
-      const dFade = await diff(9.4)
-      const dXfade = await diff(2.75)
-      const dRot = rid ? await diff(13.5) : -1
+      for (const f of refFrames.values()) f.close()
       useEditor.setState(saved)
-      step(`умный рендер: обычный ${slow.fps.toFixed(0)} кадр/с (${(slow.bytes / 1048576).toFixed(1)} МБ), прямой ${fast.fps.toFixed(0)} кадр/с (${(fast.bytes / 1048576).toFixed(1)} МБ, прямых кадров ${fast.direct}/${fast.frames}, перерисовок слоя ${overlays}); файл: ${dm?.status}, ${dm?.duration?.toFixed(2)} с; отличие от обычного пути (из 255): чистое ${dPlain.toFixed(2)}, титр ${dTitle.toFixed(2)}, цвет ${dColor.toFixed(2)}, наезд ${dZoom.toFixed(2)}, появление+обрезка+размытие ${dFade.toFixed(2)}, кроссфейд ${dXfade.toFixed(2)}, повёрнутое видео ${dRot.toFixed(2)}`)
-      if (dm?.status !== 'ready' || fast.frames !== slow.frames || fast.direct < fast.frames * 0.9 || Math.abs((dm.duration ?? 0) - end) > 0.1 || Math.max(dTitle, dPlain, dColor, dZoom, dFade, dXfade, dRot) > 4) throw new Error('умный рендер работает неверно')
+      const worst = Math.max(...Object.values(results))
+      step(`умный рендер: ${fastFps.toFixed(0)} кадр/с, ${(fast.bytes / 1048576).toFixed(1)} МБ, прямых кадров ${direct}/${fast.frames}, перерисовок слоя ${overlays}; файл: ${dm?.status}, ${dm?.duration?.toFixed(2)} с; отличие от сборки в окне (из 255): ${Object.entries(results).map(([k, v]) => `${k} ${v.toFixed(2)}`).join(', ')}`)
+      // пустые промежутки (их и так нечего кодировать) идут обычным путём — допуск 15 %
+      if (dm?.status !== 'ready' || direct < fast.frames * 0.85 || Math.abs((dm.duration ?? 0) - end) > 0.1 || worst > 4) throw new Error('умный рендер работает неверно')
     }
     {
       // звук длинного проекта сводится окнами по 30 с: громкость файла совпадает со сведением целиком

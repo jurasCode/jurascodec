@@ -262,7 +262,7 @@ function gradeTables(f: Fx): { lut: Uint8Array[]; sat: number } {
   return { lut, sat: 1 + (n('saturation') - 1) * mix }
 }
 
-export type NativeOp = { k: 'matrix'; m: number[] } | { k: 'lut'; r: number[]; g: number[]; b: number[] } | { k: 'blur'; radius: number }
+export type NativeOp = { k: 'matrix' | 'chroma'; m: number[] } | { k: 'lut'; r: number[]; g: number[]; b: number[] } | { k: 'blur'; radius: number }
 
 /**
  * Цепочка эффектов → операции нативного кодировщика (умный рендер), та же математика, что applyFxPixels.
@@ -278,7 +278,13 @@ export function nativeOps(fx: Fx[], scale: number): NativeOp[] | null {
     pending = false
   }
   for (const f of fx) {
-    if (f.type === 'chromakey') return null
+    if (f.type === 'chromakey') {
+      flush()
+      const k = String(fxParam(f, 'key')).replace('#', '').padEnd(6, '0')
+      const v = parseInt(k.slice(0, 6), 16)
+      out.push({ k: 'chroma', m: [(v >> 16) & 255, (v >> 8) & 255, v & 255, Number(fxParam(f, 'tolerance')), Number(fxParam(f, 'softness')), Number(fxParam(f, 'spill')), f.amount] })
+      continue
+    }
     if (f.type === 'blur') {
       flush()
       const sigma = f.amount * scale

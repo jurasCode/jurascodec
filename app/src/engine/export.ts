@@ -24,7 +24,7 @@ import { envAt, hasMask, IDENTITY, isIdentity, motionAt } from '@/lib/automation
 import { nativeOps, type NativeOp } from '@/lib/pixelfx'
 import { effectiveFades, fadeProgress } from '@/lib/fades'
 import { flatDoc } from '@/lib/flatten'
-import { buildChain } from '@/lib/audiofx'
+import { buildChain, effectTail } from '@/lib/audiofx'
 import { rateOf, mediaById, projectEnd, useEditor } from '@/store/editor'
 import type { Motion, TLEvent, Track } from '@/store/types'
 import { player, type FrameSource } from './player'
@@ -51,7 +51,7 @@ export const PRESETS: Record<ExportPreset, { label: string; codec: 'avc' | 'hevc
   proreshq: { label: 'MOV — Apple ProRes 422 HQ (мастер-копия)', codec: 'hevc', ext: 'mov', hw: true, native: 'prores-hq' },
   // H.264 и HEVC тоже идут через нативный кодировщик: умный рендер и запись прямо в файл
   h264: { label: 'MP4 — H.264 (максимальная совместимость)', codec: 'avc', ext: 'mp4', hw: true, native: 'h264' },
-  hevc: { label: 'MP4 — HEVC / H.265 (заданный битрейт)', codec: 'hevc', ext: 'mp4', hw: true, native: 'hevc', rateMode: 'bitrate' },
+  hevc: { label: 'MP4 — HEVC / H.265 под заданный размер файла (фиксированный битрейт)', codec: 'hevc', ext: 'mp4', hw: true, native: 'hevc', rateMode: 'bitrate' },
   av1: { label: 'MP4 — AV1 (максимальное сжатие)', codec: 'av1', ext: 'mp4', hw: false },
   vp9: { label: 'WebM — VP9 + Opus (веб)', codec: 'vp9', ext: 'webm', hw: false },
 }
@@ -172,9 +172,10 @@ export async function mixAudioWindows(
   onWindow: (L: Float32Array, R: Float32Array) => Promise<void> | void,
   win = 30,
 ) {
+  const pre = prerollSeconds()
   for (let ws = start; ws < end - 1e-6; ws += win) {
     const we = Math.min(end, ws + win)
-    const from = Math.max(start, ws - 2)
+    const from = Math.max(start, ws - pre)
     const buf = await mixAudio(from, we, sampleRate, signal)
     const off = Math.round((ws - from) * sampleRate)
     const n = Math.round((we - ws) * sampleRate)
@@ -182,6 +183,12 @@ export async function mixAudioWindows(
     const R = buf ? buf.getChannelData(Math.min(1, buf.numberOfChannels - 1)).slice(off, off + n) : new Float32Array(n)
     await onWindow(L, R)
   }
+}
+
+/** Захлёст окна сведения, с: не меньше 2 с и не меньше самого длинного хвоста эффектов дорожек. */
+function prerollSeconds() {
+  const doc = flatDoc(useEditor.getState().doc)
+  return Math.max(2, ...doc.tracks.filter((t) => t.kind === 'audio').map((t) => effectTail(t.afx) + 0.5))
 }
 
 /** Кусок звука файла через нативный декодер: PCM стерео нужной частоты. null — звука нет или файл не читается. */
@@ -332,7 +339,7 @@ export async function exportProject(o: ExportOptions, outPath: string): Promise<
   const feedAudio = async (t: number) => {
     while (audio && audioUntil < Math.min(end, t + 1)) {
       const we = Math.min(end, audioUntil + AWIN)
-      const from = Math.max(start, audioUntil - 2)
+      const from = Math.max(start, audioUntil - prerollSeconds())
       const buf = await mixAudio(from, we, project.sampleRate, o.signal)
       const off = Math.round((audioUntil - from) * project.sampleRate)
       const n = Math.round((we - audioUntil) * project.sampleRate)
@@ -358,6 +365,8 @@ export async function exportProject(o: ExportOptions, outPath: string): Promise<
     await output.finalize()
   } catch (err) {
     await output.cancel().catch(() => {})
+    // недописанный файл не оставляем
+    await invoke('remove_render_file', { path: outPath }).catch(() => {})
     throw err
   } finally {
     for (const f of frames.values()) f.close()
@@ -409,7 +418,9 @@ const JC_QUALITY: Record<ExportQuality, number> = { low: 0.7, medium: 0.8, high:
  * «Высокое» — 6,06 Мбит/с и 47,0 дБ против 6,52 Мбит/с и 46,3 дБ при прежних настройках (меньше и лучше).
  */
 const JC_GOP = 5
-const jcQuality = (preset: ExportPreset, q: ExportQuality) => JC_QUALITY[q] + (preset === 'jurascodec' ? 0.01 : 0)
+// «Очень высокое» у jurasCodec — 0,88: выше аппаратный кодер резко раздувает файл (0,91 — 40 Мбит/с против 9,7 при 0,88 ради +2 дБ)
+const JC_SCALE: Record<ExportQuality, number> = { low: 0.71, medium: 0.81, high: 0.86, 'very-high': 0.88 }
+const jcQuality = (preset: ExportPreset, q: ExportQuality) => (preset === 'jurascodec' ? JC_SCALE[q] : JC_QUALITY[q])
 
 /** Кадровая частота как дробь: 29,97 → 30000/1001, 23,976 → 24000/1001. */
 function fpsFraction(fps: number): [number, number] {
@@ -434,6 +445,8 @@ interface DirectLayer {
   crop: number[][]
   plain: boolean[] // кадр ложится в проект без движения, обрезки, поворота и вписывания — достаточно масштабирования
   hdr: boolean
+  mask: number[][] // маска Pan/Crop по кадрам ([0] — нет)
+  clip: number[][] // переход «шторка»/«диафрагма» по кадрам ([0] — нет)
 }
 
 /** Кусок прямого пути: кадры [first, first+frames); слои снизу (1 или 2 — кроссфейд); overlay — ключ слоя поверх. */
@@ -525,7 +538,22 @@ export async function planDirect(start: number, total: number, fps: number, W: n
     const q = [new DOMPoint(cl * sw, ct * sh), new DOMPoint((cl + cw) * sw, (ct + ch) * sh)].map((p) => p.matrixTransform(inv))
     const crop = [Math.min(q[0].x, q[1].x), Math.min(q[0].y, q[1].y), Math.abs(q[1].x - q[0].x), Math.abs(q[1].y - q[0].y)]
     const plainFit = M.isIdentity && pr.T.isIdentity && !cropped && Math.abs(sw / sh - W / H) < 0.005
-    return { xf: [A.a, A.b, A.c, A.d, A.e, A.f], crop, plainFit }
+    // маска задана в кадре события и движется вместе с ним: передаём её фигуру и обратное движение
+    let mask = [0]
+    if (hasMask(pc)) {
+      const I = M.inverse()
+      mask = [
+        pc.mask === 'ellipse' ? 2 : 1,
+        pc.maskInvert ? 1 : 0,
+        (pc.maskX ?? 0.5) * W,
+        (pc.maskY ?? 0.5) * H,
+        Math.max(0.5, ((pc.maskW ?? 0.6) * W) / 2),
+        Math.max(0.5, ((pc.maskH ?? 0.6) * H) / 2),
+        ((pc.maskFeather ?? 0) * Math.min(W, H)) / 2,
+        I.a, I.b, I.c, I.d, I.e, I.f,
+      ]
+    }
+    return { xf: [A.a, A.b, A.c, A.d, A.e, A.f], crop, plainFit, mask }
   }
   const fadeOf = (e: TLEvent, t: number) => fadeProgress(e, effectiveFades(e, byTrack.get(e.trackId) ?? [], s.autoCrossfade), t)
   /** Всё, от чего зависит картинка слоя поверх в момент t; совпадение ключей — слой можно не перерисовывать. */
@@ -543,12 +571,14 @@ export async function planDirect(start: number, total: number, fps: number, W: n
     const [p, ftype] = fadeOf(e, t)
     const pc = motionAt(e.panCrop, t - e.start)
     const ok =
-      !e.gen && !hasMask(pc) && (p >= 1 || ftype === 'fade' || ftype === 'dip') && (!tr.blend || tr.blend === 'normal') &&
+      !e.gen && (!tr.blend || tr.blend === 'normal') &&
       !!m && src < m.duration - 0.5 / fps && opsOf(e) !== null
     const pr = ok && e.mediaId ? await probe(e.mediaId) : null
     if (!pr) return null
-    const fade = p >= 1 ? 1 : ftype === 'dip' ? Math.max(0, 2 * p - 1) : p
-    return { e, path: m!.path!, src, hdr: pr.hdr, alpha: tr.level * envAt(tr.levelEnv, t, 1) * e.level * fade, ...placement(tr, pc, pr) }
+    // фейд/затемнение — прозрачность; шторка/диафрагма — покрытие кадра
+    const fade = p >= 1 || ftype === 'wipe' || ftype === 'iris' ? 1 : ftype === 'dip' ? Math.max(0, 2 * p - 1) : p
+    const clip = p < 1 && (ftype === 'wipe' || ftype === 'iris') ? [ftype === 'wipe' ? 1 : 2, p] : [0]
+    return { e, path: m!.path!, src, hdr: pr.hdr, clip, alpha: tr.level * envAt(tr.levelEnv, t, 1) * e.level * fade, ...placement(tr, pc, pr) }
   }
 
   const segs: DirectSeg[] = []
@@ -581,7 +611,7 @@ export async function planDirect(start: number, total: number, fps: number, W: n
             frames: 1,
             key,
             overlay: frame.overlay,
-            layers: frame.layers.map((l) => ({ id: l.e.id, path: l.path, start: l.src, rate: rateOf(l.e), ops: opsOf(l.e)!, alpha: [], xf: [], crop: [], plain: [], hdr: l.hdr })),
+            layers: frame.layers.map((l) => ({ id: l.e.id, path: l.path, start: l.src, rate: rateOf(l.e), ops: opsOf(l.e)!, alpha: [], xf: [], crop: [], plain: [], hdr: l.hdr, mask: [], clip: [] })),
           }
         : null
     }
@@ -592,6 +622,8 @@ export async function planDirect(start: number, total: number, fps: number, W: n
         L.xf.push(l.xf)
         L.crop.push(l.crop)
         L.plain.push(l.plainFit)
+        L.mask.push(l.mask)
+        L.clip.push(l.clip)
       })
     if (!frame) for (const e of vis) slowIds.add(e.id)
   }
@@ -625,6 +657,8 @@ function segMessage(seg: DirectSeg, k: number, n: number, fps: number) {
       rate: L.rate,
       ...(L.ops.length ? { ops: L.ops } : {}),
       ...(L.hdr ? { tm: true } : {}),
+      ...(L.mask.slice(k, k + n).some((v) => v[0]) ? { mask: pack(L.mask), xf: pack(L.xf), crop: pack(L.crop) } : {}),
+      ...(L.clip.slice(k, k + n).some((v) => v[0]) ? { clip: pack(L.clip) } : {}),
       ...(alpha.length > 1 || alpha[0] < 0.9999 ? { alpha } : {}),
       // движение, поворот или обрезка хотя бы в одном кадре — отображение передаётся для всех кадров куска
       ...(L.plain.slice(k, k + n).every(Boolean) ? {} : { xf: pack(L.xf), crop: pack(L.crop) }),
@@ -700,7 +734,7 @@ export async function exportJurasCodec(o: ExportOptions, outPath: string): Promi
 
   // звук отправляется кусками по 1 с, чередуясь с кадрами — так кодировщику проще писать MP4
   const WIN = 30
-  const PRE = 2
+  const PRE = prerollSeconds()
   const totalSamples = Math.round((end - start) * sr)
   let win: { k: number; L: Float32Array; R: Float32Array } | null = null
   const windowAt = async (k: number) => {

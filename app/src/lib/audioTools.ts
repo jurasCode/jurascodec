@@ -45,21 +45,30 @@ export async function analyzeLoudness() {
   }
 }
 
-/** Нормализация выделенных событий: громкость события — так, чтобы его пик был −1 dBFS. */
-export function normalizeSelected() {
+/**
+ * Нормализация выделенных событий: громкость события — так, чтобы его пик был −1 dBFS.
+ * Пик меряется по полному звуку куска нативно (волна строится из 8 кГц и сглаживает резкие пики).
+ */
+export async function normalizeSelected() {
   const s = useEditor.getState()
   const evs = s.doc.events.filter((e) => s.selectedIds.includes(e.id) && e.kind === 'audio')
+  if (!evs.length) return toast.info('Выделите аудиособытия')
+  const { invoke } = await import('@tauri-apps/api/core')
   const levels = new Map<string, number>()
   for (const e of evs) {
     const m = mediaById(e.mediaId)
-    if (!m?.peaks || !m.peaksRate) continue
-    const a = Math.floor(e.offset * m.peaksRate)
-    const b = Math.min(m.peaks.length, Math.ceil((e.offset + e.length * rateOf(e)) * m.peaksRate))
     let peak = 0
-    for (let i = a; i < b; i++) peak = Math.max(peak, m.peaks[i])
+    if (m?.path) peak = await invoke<number>('jc_peak', { path: m.path, from: e.offset, dur: e.length * rateOf(e) }).catch(() => 0)
+    if (!peak && m?.peaks && m.peaksRate) {
+      // без файла на диске — по волне, с запасом 1 дБ на сглаженные пики
+      const a = Math.floor(e.offset * m.peaksRate)
+      const b = Math.min(m.peaks.length, Math.ceil((e.offset + e.length * rateOf(e)) * m.peaksRate))
+      for (let i = a; i < b; i++) peak = Math.max(peak, m.peaks[i])
+      peak *= Math.pow(10, 1 / 20)
+    }
     if (peak > 1e-4) levels.set(e.id, Math.min(8, Math.pow(10, -1 / 20) / peak))
   }
-  if (!levels.size) return toast.info('Выделите аудиособытия')
+  if (!levels.size) return toast.info('В выделенных событиях нет звука')
   updateEvents([...levels.keys()], (e) => ({ ...e, level: levels.get(e.id)! }), 'Нормализация')
   toast.success(`Нормализовано: ${levels.size} соб. (пик −1 dBFS)`)
 }

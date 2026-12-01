@@ -104,6 +104,18 @@ if let src = opts["audio-in"] {
     exit(0)
 }
 
+// jcenc --peak-in <файл> --from <с> --dur <с>: точный пик куска (48 кГц) — для нормализации
+if let src = opts["peak-in"] {
+    var peak: Float = 0
+    readAudio(src, from: Double(opts["from"] ?? "0") ?? 0, dur: Double(opts["dur"] ?? "0") ?? 0, rate: 48000) { buf in
+        var m: Float = 0
+        vDSP_maxmgv(buf.baseAddress!, 1, &m, vDSP_Length(buf.count))
+        peak = max(peak, m)
+    }
+    print("peak \(peak)")
+    exit(0)
+}
+
 if let src = opts["peaks-in"] {
     // пики по 1/rate секунды из звука 8 кГц: точности хватает для волны и синхронизации, читается быстро
     let pr = Int(opts["rate"] ?? "200") ?? 200
@@ -397,6 +409,11 @@ struct Segment: Decodable {
     let b: [Segment]?
     /// HDR-исходник: читать с преобразованием в SDR BT.709 (кадр уже повёрнут, как его показывают)
     let tm: Bool?
+    /// маска Pan/Crop по кадрам: [фигура 1 — прямоугольник, 2 — эллипс; инверсия 0/1; центр x, y; полуширина, полувысота
+    /// (пиксели кадра события); сигма растушёвки (пиксели); обратная матрица движения a b c d e f]
+    let mask: [[Double]]?
+    /// переход по кадрам: [тип 1 — шторка, 2 — диафрагма; прогресс 0..1]
+    let clip: [[Double]]?
     func at<T>(_ a: [T]?, _ j: Int) -> T? { guard let a, !a.isEmpty else { return nil }; return a[min(j, a.count - 1)] }
 }
 
@@ -558,6 +575,10 @@ func processFrame(_ img: CVPixelBuffer, _ seg: Segment, _ j: Int) -> CVPixelBuff
             let ident = (0..<256).map { UInt8($0) }
             // позиции в памяти BGRA: 0 — B, 1 — G, 2 — R, 3 — A
             vImageTableLookUp_ARGB8888(&b, &b, bl, g, r, ident, vImage_Flags(kvImageNoFlags))
+        case "chroma":
+            // хромакей: расстояние до цвета фона в плоскости цветности (как в окне программы)
+            guard let m = op.m, m.count >= 7 else { break }
+            chromaKey(&b, m)
         case "blur":
             let rad = op.radius ?? 0
             if rad < 1 { break }
@@ -574,11 +595,88 @@ func processFrame(_ img: CVPixelBuffer, _ seg: Segment, _ j: Int) -> CVPixelBuff
             break
         }
     }
+    // маска Pan/Crop и переходы «шторка»/«диафрагма» — покрытие пикселя
+    let mk = seg.at(seg.mask, j), cl = seg.at(seg.clip, j)
+    if mk != nil || cl != nil { applyCoverage(&b, mk, cl) }
     // прозрачность пикселя и непрозрачность события над чёрным фоном
     vImagePremultiplyData_RGBA8888(&b, &b, vImage_Flags(kvImageNoFlags))
     if let a = seg.at(seg.alpha, j), a < 0.9999 { applyMatrix(&b, [a, 0, 0, 0, 0, a, 0, 0, 0, 0, a, 0], alpha: a) }
     CVPixelBufferUnlockBaseAddress(out, [])
     return out
+}
+
+/// Хромакей по BGRA (не premultiplied): m = [R, G, B фона 0..255, допуск, мягкость, подавление ореола, сила].
+func chromaKey(_ b: inout vImage_Buffer, _ m: [Double]) {
+    let cbF = { (r: Double, g: Double, bl: Double) in -0.1146 * r - 0.3854 * g + 0.5 * bl }
+    let crF = { (r: Double, g: Double, bl: Double) in 0.5 * r - 0.4542 * g - 0.0458 * bl }
+    let kcb = cbF(m[0], m[1], m[2]), kcr = crF(m[0], m[1], m[2])
+    let tol = m[3] * 180, soft = max(1, m[4] * 180), spill = m[5], mix = max(0, min(1, m[6]))
+    let dom = m[1] >= m[0] && m[1] >= m[2] ? 1 : (m[2] >= m[0] ? 2 : 0) // доминирующий канал фона: R=0 G=1 B=2
+    let w = Int(b.width), h = Int(b.height), rb = b.rowBytes
+    let base = b.data.assumingMemoryBound(to: UInt8.self)
+    DispatchQueue.concurrentPerform(iterations: h) { y in
+        let row = base + y * rb
+        for x in 0..<w {
+            let p = row + x * 4 // B G R A
+            if p[3] == 0 { continue }
+            let r = Double(p[2]), g = Double(p[1]), bl = Double(p[0])
+            let dist = hypot(cbF(r, g, bl) - kcb, crF(r, g, bl) - kcr)
+            let a = dist <= tol ? 0 : dist >= tol + soft ? 1 : (dist - tol) / soft
+            let alpha = 1 - mix * (1 - a)
+            p[3] = UInt8(max(0, min(255, (Double(p[3]) * alpha).rounded(.towardZero))))
+            if spill > 0 {
+                var o = [r, g, bl]
+                let other = (o[(dom + 1) % 3] + o[(dom + 2) % 3]) / 2
+                if o[dom] > other { o[dom] -= (o[dom] - other) * spill * mix }
+                p[2] = UInt8(max(0, min(255, o[0]))); p[1] = UInt8(max(0, min(255, o[1]))); p[0] = UInt8(max(0, min(255, o[2])))
+            }
+        }
+    }
+}
+
+/// Покрытие пикселя маской (с растушёвкой — как размытая тень фигуры) и переходом; умножается на альфу.
+func applyCoverage(_ b: inout vImage_Buffer, _ mk: [Double]?, _ cl: [Double]?) {
+    let w = Int(b.width), h = Int(b.height), rb = b.rowBytes
+    let base = b.data.assumingMemoryBound(to: UInt8.self)
+    let W = Double(w), H = Double(h)
+    DispatchQueue.concurrentPerform(iterations: h) { yi in
+        let row = base + yi * rb
+        let py = Double(yi) + 0.5
+        for xi in 0..<w {
+            let px = Double(xi) + 0.5
+            var cov = 1.0
+            if let m = mk, m[0] != 0 {
+                // точка кадра → координаты события (обратное движение), расстояние до края фигуры
+                let x = m[7] * px + m[9] * py + m[11] - m[2], y = m[8] * px + m[10] * py + m[12] - m[3]
+                let hw = m[4], hh = m[5]
+                var d: Double
+                if m[0] == 2 {
+                    let rr = sqrt((x * x) / (hw * hw) + (y * y) / (hh * hh))
+                    let g = sqrt(pow(x / (hw * hw), 2) + pow(y / (hh * hh), 2)) / max(rr, 1e-9)
+                    d = (1 - rr) / max(g, 1e-9)
+                } else {
+                    let dx = abs(x) - hw, dy = abs(y) - hh
+                    d = dx > 0 || dy > 0 ? -hypot(max(dx, 0), max(dy, 0)) : min(-dx, -dy)
+                }
+                // масштаб движения: расстояние в пикселях кадра
+                let sc = sqrt(abs(m[7] * m[10] - m[8] * m[9]))
+                d /= max(sc, 1e-9)
+                let sigma = m[6]
+                var inside = sigma < 0.5 ? max(0, min(1, d + 0.5)) : 0.5 * erfc(-d / (sigma * 1.41421356))
+                if m[1] == 1 { inside = 1 - inside }
+                cov *= inside
+            }
+            if let c = cl, c[0] != 0 {
+                let p = c[1]
+                if c[0] == 1 { cov *= max(0, min(1, W * p - px + 0.5)) }
+                else {
+                    let r = p * hypot(W, H) / 2
+                    cov *= max(0, min(1, r - hypot(px - W / 2, py - H / 2) + 0.5))
+                }
+            }
+            if cov < 0.9999 { let p = row + xi * 4; p[3] = UInt8((Double(p[3]) * cov).rounded(.towardZero)) }
+        }
+    }
 }
 
 /// Наложить слой поверх (premultiplied BGRA) на кадр BGRA.
@@ -638,7 +736,7 @@ func reader(_ role: Int, _ seg: Segment) -> SourceReader {
 }
 
 func needsProcessing(_ seg: Segment) -> Bool {
-    seg.ops?.isEmpty == false || seg.xf != nil || (seg.alpha?.contains { $0 < 0.9999 } ?? false) || seg.b != nil
+    seg.ops?.isEmpty == false || seg.xf != nil || (seg.alpha?.contains { $0 < 0.9999 } ?? false) || seg.b != nil || seg.mask != nil || seg.clip != nil
 }
 
 func directSegment(_ seg: Segment, firstIndex: Int, key: Bool) {

@@ -207,3 +207,18 @@ export function buildChain(ctx: BaseAudioContext, fx: AudioFx[] | undefined): { 
 
 /** Ключ цепочки: перестраивать узлы только при изменении эффектов. */
 export const chainKey = (fx: AudioFx[] | undefined) => JSON.stringify(fx ?? [])
+
+/** Длина «хвоста» цепочки, с: сколько звучит эффект после конца сигнала (реверберация, эхо с повторами). */
+export function effectTail(fx: AudioFx[] | undefined): number {
+  let tail = 0
+  for (const f of fx ?? []) {
+    if (f.bypass) continue
+    if (f.type === 'reverb') tail = Math.max(tail, afxParam(f, 'size'))
+    if (f.type === 'delay') {
+      const fb = Math.max(0.01, afxParam(f, 'feedback'))
+      // повторы затухают до −60 дБ
+      tail = Math.max(tail, afxParam(f, 'time') * Math.min(40, Math.ceil(Math.log(0.001) / Math.log(fb))))
+    }
+  }
+  return Math.min(10, tail)
+}

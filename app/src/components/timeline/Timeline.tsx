@@ -629,7 +629,8 @@ export function Timeline() {
           }
           style={{ width: contentW }}
         >
-          {evs.map((e) => (
+          {/* рисуются только события в видимой области (± экран запаса) — тысячи событий не тормозят прокрутку */}
+          {evs.filter((e) => (e.start + e.length) * pps >= view.left - laneW && e.start * pps <= view.left + 2 * laneW).map((e) => (
             <EventView
               key={e.id}
               e={e}

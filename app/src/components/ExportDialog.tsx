@@ -20,7 +20,7 @@ const QUALITY_LABEL: Record<ExportQuality, string> = {
 const CARDS: Record<ExportPreset, { title: string; sub: string }> = {
   jurascodec: { title: 'jurasCodec', sub: 'MP4 · лучшее качество и скорость' },
   h264: { title: 'H.264', sub: 'MP4 · совместимость' },
-  hevc: { title: 'HEVC', sub: 'MP4 · меньше размер' },
+  hevc: { title: 'HEVC', sub: 'MP4 · под заданный размер' },
   prores: { title: 'ProRes 422', sub: 'MOV · для монтажа' },
   proreshq: { title: 'ProRes HQ', sub: 'MOV · мастер-копия' },
   av1: { title: 'AV1', sub: 'MP4 · макс. сжатие' },
