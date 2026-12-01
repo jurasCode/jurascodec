@@ -244,8 +244,20 @@ export async function runSelfTest(dir: string) {
         fx: [{ id: 'k', type: 'chromakey', amount: 1, params: { key: '#10b981', tolerance: 0.06, softness: 0.08, spill: 0.4 } }],
         panCrop: [{ t: 0, x: 0, y: 0, scale: 1, rotation: 0, mask: 'ellipse', maskX: 0.5, maskY: 0.5, maskW: 0.7, maskH: 0.6, maskFeather: 0.05 }],
       }), 'хромакей и маска')
-      uev([extra[1].id], (e) => ({ ...e, fadeIn: 1.5, fadeInType: 'wipe' }), 'шторка')
-      uev([extra[2].id], (e) => ({ ...e, fadeOut: 1.5, fadeOutType: 'iris' }), 'диафрагма')
+      // кривые (S-кривая + тёплый красный) и 3D LUT из файла .cube (тёплый «киношный» тон)
+      {
+        const lines = ['TITLE "selftest warm"', 'LUT_3D_SIZE 17']
+        for (let b = 0; b < 17; b++)
+          for (let g = 0; g < 17; g++)
+            for (let r = 0; r < 17; r++) {
+              const R = r / 16, G = g / 16, B = b / 16
+              lines.push(`${Math.min(1, R * 1.1 + 0.03).toFixed(5)} ${(G * 0.95 + 0.02).toFixed(5)} ${(B * 0.8).toFixed(5)}`)
+            }
+        await write(`${dir}/warm.cube`, new TextEncoder().encode(lines.join('\n')))
+      }
+      const curves = JSON.stringify({ m: [[0, 0], [0.25, 0.18], [0.75, 0.84], [1, 1]], r: [[0, 0], [0.5, 0.58], [1, 1]], g: [[0, 0], [1, 1]], b: [[0, 0], [1, 1]] })
+      uev([extra[1].id], (e) => ({ ...e, fadeIn: 1.5, fadeInType: 'wipe', fx: [{ id: 'cv', type: 'curves', amount: 1, params: { pts: curves } }] }), 'шторка')
+      uev([extra[2].id], (e) => ({ ...e, fadeOut: 1.5, fadeOutType: 'iris', fx: [{ id: 'lt', type: 'lut', amount: 0.9, params: { file: `${dir}/warm.cube` } }] }), 'диафрагма')
       // слайд-шоу: фото с наездом камеры (кодировщик читает фото сам), затем титр на чёрном (рисуется один раз)
       {
         const c = document.createElement('canvas')
@@ -302,7 +314,7 @@ export async function runSelfTest(dir: string) {
       const points: [string, number][] = [
         ['чистое', 1], ['кроссфейд', 2.75], ['цвет', 4.0], ['титр', 4.5], ['наезд', 7.5], ['появление+обрезка+размытие', 9.4],
         ...(rid ? ([['повёрнутое', 13.5]] as [string, number][]) : []),
-        ['хромакей+маска', 19.5], ['шторка', 21.7], ['диафрагма', 26.0], ['фото с наездом', 29.0], ['титр на чёрном', 32.5],
+        ['хромакей+маска', 19.5], ['шторка', 21.7], ['кривые', 23.0], ['LUT', 24.5], ['диафрагма', 26.0], ['фото с наездом', 29.0], ['титр на чёрном', 32.5],
       ]
       for (const [name, ts] of points) {
         const t = Math.round(ts * 30) / 30 + 1 / 60

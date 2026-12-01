@@ -18,6 +18,8 @@ export const FX_LIST: { type: FxType; label: string }[] = [
   { type: 'blur', label: 'Размытие' },
   { type: 'color', label: 'Цветокоррекция' },
   { type: 'chromakey', label: 'Хромакей' },
+  { type: 'curves', label: 'Кривые' },
+  { type: 'lut', label: 'LUT (.cube)' },
 ]
 
 export const FX_RANGE: Record<FxType, [number, number, number]> = {
@@ -31,6 +33,8 @@ export const FX_RANGE: Record<FxType, [number, number, number]> = {
   blur: [0, 40, 0.5],
   color: [0, 1, 0.01],
   chromakey: [0, 1, 0.01],
+  curves: [0, 1, 0.01],
+  lut: [0, 1, 0.01],
 }
 
 /** Параметры составных эффектов: ключ, подпись, мин, макс, шаг, по умолчанию. Цвет — строка '#rrggbb'. */
@@ -42,6 +46,8 @@ export interface FxParam {
   step?: number
   def: number | string
   color?: boolean
+  /** особый редактор: кривые или выбор файла */
+  kind?: 'curves' | 'file'
 }
 export const FX_PARAMS: Partial<Record<FxType, FxParam[]>> = {
   color: [
@@ -54,6 +60,8 @@ export const FX_PARAMS: Partial<Record<FxType, FxParam[]>> = {
     { k: 'gamma', label: 'Средние (gamma)', min: 0.2, max: 3, step: 0.01, def: 1 },
     { k: 'gain', label: 'Света (gain)', min: 0, max: 2, step: 0.01, def: 1 },
   ],
+  curves: [{ k: 'pts', label: 'Кривые', def: '', kind: 'curves' }],
+  lut: [{ k: 'file', label: 'Файл LUT', def: '', kind: 'file' }],
   chromakey: [
     { k: 'key', label: 'Цвет фона', def: '#00ff00', color: true },
     { k: 'tolerance', label: 'Допуск', min: 0, max: 1, step: 0.005, def: 0.3 },
@@ -66,7 +74,7 @@ export const fxParam = (f: { type: FxType; params?: Record<string, number | stri
   f.params?.[k] ?? FX_PARAMS[f.type]?.find((p) => p.k === k)?.def ?? 0
 
 /** Эффекты, которые считаются только попиксельно (нет аналога в CSS filter). */
-export const PIXEL_ONLY_FX: FxType[] = ['color', 'chromakey']
+export const PIXEL_ONLY_FX: FxType[] = ['color', 'chromakey', 'curves', 'lut']
 
 export const fxLabel = (t: FxType) => FX_LIST.find((f) => f.type === t)?.label ?? t
 

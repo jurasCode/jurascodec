@@ -10,6 +10,7 @@ import { cellRect, flatDoc, type FlatEvent } from "@/lib/flatten"
 import { cachedFrame } from "@/lib/previewCache"
 import { buildChain, chainKey } from "@/lib/audiofx"
 import { compositeOp } from "@/lib/blend"
+import { setLutLoadedHandler } from "@/lib/curves"
 import { imageObjectUrl } from "@/engine/media"
 import { rateOf, mediaById, projectEnd, setCursor, useEditor } from '@/store/editor'
 import { fontStack, TITLE_DEFAULTS } from '@/lib/titles'
@@ -803,3 +804,6 @@ class Player {
 }
 
 export const player = new Player()
+
+// LUT загружается в фоне — после загрузки кадр перерисовывается
+setLutLoadedHandler(() => player.requestRender())

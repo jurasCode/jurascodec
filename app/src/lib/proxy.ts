@@ -13,7 +13,8 @@ const patch = (id: string, p: Partial<MediaItem>) =>
 /** Нужен ли прокси автоматически: видео больше 1080p (или все видео в режиме «всегда»). */
 export function wantsProxy(m: MediaItem, mode = getSetting('proxyMode')) {
   if (m.kind !== 'video' || !m.path || m.status !== 'ready' || mode === 'never') return false
-  return mode === 'always' || m.width * m.height > 1920 * 1088
+  // HDR: превью по SDR-прокси совпадает с готовым роликом (окно показывает HDR ярче, рендер переводит в SDR)
+  return mode === 'always' || !!m.hdr || m.width * m.height > 1920 * 1088
 }
 
 const queue: string[] = []
@@ -70,6 +71,12 @@ export function startProxies() {
       checking.add(m.id)
       const { invoke, convertFileSrc } = await import('@tauri-apps/api/core')
       const existing = await invoke<string | null>('proxy_existing', { src: m.path }).catch(() => null)
+      // HDR узнаём у кодировщика — для таких клипов прокси нужен всегда
+      const pr = await invoke<[number, number, boolean, number[], boolean]>('jc_probe', { path: m.path }).catch(() => null)
+      if (pr?.[4]) {
+        patch(m.id, { hdr: true })
+        m.hdr = true
+      }
       checking.delete(m.id)
       if (existing) patch(m.id, { proxyState: 'ready', proxyUrl: convertFileSrc(existing), proxyProgress: 1 })
       else if (wantsProxy(m)) makeProxy(m.id)

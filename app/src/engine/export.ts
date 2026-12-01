@@ -22,6 +22,7 @@ import {
 } from 'mediabunny'
 import { envAt, hasMask, IDENTITY, isIdentity, motionAt } from '@/lib/automation'
 import { nativeOps, type NativeOp } from '@/lib/pixelfx'
+import { ensureLut } from '@/lib/curves'
 import { effectiveFades, fadeProgress } from '@/lib/fades'
 import { flatDoc } from '@/lib/flatten'
 import { buildChain, effectTail } from '@/lib/audiofx'
@@ -407,7 +408,9 @@ export async function openFrameSources(start: number, end: number, proxy = false
 /** Отрисовать кадр таймлайна в момент t в canvas размера W×H. */
 export async function renderFrame(canvas: HTMLCanvasElement, frames: Map<string, EventFrames>, t: number, W: number, H: number, extra: { transparent?: boolean; skip?: Set<string> } = {}) {
   const events = flatDoc(useEditor.getState().doc).events
-  // фото в кадре должны быть загружены до рисования
+  // LUT и фото в кадре должны быть загружены до рисования
+  for (const e of events)
+    if (t >= e.start && t < e.start + e.length) for (const f of e.fx) if (f.type === 'lut' && f.params?.file) await ensureLut(String(f.params.file))
   for (const e of events)
     if (e.kind === 'video' && t >= e.start && t < e.start + e.length && mediaById(e.mediaId)?.kind === 'image') await player.ensureImage(e.mediaId!)
   const sources = new Map<string, FrameSource>()

@@ -23,6 +23,7 @@ export interface MediaItem {
   proxyUrl?: string | null
   proxyState?: 'none' | 'queued' | 'making' | 'ready' | 'error' // none — проверено, прокси нет
   proxyProgress?: number
+  hdr?: boolean // HDR-видео (HLG/PQ): превью идёт по SDR-прокси, чтобы совпадать с рендером
 }
 
 export type GeneratorType = 'solid' | 'gradient' | 'text' | 'checker' | 'bars' | 'noise'
@@ -61,6 +62,8 @@ export type FxType =
   | 'hue'
   | 'color' // цветокоррекция: экспозиция, баланс белого, lift/gamma/gain, насыщенность
   | 'chromakey' // хромакей: прозрачность по цвету
+  | 'curves' // кривые: общая и по каналам R, G, B
+  | 'lut' // 3D LUT из файла .cube
 
 export interface Fx {
   id: string

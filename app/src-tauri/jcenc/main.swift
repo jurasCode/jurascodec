@@ -397,7 +397,7 @@ func transferSession() -> VTPixelTransferSession {
 
 /// Обработка кадра источника (та же математика, что в окне программы): цветовая матрица 3×4 (RGB, сдвиг в долях 0..1),
 /// таблицы на канал, размытие (3 прохода box blur ≈ гаусс).
-struct Op: Decodable { let k: String; let m: [Double]?; let r: [UInt8]?; let g: [UInt8]?; let b: [UInt8]?; let radius: Int? }
+struct Op: Decodable { let k: String; let m: [Double]?; let r: [UInt8]?; let g: [UInt8]?; let b: [UInt8]?; let radius: Int?; let path: String? }
 
 /// Кусок прямого пути. Необязательные поля по кадрам (массив длины 1 — одно значение на весь кусок):
 /// alpha — непрозрачность над чёрным, xf — аффинное отображение пикселей исходника в кадр (a b c d tx ty),
@@ -625,6 +625,10 @@ func processFrame(_ img: CVPixelBuffer, _ seg: Segment, _ j: Int) -> CVPixelBuff
             let ident = (0..<256).map { UInt8($0) }
             // позиции в памяти BGRA: 0 — B, 1 — G, 2 — R, 3 — A
             vImageTableLookUp_ARGB8888(&b, &b, bl, g, r, ident, vImage_Flags(kvImageNoFlags))
+        case "lut3d":
+            // 3D LUT из файла .cube: трилинейная интерполяция, как в окне программы
+            guard let path = op.path, let lut = loadCube(path) else { break }
+            applyCube(&b, lut, op.m?.first ?? 1)
         case "chroma":
             // хромакей: расстояние до цвета фона в плоскости цветности (как в окне программы)
             guard let m = op.m, m.count >= 7 else { break }
@@ -653,6 +657,73 @@ func processFrame(_ img: CVPixelBuffer, _ seg: Segment, _ j: Int) -> CVPixelBuff
     if let a = seg.at(seg.alpha, j), a < 0.9999 { applyMatrix(&b, [a, 0, 0, 0, 0, a, 0, 0, 0, 0, a, 0], alpha: a) }
     CVPixelBufferUnlockBaseAddress(out, [])
     return out
+}
+
+/// 3D LUT: размер, значения (r быстрее всего), область определения.
+struct Cube { let n: Int; let data: [Float]; let lo: [Float]; let hi: [Float] }
+var cubes: [String: Cube] = [:]
+
+func loadCube(_ path: String) -> Cube? {
+    if let c = cubes[path] { return c }
+    guard let text = try? String(contentsOfFile: path, encoding: .utf8) else { return nil }
+    var n = 0
+    var lo: [Float] = [0, 0, 0], hi: [Float] = [1, 1, 1]
+    var vals: [Float] = []
+    vals.reserveCapacity(110_000)
+    for raw in text.split(whereSeparator: \.isNewline) {
+        let line = raw.trimmingCharacters(in: .whitespaces)
+        if line.isEmpty || line.hasPrefix("#") { continue }
+        let parts = line.split(whereSeparator: { $0 == " " || $0 == "\t" })
+        let head = parts.first.map { $0.uppercased() } ?? ""
+        if head == "LUT_3D_SIZE", parts.count > 1 { n = Int(parts[1]) ?? 0 }
+        else if head == "DOMAIN_MIN", parts.count > 3 { lo = parts[1...3].compactMap { Float($0) } }
+        else if head == "DOMAIN_MAX", parts.count > 3 { hi = parts[1...3].compactMap { Float($0) } }
+        else if let f = parts.first?.first, f.isNumber || f == "-" || f == "." || f == "+", parts.count >= 3 {
+            for k in 0..<3 { vals.append(Float(parts[k]) ?? 0) }
+        }
+    }
+    guard n >= 2, vals.count >= n * n * n * 3, lo.count == 3, hi.count == 3 else { return nil }
+    let c = Cube(n: n, data: Array(vals.prefix(n * n * n * 3)), lo: lo, hi: hi)
+    cubes[path] = c
+    return c
+}
+
+/// LUT по BGRA (не premultiplied), mix — смешивание с исходником.
+func applyCube(_ b: inout vImage_Buffer, _ c: Cube, _ mixD: Double) {
+    let w = Int(b.width), h = Int(b.height), rb = b.rowBytes
+    let base = b.data.assumingMemoryBound(to: UInt8.self)
+    let n = c.n, nf = Float(n - 1), mix = Float(max(0, min(1, mixD)))
+    c.data.withUnsafeBufferPointer { d in
+        DispatchQueue.concurrentPerform(iterations: h) { y in
+            let row = base + y * rb
+            for x in 0..<w {
+                let p = row + x * 4 // B G R A
+                if p[3] == 0 { continue }
+                // без выделения памяти на пиксель: всё в локальных переменных
+                let sr = Float(p[2]) / 255, sg = Float(p[1]) / 255, sb = Float(p[0]) / 255
+                let fx = min(nf, max(0, (sr - c.lo[0]) / (c.hi[0] - c.lo[0]) * nf))
+                let fy = min(nf, max(0, (sg - c.lo[1]) / (c.hi[1] - c.lo[1]) * nf))
+                let fz = min(nf, max(0, (sb - c.lo[2]) / (c.hi[2] - c.lo[2]) * nf))
+                let x0 = Int(fx), y0 = Int(fy), z0 = Int(fz)
+                let x1 = min(n - 1, x0 + 1), y1 = min(n - 1, y0 + 1), z1 = min(n - 1, z0 + 1)
+                let dx = fx - Float(x0), dy = fy - Float(y0), dz = fz - Float(z0)
+                let i000 = (x0 + y0 * n + z0 * n * n) * 3, i100 = (x1 + y0 * n + z0 * n * n) * 3
+                let i010 = (x0 + y1 * n + z0 * n * n) * 3, i110 = (x1 + y1 * n + z0 * n * n) * 3
+                let i001 = (x0 + y0 * n + z1 * n * n) * 3, i101 = (x1 + y0 * n + z1 * n * n) * 3
+                let i011 = (x0 + y1 * n + z1 * n * n) * 3, i111 = (x1 + y1 * n + z1 * n * n) * 3
+                for ch in 0..<3 {
+                    let c00 = d[i000 + ch] * (1 - dx) + d[i100 + ch] * dx
+                    let c10 = d[i010 + ch] * (1 - dx) + d[i110 + ch] * dx
+                    let c01 = d[i001 + ch] * (1 - dx) + d[i101 + ch] * dx
+                    let c11 = d[i011 + ch] * (1 - dx) + d[i111 + ch] * dx
+                    let v = (c00 * (1 - dy) + c10 * dy) * (1 - dz) + (c01 * (1 - dy) + c11 * dy) * dz
+                    let srcv = ch == 0 ? sr : ch == 1 ? sg : sb
+                    let out = srcv * (1 - mix) + v * mix
+                    p[2 - ch] = UInt8(max(0, min(255, (out * 255).rounded())))
+                }
+            }
+        }
+    }
 }
 
 /// Хромакей по BGRA (не premultiplied): m = [R, G, B фона 0..255, допуск, мягкость, подавление ореола, сила].

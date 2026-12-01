@@ -4,6 +4,7 @@
 
 import type { Fx } from '@/store/types'
 import { fxParam } from '@/lib/dnd'
+import { curvesTables, lutFor, lutSample, parseCurves } from '@/lib/curves'
 
 type M = number[] // 12 элементов: 3 строки × (r, g, b, смещение)
 
@@ -193,6 +194,30 @@ function chromaKey(d: Uint8ClampedArray, f: Fx) {
   }
 }
 
+function applyTables(d: Uint8ClampedArray, t: Uint8Array[]) {
+  for (let i = 0; i < d.length; i += 4) {
+    if (d[i + 3] === 0) continue
+    d[i] = t[0][d[i]]
+    d[i + 1] = t[1][d[i + 1]]
+    d[i + 2] = t[2][d[i + 2]]
+  }
+}
+
+/** 3D LUT: трилинейная интерполяция, смешивание с исходником по силе эффекта. */
+function applyLut(d: Uint8ClampedArray, f: Fx) {
+  const l = lutFor(String(fxParam(f, 'file')))
+  if (!l) return
+  const mix = Math.max(0, Math.min(1, f.amount))
+  const o = [0, 0, 0]
+  for (let i = 0; i < d.length; i += 4) {
+    if (d[i + 3] === 0) continue
+    lutSample(l, d[i] / 255, d[i + 1] / 255, d[i + 2] / 255, o)
+    d[i] = d[i] * (1 - mix) + o[0] * 255 * mix
+    d[i + 1] = d[i + 1] * (1 - mix) + o[1] * 255 * mix
+    d[i + 2] = d[i + 2] * (1 - mix) + o[2] * 255 * mix
+  }
+}
+
 let support: boolean | null = null
 /** Поддерживает ли движок ctx.filter (Chrome — да, WebKit — нет). */
 export function canvasFilterSupported() {
@@ -220,10 +245,12 @@ export function applyFxPixels(canvas: HTMLCanvasElement | OffscreenCanvas, fx: F
       blur(img, f.amount * scale)
       continue
     }
-    if (f.type === 'color' || f.type === 'chromakey') {
+    if (f.type === 'color' || f.type === 'chromakey' || f.type === 'curves' || f.type === 'lut') {
       flush()
       if (f.type === 'color') colorGrade(img.data, f)
-      else chromaKey(img.data, f)
+      else if (f.type === 'chromakey') chromaKey(img.data, f)
+      else if (f.type === 'curves') applyTables(img.data, curvesTables(parseCurves(fxParam(f, 'pts')), Math.max(0, Math.min(1, f.amount))))
+      else applyLut(img.data, f)
       continue
     }
     const fm = matrixFor(f)
@@ -262,7 +289,7 @@ function gradeTables(f: Fx): { lut: Uint8Array[]; sat: number } {
   return { lut, sat: 1 + (n('saturation') - 1) * mix }
 }
 
-export type NativeOp = { k: 'matrix' | 'chroma'; m: number[] } | { k: 'lut'; r: number[]; g: number[]; b: number[] } | { k: 'blur'; radius: number }
+export type NativeOp = { k: 'matrix' | 'chroma'; m: number[] } | { k: 'lut3d'; path: string; m: number[] } | { k: 'lut'; r: number[]; g: number[]; b: number[] } | { k: 'blur'; radius: number }
 
 /**
  * Цепочка эффектов → операции нативного кодировщика (умный рендер), та же математика, что applyFxPixels.
@@ -283,6 +310,18 @@ export function nativeOps(fx: Fx[], scale: number): NativeOp[] | null {
       const k = String(fxParam(f, 'key')).replace('#', '').padEnd(6, '0')
       const v = parseInt(k.slice(0, 6), 16)
       out.push({ k: 'chroma', m: [(v >> 16) & 255, (v >> 8) & 255, v & 255, Number(fxParam(f, 'tolerance')), Number(fxParam(f, 'softness')), Number(fxParam(f, 'spill')), f.amount] })
+      continue
+    }
+    if (f.type === 'curves') {
+      flush()
+      const t = curvesTables(parseCurves(fxParam(f, 'pts')), Math.max(0, Math.min(1, f.amount)))
+      out.push({ k: 'lut', r: [...t[0]], g: [...t[1]], b: [...t[2]] })
+      continue
+    }
+    if (f.type === 'lut') {
+      flush()
+      const path = String(fxParam(f, 'file'))
+      if (path) out.push({ k: 'lut3d', path, m: [Math.max(0, Math.min(1, f.amount))] })
       continue
     }
     if (f.type === 'blur') {

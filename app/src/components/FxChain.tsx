@@ -5,6 +5,9 @@ import { Button } from '@/components/ui/button'
 import { FX_LIST, FX_PARAMS, FX_RANGE, fxLabel, fxParam } from '@/lib/dnd'
 import { addFx, beginGesture, endGesture, liveUpdate, updateEvents, useEditor } from '@/store/editor'
 import type { Fx, TLEvent } from '@/store/types'
+import { toast } from 'sonner'
+import { CurveEditor } from '@/components/CurveEditor'
+import { ensureLut } from '@/lib/curves'
 
 /** Цепочка эффектов одного события: параметры, удаление. */
 export function FxChain({ e }: { e: TLEvent }) {
@@ -90,6 +93,8 @@ export function EventFxPanel() {
 
 /** Параметры составного эффекта (цветокоррекция, хромакей). */
 function FxParams({ e, f }: { e: TLEvent; f: Fx }) {
+  const setParam = (k: string, v: number | string, label: string) =>
+    updateEvents([e.id], (x) => ({ ...x, fx: x.fx.map((y) => (y.id === f.id ? { ...y, params: { ...y.params, [k]: v } } : y)) }), label)
   const live = (k: string, v: number | string) =>
     liveUpdate((d) => ({
       ...d,
@@ -100,7 +105,39 @@ function FxParams({ e, f }: { e: TLEvent; f: Fx }) {
   return (
     <div className="space-y-1.5 pt-1">
       {FX_PARAMS[f.type]!.map((p) =>
-        p.color ? (
+        p.kind === 'curves' ? (
+          <CurveEditor
+            key={p.k}
+            value={String(fxParam(f, p.k))}
+            onBegin={beginGesture}
+            onLive={(v) => live(p.k, v)}
+            onCommit={(v, label) => {
+              if (useEditor.getState().gestureStart) {
+                live(p.k, v)
+                endGesture(label)
+              } else setParam(p.k, v, label)
+            }}
+          />
+        ) : p.kind === 'file' ? (
+          <div key={p.k} className="flex items-center gap-2 text-[10px]">
+            <span className="min-w-0 flex-1 truncate text-muted-foreground" title={String(fxParam(f, p.k))}>
+              {String(fxParam(f, p.k)).split('/').pop() || 'Файл не выбран'}
+            </span>
+            <button
+              className="shrink-0 rounded border px-1.5 py-0.5 hover:bg-accent"
+              onClick={async () => {
+                const { open } = await import('@tauri-apps/plugin-dialog')
+                const path = await open({ filters: [{ name: 'LUT (.cube)', extensions: ['cube'] }] })
+                if (typeof path !== 'string') return
+                const l = await ensureLut(path)
+                if (!l) return toast.error('Файл .cube не читается или это не 3D LUT')
+                setParam(p.k, path, 'LUT: файл')
+              }}
+            >
+              Выбрать .cube…
+            </button>
+          </div>
+        ) : p.color ? (
           <label key={p.k} className="flex items-center gap-2 text-[10px]">
             <span className="w-24 shrink-0 text-muted-foreground">{p.label}</span>
             <input
