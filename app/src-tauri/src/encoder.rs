@@ -420,3 +420,11 @@ pub async fn jc_peak(path: String, from: f64, dur: f64) -> Result<f64, String> {
 pub fn remove_render_file(path: String) {
     let _ = std::fs::remove_file(path);
 }
+
+/// Анализ дрожания камеры: смещение каждого кадра куска относительно первого (JSON).
+#[tauri::command]
+pub async fn jc_stabilize(path: String, from: f64, dur: f64) -> Result<String, String> {
+    let args = vec!["--stab-in".into(), path, "--from".into(), from.to_string(), "--dur".into(), dur.to_string()];
+    let out = tauri::async_runtime::spawn_blocking(move || jcenc_bytes(args)).await.map_err(|e| e.to_string())??;
+    Ok(String::from_utf8_lossy(&out).to_string())
+}

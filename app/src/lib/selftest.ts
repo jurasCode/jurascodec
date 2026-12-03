@@ -278,7 +278,16 @@ export async function runSelfTest(dir: string) {
       for (let q = 0; q < 50 && useEditor.getState().media.find((m) => m.id === pid)?.width === 0; q++) await new Promise((r) => setTimeout(r, 50))
       pm2(pid, 27, clips[0].trackId)
       const photo = useEditor.getState().doc.events.find((e) => e.mediaId === pid)!
-      uev([photo.id], (e) => ({ ...e, length: 4, panCrop: [{ t: 0, x: 0, y: 0, scale: 1, rotation: 0 }, { t: 4, x: -0.05, y: 0.03, scale: 1.3, rotation: 0 }] }), 'кен бёрнс')
+      uev([photo.id], (e) => ({
+        ...e,
+        length: 4,
+        panCrop: [{ t: 0, x: 0, y: 0, scale: 1, rotation: 0 }, { t: 4, x: -0.05, y: 0.03, scale: 1.3, rotation: 0 }],
+        // цветовые колёса + цветокоррекция с ключами (экспозиция 0 → 1 за 4 с) — эффект меняется в каждом кадре
+        fx: [
+          { id: 'w', type: 'wheels', amount: 1, params: { gainX: 0.6, gainY: 0.2, gainL: 0.1, liftX: -0.4, liftY: -0.3, liftL: 0.05 } },
+          { id: 'c', type: 'color', amount: 1, params: { exposure: 0 }, keys: [{ t: 0, amount: 1, params: { exposure: 0 } }, { t: 4, amount: 1, params: { exposure: 1 } }] },
+        ] as import('@/store/types').Fx[],
+      }), 'кен бёрнс')
       pgen({ type: 'text', color: '#ffffff', color2: '#000000', text: 'Конец', box: false }, 'Конец', 31, clips[0].trackId)
       const fin = useEditor.getState().doc.events.find((e) => e.gen?.text === 'Конец')!
       uev([fin.id], (e) => ({ ...e, length: 3 }), 'титр в конце')
@@ -314,7 +323,7 @@ export async function runSelfTest(dir: string) {
       const points: [string, number][] = [
         ['чистое', 1], ['кроссфейд', 2.75], ['цвет', 4.0], ['титр', 4.5], ['наезд', 7.5], ['появление+обрезка+размытие', 9.4],
         ...(rid ? ([['повёрнутое', 13.5]] as [string, number][]) : []),
-        ['хромакей+маска', 19.5], ['шторка', 21.7], ['кривые', 23.0], ['LUT', 24.5], ['диафрагма', 26.0], ['фото с наездом', 29.0], ['титр на чёрном', 32.5],
+        ['хромакей+маска', 19.5], ['шторка', 21.7], ['кривые', 23.0], ['LUT', 24.5], ['диафрагма', 26.0], ['фото с наездом, колёса, ключи', 29.0], ['фото: ключи эффекта', 30.5], ['титр на чёрном', 32.5],
       ]
       for (const [name, ts] of points) {
         const t = Math.round(ts * 30) / 30 + 1 / 60
@@ -349,6 +358,24 @@ export async function runSelfTest(dir: string) {
         )
         .catch((e) => (lutErr = (e as Error).message))
       step(`пропавший LUT: ${lutErr || 'ошибки нет!'}`)
+      // стабилизация: «дрожащий» ролик с известными смещениями кадров — после компенсации дрожание почти исчезает
+      const [shk] = await importPaths([`${dir}/shake.mp4`]).catch(() => [] as string[])
+      if (shk) {
+        useEditor.setState((st) => ({ doc: { tracks: [], events: [], markers: [], regions: [] }, project: { ...st.project, width: 1280, height: 720, fps: 30 } }))
+        pm2(shk, 0)
+        const sev = useEditor.getState().doc.events.find((e) => e.mediaId === shk && e.kind === 'video')!
+        useEditor.setState({ selectedIds: [sev.id] })
+        const { stabilizeSelected } = await import('@/lib/stabilize')
+        await stabilizeSelected()
+        const keys = useEditor.getState().doc.events.find((e) => e.id === sev.id)!.panCrop ?? []
+        const off = (i: number) => [Math.trunc(12 * Math.sin(i * 1.7)), Math.trunc(8 * Math.cos(i * 2.3))]
+        const pos = keys.filter((k) => k.x !== undefined).map((k, i) => [off(i)[0] - off(0)[0] + k.x! * 1280, off(i)[1] - off(0)[1] + k.y! * 720])
+        const spread = (a: number[]) => Math.max(...a) - Math.min(...a)
+        const rawSpread = spread(Array.from({ length: pos.length }, (_, i) => off(i)[0]))
+        const fixed = spread(pos.slice(30, 60).map((p) => p[0]))
+        step(`стабилизация: ключей ${keys.length}, увеличение ${Math.round((keys[0]?.scale ?? 1) * 100)}%, размах дрожания по X ${rawSpread} → ${fixed.toFixed(1)} пикс.`)
+        if (!(keys.length > 60 && fixed < rawSpread / 3)) throw new Error('стабилизация не работает')
+      }
       if (!lutErr.includes('LUT')) throw new Error('рендер с пропавшим LUT не остановился')
       useEditor.setState(saved)
       const worst = Math.max(...Object.values(results))

@@ -113,6 +113,7 @@ pub fn run() {
             encoder::jc_audio,
             encoder::jc_peaks,
             encoder::jc_peak,
+            encoder::jc_stabilize,
             encoder::remove_render_file,
             encoder::system_memory,
             files::locate_files,

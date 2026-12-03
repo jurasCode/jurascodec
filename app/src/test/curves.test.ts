@@ -30,3 +30,17 @@ describe('3D LUT', () => {
     expect(() => parseCube('LUT_3D_SIZE 33\n0 0 0')).toThrow(/повреждён/)
   })
 })
+
+describe('цветовые колёса', () => {
+  it('нейтральные колёса не меняют цвет', async () => {
+    const { wheelsTables } = await import('@/lib/curves')
+    const t = wheelsTables(() => 0, 1)
+    for (const ch of t) for (let i = 0; i < 256; i += 15) expect(ch[i]).toBe(i)
+  })
+  it('света к красному поднимают красный и опускают синий', async () => {
+    const { wheelsTables } = await import('@/lib/curves')
+    const t = wheelsTables((k) => (k === 'gainX' ? 1 : 0), 1)
+    expect(t[0][200]).toBeGreaterThan(200)
+    expect(t[2][200]).toBeLessThan(200)
+  })
+})

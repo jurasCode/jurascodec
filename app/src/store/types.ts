@@ -64,12 +64,21 @@ export type FxType =
   | 'chromakey' // хромакей: прозрачность по цвету
   | 'curves' // кривые: общая и по каналам R, G, B
   | 'lut' // 3D LUT из файла .cube
+  | 'wheels' // цветовые колёса: тени, средние, света
 
 export interface Fx {
   id: string
   type: FxType
   amount: number // сила эффекта (у цветокоррекции и хромакея — 0..1, смешивание с исходником)
   params?: Record<string, number | string> // параметры составных эффектов (FX_PARAMS)
+  keys?: FxKey[] // ключевые кадры: сила и параметры меняются во времени (t — время внутри события)
+}
+
+/** Ключевой кадр эффекта: значения силы и числовых параметров в момент t; строки (кривые, файл LUT) — ступенькой. */
+export interface FxKey {
+  t: number
+  amount: number
+  params?: Record<string, number | string>
 }
 
 export type TransitionType = 'fade' | 'dip' | 'wipe' | 'iris'

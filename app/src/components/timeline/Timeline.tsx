@@ -820,6 +820,7 @@ export function Timeline() {
                 <>
                   <CtxItem cmd="ev.panCrop" />
                   <ContextMenuItem onSelect={() => useEditor.setState({ fxTarget: ctx.id })}>Эффекты события…</ContextMenuItem>
+                  <CtxItem cmd="ev.stabilize" />
                   <ContextMenuSub>
                     <ContextMenuSubTrigger>Переход на входе</ContextMenuSubTrigger>
                     <ContextMenuSubContent>

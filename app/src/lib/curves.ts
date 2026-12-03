@@ -140,6 +140,7 @@ export function lutSample(l: Lut3D, r: number, g: number, b: number, out: number
 }
 
 const luts = new Map<string, Lut3D | 'loading' | 'error'>()
+const lastCheck = new Map<string, number>()
 let onLoaded: (() => void) | null = null
 export const setLutLoadedHandler = (f: () => void) => (onLoaded = f)
 
@@ -176,6 +177,11 @@ export function lutState(path: string): 'ok' | 'loading' | 'error' | 'none' {
     void ensureLut(path)
     return 'loading'
   }
+  // не найденный файл перепроверяется не чаще раза в 3 с — если его вернули на место, отметка исчезнет
+  if (v === 'error' && Date.now() - (lastCheck.get(path) ?? 0) > 3000) {
+    lastCheck.set(path, Date.now())
+    void ensureLut(path)
+  }
   return v === 'loading' ? 'loading' : v === 'error' ? 'error' : 'ok'
 }
 
@@ -196,4 +202,37 @@ export async function missingLuts(doc: Parameters<typeof lutPaths>[0]): Promise<
   const bad: string[] = []
   for (const p of paths) if (!(await ensureLut(p))) bad.push(p)
   return bad
+}
+
+// ---------------------------------------------------------------- цветовые колёса
+
+/** Оттенок колеса (x, y в круге радиуса 1) → сдвиг по каналам R, G, B с нулевой суммой (яркость не меняется). */
+export function wheelTint(x: number, y: number): [number, number, number] {
+  const r = Math.min(1, Math.hypot(x, y))
+  if (r < 1e-4) return [0, 0, 0]
+  const a = Math.atan2(y, x) // 0 — красный, против часовой: жёлтый, зелёный, голубой…
+  return [r * Math.cos(a), r * Math.cos(a - (2 * Math.PI) / 3), r * Math.cos(a + (2 * Math.PI) / 3)]
+}
+
+/**
+ * Таблицы на канал для колёс lift/gamma/gain: v' = (v·gain + lift·(1 − v))^(1/gamma).
+ * p(name) — числовой параметр эффекта; mix — сила.
+ */
+export function wheelsTables(p: (k: string) => number, mix: number): Uint8Array[] {
+  const lt = wheelTint(p('liftX'), p('liftY'))
+  const gt = wheelTint(p('gammaX'), p('gammaY'))
+  const nt = wheelTint(p('gainX'), p('gainY'))
+  return [0, 1, 2].map((c) => {
+    const lift = p('liftL') * 0.25 + lt[c] * 0.12
+    const gamma = Math.max(0.1, 1 + p('gammaL') * 0.6 + gt[c] * 0.3)
+    const gain = Math.max(0, 1 + p('gainL') * 0.6 + nt[c] * 0.3)
+    const t = new Uint8Array(256)
+    for (let i = 0; i < 256; i++) {
+      const v0 = i / 255
+      let v = v0 * gain + lift * (1 - v0)
+      v = Math.pow(Math.max(0, v), 1 / gamma)
+      t[i] = Math.round(Math.max(0, Math.min(1, v0 * (1 - mix) + v * mix)) * 255)
+    }
+    return t
+  })
 }

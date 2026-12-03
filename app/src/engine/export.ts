@@ -22,6 +22,7 @@ import {
 } from 'mediabunny'
 import { envAt, hasMask, IDENTITY, isIdentity, motionAt } from '@/lib/automation'
 import { nativeOps, type NativeOp } from '@/lib/pixelfx'
+import { fxListAt, hasFxKeys } from '@/lib/fxkeys'
 import { ensureLut, missingLuts } from '@/lib/curves'
 import { effectiveFades, fadeProgress } from '@/lib/fades'
 import { flatDoc } from '@/lib/flatten'
@@ -536,7 +537,9 @@ export async function planDirect(start: number, total: number, fps: number, W: n
     return ok
   }
   const opsCache = new Map<string, NativeOp[] | null>()
-  const opsOf = (e: TLEvent) => {
+  /** Операции эффектов события в момент t: без ключей — одни на всё событие, с ключами — свои в каждом кадре. */
+  const opsOf = (e: TLEvent, t = e.start) => {
+    if (hasFxKeys(e.fx)) return nativeOps(fxListAt(e.fx, t - e.start), W / s.project.width)
     if (!opsCache.has(e.id)) opsCache.set(e.id, e.fx.length ? nativeOps(e.fx, W / s.project.width) : [])
     return opsCache.get(e.id)!
   }
@@ -587,7 +590,7 @@ export async function planDirect(start: number, total: number, fps: number, W: n
     const tr = trackOf.get(e.trackId)!
     const m = mediaById(e.mediaId)
     const moving = (m && m.kind === 'video') || e.gen?.type === 'noise'
-    return JSON.stringify([e.id, fadeOf(e, t)[0].toFixed(4), motionAt(e.panCrop, t - e.start), tr.motion, tr.level * envAt(tr.levelEnv, t, 1), moving ? t.toFixed(4) : 0])
+    return JSON.stringify([e.id, fadeOf(e, t)[0].toFixed(4), motionAt(e.panCrop, t - e.start), tr.motion, tr.level * envAt(tr.levelEnv, t, 1), moving ? t.toFixed(4) : 0, hasFxKeys(e.fx) ? fxListAt(e.fx, t - e.start) : 0])
   }
   /** Нижний слой, если кодировщик может повторить его сам. */
   const asLayer = async (e: TLEvent, t: number) => {
@@ -604,7 +607,10 @@ export async function planDirect(start: number, total: number, fps: number, W: n
     // фейд/затемнение — прозрачность; шторка/диафрагма — покрытие кадра
     const fade = p >= 1 || ftype === 'wipe' || ftype === 'iris' ? 1 : ftype === 'dip' ? Math.max(0, 2 * p - 1) : p
     const clip = p < 1 && (ftype === 'wipe' || ftype === 'iris') ? [ftype === 'wipe' ? 1 : 2, p] : [0]
-    return { e, path: m!.path!, src: pr.image ? 0 : src, hdr: pr.hdr, image: !!pr.image, clip, alpha: tr.level * envAt(tr.levelEnv, t, 1) * e.level * fade, ...placement(tr, pc, pr) }
+    // эффекты с ключами меняются от кадра к кадру — кусок кодировщику не должен смешивать разные значения
+    const ops = opsOf(e, t) ?? []
+    const opsKey = hasFxKeys(e.fx) ? JSON.stringify(fxListAt(e.fx, t - e.start).map((f) => [f.amount, f.params])) : ''
+    return { e, ops, opsKey, path: m!.path!, src: pr.image ? 0 : src, hdr: pr.hdr, image: !!pr.image, clip, alpha: tr.level * envAt(tr.levelEnv, t, 1) * e.level * fade, ...placement(tr, pc, pr) }
   }
 
   const segs: DirectSeg[] = []
@@ -639,7 +645,7 @@ export async function planDirect(start: number, total: number, fps: number, W: n
       }
       continue
     }
-    const key = frame ? frame.layers.map((l) => l.e.id).join('+') : ''
+    const key = frame ? frame.layers.map((l) => l.e.id + l.opsKey).join('+') : ''
     const cont = frame && cur && !cur.still && cur.key === key && cur.first + cur.frames === i && cur.overlay === frame.overlay
     if (cont) cur!.frames++
     else {
@@ -650,7 +656,7 @@ export async function planDirect(start: number, total: number, fps: number, W: n
             frames: 1,
             key,
             overlay: frame.overlay,
-            layers: frame.layers.map((l) => ({ id: l.e.id, path: l.path, start: l.src, rate: rateOf(l.e), ops: opsOf(l.e)!, alpha: [], xf: [], crop: [], plain: [], hdr: l.hdr, image: l.image, mask: [], clip: [] })),
+            layers: frame.layers.map((l) => ({ id: l.e.id, path: l.path, start: l.src, rate: rateOf(l.e), ops: l.ops, alpha: [], xf: [], crop: [], plain: [], hdr: l.hdr, image: l.image, mask: [], clip: [] })),
           }
         : null
     }
@@ -668,9 +674,11 @@ export async function planDirect(start: number, total: number, fps: number, W: n
   }
   if (cur) segs.push(cur)
   // нижнее видео, которое прямым путём идёт совсем недолго, не стоит открытия файла — собирается обычным путём
+  // длина считается по событию, а не по куску: анимированный эффект дробит событие на куски по кадру
   const runLen = new Map<string, number>()
-  for (const g of segs) runLen.set(g.key, (runLen.get(g.key) ?? 0) + g.frames)
-  const short = (g: DirectSeg) => !g.still && g.layers.length === 1 && runLen.get(g.key)! < 6
+  const evKey = (g: DirectSeg) => g.layers.map((l) => l.id).join('+')
+  for (const g of segs) runLen.set(evKey(g), (runLen.get(evKey(g)) ?? 0) + g.frames)
+  const short = (g: DirectSeg) => !g.still && g.layers.length === 1 && runLen.get(evKey(g))! < 6
   for (const g of segs)
     if (short(g))
       for (let i = g.first; i < g.first + g.frames; i++) {

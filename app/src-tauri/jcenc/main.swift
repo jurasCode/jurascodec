@@ -16,6 +16,7 @@ import AVFoundation
 import Accelerate
 import Foundation
 import VideoToolbox
+import Vision
 
 func fail(_ msg: String) -> Never {
     FileHandle.standardError.write(("jcenc: " + msg + "\n").data(using: .utf8)!)
@@ -135,6 +136,56 @@ if let src = opts["peaks-in"] {
     }
     if n > 0 { peaks.append(cur) }
     peaks.withUnsafeBufferPointer { FileHandle.standardOutput.write(Data(buffer: $0)) }
+    exit(0)
+}
+
+// ---------------------------------------------------------------- стабилизация
+// jcenc --stab-in <файл> --from <с> --dur <с>: смещение каждого кадра относительно первого (Apple Vision).
+// stdout: JSON {"w":…, "h":…, "t":[время], "x":[пиксели], "y":[пиксели]} — в пикселях кадра файла (без поворота).
+if let src = opts["stab-in"] {
+    let from = Double(opts["from"] ?? "0") ?? 0, dur = Double(opts["dur"] ?? "0") ?? 0
+    let asset = AVURLAsset(url: URL(fileURLWithPath: src))
+    let sem = DispatchSemaphore(value: 0)
+    var track: AVAssetTrack?
+    var size = CGSize.zero
+    Task {
+        track = try? await asset.loadTracks(withMediaType: .video).first
+        size = (try? await track?.load(.naturalSize)) ?? .zero
+        sem.signal()
+    }
+    sem.wait()
+    guard let track, size.width > 0, let reader = try? AVAssetReader(asset: asset) else { fail("стабилизация: видео не читается") }
+    if dur > 0 { reader.timeRange = CMTimeRange(start: CMTime(seconds: from, preferredTimescale: 600_000), duration: CMTime(seconds: dur, preferredTimescale: 600_000)) }
+    // анализ на уменьшенном кадре (ширина 480): быстро и достаточно точно для дрожания камеры
+    let aw = 480, ah = max(2, Int(Double(aw) * Double(size.height) / Double(size.width)) & ~1)
+    let out = AVAssetReaderTrackOutput(track: track, outputSettings: [
+        kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA, kCVPixelBufferWidthKey as String: aw, kCVPixelBufferHeightKey as String: ah,
+    ])
+    out.alwaysCopiesSampleData = false
+    reader.add(out)
+    guard reader.startReading() else { fail("стабилизация: \(reader.error?.localizedDescription ?? "")") }
+    var ts: [Double] = [], xs: [Double] = [], ys: [Double] = []
+    var prev: CVPixelBuffer?
+    var cx = 0.0, cy = 0.0
+    let k = Double(size.width) / Double(aw)
+    while let smp = out.copyNextSampleBuffer() {
+        guard let img = CMSampleBufferGetImageBuffer(smp) else { continue }
+        if let p = prev {
+            // сдвиг, совмещающий предыдущий кадр с текущим = движение картинки за кадр
+            let req = VNTranslationalImageRegistrationRequest(targetedCVPixelBuffer: p)
+            let h = VNImageRequestHandler(cvPixelBuffer: img)
+            try? h.perform([req])
+            if let o = req.results?.first as? VNImageTranslationAlignmentObservation {
+                cx += Double(o.alignmentTransform.tx) * k
+                cy -= Double(o.alignmentTransform.ty) * k // у Vision ось Y вверх
+            }
+        }
+        prev = img
+        ts.append(CMSampleBufferGetPresentationTimeStamp(smp).seconds)
+        xs.append(cx); ys.append(cy)
+    }
+    let json: [String: Any] = ["w": Double(size.width), "h": Double(size.height), "t": ts, "x": xs, "y": ys]
+    FileHandle.standardOutput.write(try! JSONSerialization.data(withJSONObject: json))
     exit(0)
 }
 

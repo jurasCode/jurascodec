@@ -11,6 +11,7 @@ import { cachedFrame } from "@/lib/previewCache"
 import { buildChain, chainKey } from "@/lib/audiofx"
 import { compositeOp } from "@/lib/blend"
 import { setLutLoadedHandler } from "@/lib/curves"
+import { fxListAt } from "@/lib/fxkeys"
 import { imageObjectUrl } from "@/engine/media"
 import { rateOf, mediaById, projectEnd, setCursor, useEditor } from '@/store/editor'
 import { fontStack, TITLE_DEFAULTS } from '@/lib/titles'
@@ -574,7 +575,9 @@ class Player {
 
     const pc = motionAt(e.panCrop, t - e.start)
     const masked = hasMask(pc)
-    const pixelFx = e.fx.length > 0 && (!canvasFilterSupported() || e.fx.some((f) => PIXEL_ONLY_FX.includes(f.type)))
+    // эффекты в момент кадра (ключевые кадры)
+    const fx = fxListAt(e.fx, t - e.start)
+    const pixelFx = fx.length > 0 && (!canvasFilterSupported() || fx.some((f) => PIXEL_ONLY_FX.includes(f.type)))
     if (pixelFx || masked) {
       // событие рисуется в отдельный слой: эффекты попиксельно (WebKit) и/или маска, затем слой накладывается
       if (!this.layer) this.layer = document.createElement('canvas')
@@ -591,12 +594,12 @@ class Player {
       lctx.save()
       this.drawContent(lctx, e, tr, t, W, H, sources, pc)
       lctx.restore()
-      if (pixelFx) applyFxPixels(L, e.fx, scale)
+      if (pixelFx) applyFxPixels(L, fx, scale)
       if (masked) this.applyMask(lctx, pc, tr, W, H)
-      if (!pixelFx) ctx.filter = fxFilter(e.fx, scale)
+      if (!pixelFx) ctx.filter = fxFilter(fx, scale)
       ctx.drawImage(L, 0, 0)
     } else {
-      ctx.filter = fxFilter(e.fx, scale)
+      ctx.filter = fxFilter(fx, scale)
       this.drawContent(ctx, e, tr, t, W, H, sources, pc)
     }
     ctx.restore()

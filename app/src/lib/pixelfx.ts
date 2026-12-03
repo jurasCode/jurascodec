@@ -4,7 +4,7 @@
 
 import type { Fx } from '@/store/types'
 import { fxParam } from '@/lib/dnd'
-import { curvesTables, lutFor, lutSample, parseCurves, type Lut3D } from '@/lib/curves'
+import { curvesTables, lutFor, lutSample, parseCurves, wheelsTables, type Lut3D } from '@/lib/curves'
 
 type M = number[] // 12 элементов: 3 строки × (r, g, b, смещение)
 
@@ -279,10 +279,11 @@ export function applyFxPixels(canvas: HTMLCanvasElement | OffscreenCanvas, fx: F
       blur(img, f.amount * scale)
       continue
     }
-    if (f.type === 'color' || f.type === 'chromakey' || f.type === 'curves' || f.type === 'lut') {
+    if (f.type === 'color' || f.type === 'chromakey' || f.type === 'curves' || f.type === 'lut' || f.type === 'wheels') {
       flush()
       if (f.type === 'color') colorGrade(img.data, f)
       else if (f.type === 'chromakey') chromaKey(img.data, f)
+      else if (f.type === 'wheels') applyTables(img.data, wheelsTables((k) => Number(f.params?.[k] ?? 0), Math.max(0, Math.min(1, f.amount))))
       else if (f.type === 'curves') applyTables(img.data, curvesTables(parseCurves(fxParam(f, 'pts')), Math.max(0, Math.min(1, f.amount))))
       else applyLut(img.data, f)
       continue
@@ -344,6 +345,12 @@ export function nativeOps(fx: Fx[], scale: number): NativeOp[] | null {
       const k = String(fxParam(f, 'key')).replace('#', '').padEnd(6, '0')
       const v = parseInt(k.slice(0, 6), 16)
       out.push({ k: 'chroma', m: [(v >> 16) & 255, (v >> 8) & 255, v & 255, Number(fxParam(f, 'tolerance')), Number(fxParam(f, 'softness')), Number(fxParam(f, 'spill')), f.amount] })
+      continue
+    }
+    if (f.type === 'wheels') {
+      flush()
+      const t = wheelsTables((k) => Number(f.params?.[k] ?? 0), Math.max(0, Math.min(1, f.amount)))
+      out.push({ k: 'lut', r: [...t[0]], g: [...t[1]], b: [...t[2]] })
       continue
     }
     if (f.type === 'curves') {

@@ -113,6 +113,7 @@ export const commands: Command[] = [
 
   // ---------------------------------------------------------------- воспроизведение
   { id: 'play.toggle', label: 'Воспроизведение / стоп', group: 'Воспроизведение', keys: ['Space'], run: () => player.toggle() },
+  { id: 'ev.stabilize', label: 'Стабилизировать видео', group: 'События', keys: [], run: () => void import('@/lib/stabilize').then((m) => m.stabilizeSelected()) },
   { id: 'audio.loudness', label: 'Анализ громкости (LUFS)…', group: 'Воспроизведение', keys: [], run: () => void import('@/lib/audioTools').then((m) => m.analyzeLoudness()) },
   { id: 'audio.normalize', label: 'Нормализовать громкость событий', group: 'События', keys: [], run: () => void import('@/lib/audioTools').then((m) => m.normalizeSelected()) },
   { id: 'play.cache', label: 'Построить кэш превью (выделение или от курсора)', group: 'Воспроизведение', keys: ['shift+KeyB'], run: () => void import('@/lib/previewCache').then((m) => m.buildPreviewCache()) },

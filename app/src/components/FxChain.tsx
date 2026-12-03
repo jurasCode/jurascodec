@@ -1,21 +1,34 @@
-import { Plus, Sparkles, X } from 'lucide-react'
+import { ChevronLeft, ChevronRight, Diamond, Plus, Sparkles, Trash2, X } from 'lucide-react'
 import { Slider } from '@/components/ui/slider'
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from '@/components/ui/dropdown-menu'
 import { Button } from '@/components/ui/button'
 import { FX_LIST, FX_PARAMS, FX_RANGE, fxLabel, fxParam } from '@/lib/dnd'
-import { addFx, beginGesture, endGesture, liveUpdate, updateEvents, useEditor } from '@/store/editor'
+import { addFx, beginGesture, endGesture, liveUpdate, setCursor, updateEvents, useEditor } from '@/store/editor'
+import { addFxKey, fxAt, removeFxKey, setFxValue } from '@/lib/fxkeys'
 import type { Fx, TLEvent } from '@/store/types'
 import { toast } from 'sonner'
 import { CurveEditor } from '@/components/CurveEditor'
+import { ColorWheel } from '@/components/ColorWheel'
 import { ensureLut, lutState } from '@/lib/curves'
 import { cn } from '@/lib/utils'
 
 /** Цепочка эффектов одного события: параметры, удаление. */
 export function FxChain({ e }: { e: TLEvent }) {
+  const cursor = useEditor((s) => s.cursor)
+  const fps = useEditor((s) => s.project.fps)
   if (!e.fx.length) return <p className="p-2 text-[11px] text-muted-foreground">Эффектов нет.</p>
+  // время курсора внутри события: значения эффектов показываются и меняются в этот момент
+  const local = Math.max(0, Math.min(e.length, cursor - e.start))
+  const eps = 0.5 / fps
+  const liveFx = (fid: string, patch: { amount?: number; params?: Record<string, number | string> }) =>
+    liveUpdate((d) => ({
+      ...d,
+      events: d.events.map((x) => (x.id === e.id ? { ...x, fx: x.fx.map((y) => (y.id === fid ? setFxValue(y, local, patch, eps) : y)) } : x)),
+    }))
   return (
     <>
-      {e.fx.map((f) => {
+      {e.fx.map((f0) => {
+        const f = fxAt(f0, local)
         const [min, max, step] = FX_RANGE[f.type]
         return (
           <div key={f.id} className="space-y-1.5 border-b px-2 py-2">
@@ -35,15 +48,11 @@ export function FxChain({ e }: { e: TLEvent }) {
               step={step}
               value={[f.amount]}
               onPointerDown={beginGesture}
-              onValueChange={([v]) =>
-                liveUpdate((d) => ({
-                  ...d,
-                  events: d.events.map((x) => (x.id === e.id ? { ...x, fx: x.fx.map((y) => (y.id === f.id ? { ...y, amount: v } : y)) } : x)),
-                }))
-              }
+              onValueChange={([v]) => liveFx(f.id, { amount: v })}
               onValueCommit={() => endGesture('Параметр эффекта')}
             />
-            {FX_PARAMS[f.type] && <FxParams e={e} f={f} />}
+            {FX_PARAMS[f.type] && <FxParams e={e} f={f} f0={f0} local={local} eps={eps} />}
+            <FxKeyBar e={e} f={f0} local={local} eps={eps} />
           </div>
         )
       })}
@@ -93,20 +102,44 @@ export function EventFxPanel() {
 }
 
 /** Параметры составного эффекта (цветокоррекция, хромакей). */
-function FxParams({ e, f }: { e: TLEvent; f: Fx }) {
+function FxParams({ e, f, f0, local, eps }: { e: TLEvent; f: Fx; f0: Fx; local: number; eps: number }) {
+  void f0
   const setParam = (k: string, v: number | string, label: string) =>
-    updateEvents([e.id], (x) => ({ ...x, fx: x.fx.map((y) => (y.id === f.id ? { ...y, params: { ...y.params, [k]: v } } : y)) }), label)
+    updateEvents([e.id], (x) => ({ ...x, fx: x.fx.map((y) => (y.id === f.id ? setFxValue(y, local, { params: { [k]: v } }, eps) : y)) }), label)
   const live = (k: string, v: number | string) =>
     liveUpdate((d) => ({
       ...d,
       events: d.events.map((x) =>
-        x.id === e.id ? { ...x, fx: x.fx.map((y) => (y.id === f.id ? { ...y, params: { ...y.params, [k]: v } } : y)) } : x,
+        x.id === e.id ? { ...x, fx: x.fx.map((y) => (y.id === f.id ? setFxValue(y, local, { params: { [k]: v } }, eps) : y)) } : x,
       ),
     }))
   return (
-    <div className="space-y-1.5 pt-1">
+    <div className={cn('pt-1', f.type === 'wheels' ? 'flex justify-between' : 'space-y-1.5')}>
       {FX_PARAMS[f.type]!.map((p) =>
-        p.kind === 'curves' ? (
+        p.kind === 'wheel' ? (
+          <ColorWheel
+            key={p.k}
+            label={p.label}
+            x={Number(fxParam(f, p.k + 'X'))}
+            y={Number(fxParam(f, p.k + 'Y'))}
+            l={Number(fxParam(f, p.k + 'L'))}
+            onBegin={beginGesture}
+            onLive={(v) => {
+              const params: Record<string, number> = {}
+              if (v.x !== undefined) params[p.k + 'X'] = v.x
+              if (v.y !== undefined) params[p.k + 'Y'] = v.y
+              if (v.l !== undefined) params[p.k + 'L'] = v.l
+              liveUpdate((d) => ({
+                ...d,
+                events: d.events.map((x) => (x.id === e.id ? { ...x, fx: x.fx.map((y) => (y.id === f.id ? setFxValue(y, local, { params }, eps) : y)) } : x)),
+              }))
+            }}
+            onCommit={(label, v) => {
+              if (v) updateEvents([e.id], (x) => ({ ...x, fx: x.fx.map((y) => (y.id === f.id ? setFxValue(y, local, { params: { [p.k + 'X']: v.x, [p.k + 'Y']: v.y, [p.k + 'L']: v.l } }, eps) : y)) }), label)
+              else endGesture(label)
+            }}
+          />
+        ) : p.kind === 'curves' ? (
           <CurveEditor
             key={p.k}
             value={String(fxParam(f, p.k))}
@@ -149,7 +182,7 @@ function FxParams({ e, f }: { e: TLEvent; f: Fx }) {
               type="color"
               className="h-5 w-12 cursor-pointer rounded border bg-transparent p-0"
               value={String(fxParam(f, p.k))}
-              onChange={(ev) => updateEvents([e.id], (x) => ({ ...x, fx: x.fx.map((y) => (y.id === f.id ? { ...y, params: { ...y.params, [p.k]: ev.target.value } } : y)) }), p.label)}
+              onChange={(ev) => setParam(p.k, ev.target.value, p.label)}
             />
           </label>
         ) : (
@@ -169,6 +202,52 @@ function FxParams({ e, f }: { e: TLEvent; f: Fx }) {
           </div>
         ),
       )}
+    </div>
+  )
+}
+
+/** Ключевые кадры эффекта: поставить/удалить ключ под курсором, перейти к соседнему, полоса с ключами. */
+function FxKeyBar({ e, f, local, eps }: { e: TLEvent; f: Fx; local: number; eps: number }) {
+  const keys = f.keys ?? []
+  const onKey = keys.some((k) => Math.abs(k.t - local) < eps)
+  const upd = (fn: (x: Fx) => Fx, label: string) => updateEvents([e.id], (x) => ({ ...x, fx: x.fx.map((y) => (y.id === f.id ? fn(y) : y)) }), label)
+  const jump = (dir: 1 | -1) => {
+    const k = dir > 0 ? keys.find((x) => x.t > local + eps) : [...keys].reverse().find((x) => x.t < local - eps)
+    if (k) setCursor(e.start + k.t)
+  }
+  return (
+    <div className="flex items-center gap-1 pt-0.5 text-[10px]">
+      <button title="Предыдущий ключ" className="text-muted-foreground hover:text-foreground disabled:opacity-30" disabled={!keys.length} onClick={() => jump(-1)}>
+        <ChevronLeft className="size-3" />
+      </button>
+      <button
+        title={keys.length ? 'Ключ в позиции курсора' : 'Анимировать: ключи в начале события и под курсором'}
+        className={cn(onKey ? 'text-amber-300' : 'text-muted-foreground hover:text-foreground')}
+        onClick={() => upd((x) => addFxKey(x, local, eps), 'Ключ эффекта')}
+      >
+        <Diamond className="size-3" />
+      </button>
+      <button title="Следующий ключ" className="text-muted-foreground hover:text-foreground disabled:opacity-30" disabled={!keys.length} onClick={() => jump(1)}>
+        <ChevronRight className="size-3" />
+      </button>
+      <div className="relative h-2.5 flex-1 rounded-sm bg-muted">
+        {keys.map((k) => (
+          <span
+            key={k.t}
+            className="absolute top-1/2 size-1.5 -translate-1/2 rotate-45 bg-amber-300"
+            style={{ left: `${(k.t / Math.max(0.001, e.length)) * 100}%` }}
+          />
+        ))}
+        <span className="absolute inset-y-0 w-px bg-white/70" style={{ left: `${(local / Math.max(0.001, e.length)) * 100}%` }} />
+      </div>
+      <button
+        title="Удалить ключ под курсором"
+        className="text-muted-foreground hover:text-foreground disabled:opacity-30"
+        disabled={!onKey}
+        onClick={() => upd((x) => removeFxKey(x, local, eps), 'Удаление ключа эффекта')}
+      >
+        <Trash2 className="size-3" />
+      </button>
     </div>
   )
 }

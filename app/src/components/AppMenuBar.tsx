@@ -259,7 +259,7 @@ export function AppMenuBar() {
           <Item cmd="mc.create" />
           <Item cmd="mc.mode" />
           <MenubarSeparator />
-          <MenubarItem disabled>Стабилизация (скоро)</MenubarItem>
+          <Item cmd="ev.stabilize" />
         </MenubarContent>
       </MenubarMenu>
 
