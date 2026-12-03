@@ -746,10 +746,13 @@ func chromaKey(_ b: inout vImage_Buffer, _ m: [Double]) {
             let alpha = 1 - mix * (1 - a)
             p[3] = UInt8(max(0, min(255, (Double(p[3]) * alpha).rounded(.towardZero))))
             if spill > 0 {
-                var o = [r, g, bl]
-                let other = (o[(dom + 1) % 3] + o[(dom + 2) % 3]) / 2
-                if o[dom] > other { o[dom] -= (o[dom] - other) * spill * mix }
-                p[2] = UInt8(max(0, min(255, o[0]))); p[1] = UInt8(max(0, min(255, o[1]))); p[0] = UInt8(max(0, min(255, o[2])))
+                // подавление ореола без временных массивов: только доминирующий канал фона
+                let v0 = dom == 0 ? r : dom == 1 ? g : bl
+                let other = dom == 0 ? (g + bl) / 2 : dom == 1 ? (r + bl) / 2 : (r + g) / 2
+                if v0 > other {
+                    let nv = UInt8(max(0, min(255, v0 - (v0 - other) * spill * mix)))
+                    p[dom == 0 ? 2 : dom == 1 ? 1 : 0] = nv
+                }
             }
         }
     }

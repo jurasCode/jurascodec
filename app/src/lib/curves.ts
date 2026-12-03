@@ -153,7 +153,8 @@ export function lutFor(path: string): Lut3D | null {
 
 export async function ensureLut(path: string): Promise<Lut3D | null> {
   const v = luts.get(path)
-  if (v && v !== 'loading') return v === 'error' ? null : v
+  // ошибку не запоминаем навсегда: файл могли вернуть на место
+  if (v && v !== 'loading' && v !== 'error') return v
   luts.set(path, 'loading')
   try {
     const { invoke } = await import('@tauri-apps/api/core')
@@ -165,4 +166,34 @@ export async function ensureLut(path: string): Promise<Lut3D | null> {
     luts.set(path, 'error')
     return null
   }
+}
+
+/** Состояние LUT для интерфейса: загружен, грузится, файл не читается. */
+export function lutState(path: string): 'ok' | 'loading' | 'error' | 'none' {
+  if (!path) return 'none'
+  const v = luts.get(path)
+  if (!v) {
+    void ensureLut(path)
+    return 'loading'
+  }
+  return v === 'loading' ? 'loading' : v === 'error' ? 'error' : 'ok'
+}
+
+/** Пути LUT в документе (включая вложенные таймлайны). */
+export function lutPaths(doc: { events: { fx: { type: string; params?: Record<string, number | string> }[] }[]; nests?: Record<string, { events: { fx: { type: string; params?: Record<string, number | string> }[] }[] }> }) {
+  const out = new Set<string>()
+  const scan = (evs: typeof doc.events) => {
+    for (const e of evs) for (const f of e.fx) if (f.type === 'lut' && f.params?.file) out.add(String(f.params.file))
+  }
+  scan(doc.events)
+  for (const n of Object.values(doc.nests ?? {})) scan(n.events)
+  return [...out]
+}
+
+/** Файлы LUT проекта, которых нет на диске или которые не читаются. */
+export async function missingLuts(doc: Parameters<typeof lutPaths>[0]): Promise<string[]> {
+  const paths = lutPaths(doc)
+  const bad: string[] = []
+  for (const p of paths) if (!(await ensureLut(p))) bad.push(p)
+  return bad
 }

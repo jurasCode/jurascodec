@@ -22,7 +22,7 @@ import {
 } from 'mediabunny'
 import { envAt, hasMask, IDENTITY, isIdentity, motionAt } from '@/lib/automation'
 import { nativeOps, type NativeOp } from '@/lib/pixelfx'
-import { ensureLut } from '@/lib/curves'
+import { ensureLut, missingLuts } from '@/lib/curves'
 import { effectiveFades, fadeProgress } from '@/lib/fades'
 import { flatDoc } from '@/lib/flatten'
 import { buildChain, effectTail } from '@/lib/audiofx'
@@ -296,6 +296,7 @@ export async function mixAudio(start: number, end: number, sampleRate: number, s
 
 /** Рендер через движок окна (VP9, WebM): файл пишется частями прямо на диск, звук сводится окнами. Возвращает размер. */
 export async function exportProject(o: ExportOptions, outPath: string): Promise<number> {
+  await checkLuts()
   const s = useEditor.getState()
   const { project } = s
   const preset = PRESETS[o.preset]
@@ -707,6 +708,12 @@ function segMessage(seg: DirectSeg, k: number, n: number, fps: number) {
   return { ...layerMsg(a), ...(b ? { b: [layerMsg(b)] } : {}) }
 }
 
+/** Перед рендером: все LUT проекта на месте — иначе ролик молча вышел бы без цветокоррекции. */
+async function checkLuts() {
+  const bad = await missingLuts(useEditor.getState().doc)
+  if (bad.length) throw new Error(`не найдены файлы LUT: ${bad.map((p) => p.split('/').pop()).join(', ')} — выберите их заново в эффекте «LUT (.cube)»`)
+}
+
 /** Сколько кадров последнего рендера jurasCodec прошло прямым путём (для отчёта). */
 export let directFrames = 0
 /** Время этапов последнего рендера jurasCodec, мс (для самотеста и поиска узких мест). */
@@ -720,6 +727,7 @@ export const slowStats = { render: 0, read: 0, send: 0, n: 0 }
 
 export async function exportJurasCodec(o: ExportOptions, outPath: string): Promise<{ bytes: number; frames: number; mode: string }> {
   const { invoke } = await import('@tauri-apps/api/core')
+  await checkLuts()
   const s = useEditor.getState()
   const { project } = s
   const W = even(project.width * o.scale)

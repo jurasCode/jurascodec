@@ -4,7 +4,7 @@
 
 import { envAt, hasMask, IDENTITY, isIdentity, motionAt } from "@/lib/automation"
 import { effectiveFades, fadeProgress } from "@/lib/fades"
-import { applyFxPixels, canvasFilterSupported } from "@/lib/pixelfx"
+import { applyFxPixels, canvasFilterSupported, setPreviewMode } from "@/lib/pixelfx"
 import { PIXEL_ONLY_FX } from "@/lib/dnd"
 import { cellRect, flatDoc, type FlatEvent } from "@/lib/flatten"
 import { cachedFrame } from "@/lib/previewCache"
@@ -459,6 +459,8 @@ class Player {
     else ctx.fillRect(0, 0, W, H)
 
     const t = opts.time ?? s.cursor
+    // превью в окне — быстрые приближения тяжёлых эффектов (LUT); рендер в файл — точная математика
+    setPreviewMode(!target)
     const cached = !target && !s.multicamMode ? cachedFrame(t) : null
     if (cached) {
       ctx.drawImage(cached, 0, 0, W, H)

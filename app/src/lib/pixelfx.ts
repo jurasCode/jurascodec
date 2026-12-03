@@ -4,7 +4,7 @@
 
 import type { Fx } from '@/store/types'
 import { fxParam } from '@/lib/dnd'
-import { curvesTables, lutFor, lutSample, parseCurves } from '@/lib/curves'
+import { curvesTables, lutFor, lutSample, parseCurves, type Lut3D } from '@/lib/curves'
 
 type M = number[] // 12 элементов: 3 строки × (r, g, b, смещение)
 
@@ -203,11 +203,45 @@ function applyTables(d: Uint8ClampedArray, t: Uint8Array[]) {
   }
 }
 
+/** Превью в окне: LUT берётся из заранее сведённой таблицы 64³ одним обращением (рендер считает точно). */
+let previewMode = false
+export const setPreviewMode = (v: boolean) => (previewMode = v)
+const baked = new WeakMap<Lut3D, Uint8Array>()
+function bakedLut(l: Lut3D) {
+  let t = baked.get(l)
+  if (!t) {
+    t = new Uint8Array(64 * 64 * 64 * 3)
+    const o = [0, 0, 0]
+    for (let b = 0; b < 64; b++)
+      for (let g = 0; g < 64; g++)
+        for (let r = 0; r < 64; r++) {
+          lutSample(l, (r * 4 + 2) / 255, (g * 4 + 2) / 255, (b * 4 + 2) / 255, o)
+          const i = (r + g * 64 + b * 4096) * 3
+          t[i] = Math.round(Math.min(1, Math.max(0, o[0])) * 255)
+          t[i + 1] = Math.round(Math.min(1, Math.max(0, o[1])) * 255)
+          t[i + 2] = Math.round(Math.min(1, Math.max(0, o[2])) * 255)
+        }
+    baked.set(l, t)
+  }
+  return t
+}
+
 /** 3D LUT: трилинейная интерполяция, смешивание с исходником по силе эффекта. */
 function applyLut(d: Uint8ClampedArray, f: Fx) {
   const l = lutFor(String(fxParam(f, 'file')))
   if (!l) return
   const mix = Math.max(0, Math.min(1, f.amount))
+  if (previewMode) {
+    const t = bakedLut(l)
+    for (let i = 0; i < d.length; i += 4) {
+      if (d[i + 3] === 0) continue
+      const k = ((d[i] >> 2) + (d[i + 1] >> 2) * 64 + (d[i + 2] >> 2) * 4096) * 3
+      d[i] = d[i] * (1 - mix) + t[k] * mix
+      d[i + 1] = d[i + 1] * (1 - mix) + t[k + 1] * mix
+      d[i + 2] = d[i + 2] * (1 - mix) + t[k + 2] * mix
+    }
+    return
+  }
   const o = [0, 0, 0]
   for (let i = 0; i < d.length; i += 4) {
     if (d[i + 3] === 0) continue

@@ -7,7 +7,8 @@ import { addFx, beginGesture, endGesture, liveUpdate, updateEvents, useEditor } 
 import type { Fx, TLEvent } from '@/store/types'
 import { toast } from 'sonner'
 import { CurveEditor } from '@/components/CurveEditor'
-import { ensureLut } from '@/lib/curves'
+import { ensureLut, lutState } from '@/lib/curves'
+import { cn } from '@/lib/utils'
 
 /** Цепочка эффектов одного события: параметры, удаление. */
 export function FxChain({ e }: { e: TLEvent }) {
@@ -120,7 +121,11 @@ function FxParams({ e, f }: { e: TLEvent; f: Fx }) {
           />
         ) : p.kind === 'file' ? (
           <div key={p.k} className="flex items-center gap-2 text-[10px]">
-            <span className="min-w-0 flex-1 truncate text-muted-foreground" title={String(fxParam(f, p.k))}>
+            <span
+              className={cn('min-w-0 flex-1 truncate', lutState(String(fxParam(f, p.k))) === 'error' ? 'text-destructive' : 'text-muted-foreground')}
+              title={String(fxParam(f, p.k))}
+            >
+              {lutState(String(fxParam(f, p.k))) === 'error' ? 'Файл не найден: ' : ''}
               {String(fxParam(f, p.k)).split('/').pop() || 'Файл не выбран'}
             </span>
             <button

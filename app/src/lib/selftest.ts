@@ -339,6 +339,17 @@ export async function runSelfTest(dir: string) {
         }
       }
       for (const f of refFrames.values()) f.close()
+      // пропавший файл LUT: рендер должен остановиться с понятной ошибкой, а не выпустить ролик без цвета
+      uev([extra[2].id], (e) => ({ ...e, fx: e.fx.map((f) => (f.type === 'lut' ? { ...f, params: { file: `${dir}/нет-такого.cube` } } : f)) }), 'пропавший LUT')
+      let lutErr = ''
+      await ex
+        .exportJurasCodec(
+          { preset: 'jurascodec', quality: 'low', scale: 0.25, range: { start: 24, end: 25 }, audio: false, signal: new AbortController().signal, onProgress: () => {} },
+          `${dir}/selftest-nolut.mp4`,
+        )
+        .catch((e) => (lutErr = (e as Error).message))
+      step(`пропавший LUT: ${lutErr || 'ошибки нет!'}`)
+      if (!lutErr.includes('LUT')) throw new Error('рендер с пропавшим LUT не остановился')
       useEditor.setState(saved)
       const worst = Math.max(...Object.values(results))
       step(`умный рендер: ${fastFps.toFixed(0)} кадр/с, ${(fast.bytes / 1048576).toFixed(1)} МБ, прямых кадров ${direct}/${fast.frames}, перерисовок слоя ${overlays}, неизменных кадров нарисовано ${stills}; файл: ${dm?.status}, ${dm?.duration?.toFixed(2)} с; отличие от сборки в окне (из 255): ${Object.entries(results).map(([k, v]) => `${k} ${v.toFixed(2)}`).join(', ')}`)

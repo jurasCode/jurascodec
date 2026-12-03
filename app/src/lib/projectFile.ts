@@ -84,6 +84,16 @@ export async function saveProject(saveAs = false, opts: { auto?: boolean } = {})
 async function afterLoad() {
   const missing = await reconnectProjectMedia()
   if (missing.length) useEditor.setState({ missingMedia: missing })
+  // пропавшие файлы LUT: без них ролик выйдет без цветокоррекции — предупреждаем сразу
+  const { missingLuts } = await import('@/lib/curves')
+  const luts = await missingLuts(useEditor.getState().doc)
+  if (luts.length) {
+    const { toast } = await import('sonner')
+    toast.warning(`Не найдены файлы LUT: ${luts.length}`, {
+      description: `${luts.map((p) => p.split('/').pop()).join(', ')}. Выберите их заново в эффекте «LUT (.cube)», иначе цветокоррекция не применится.`,
+      duration: 20000,
+    })
+  }
 }
 
 export async function openProjectPath(path: string, opts: { confirmed?: boolean } = {}): Promise<boolean> {
