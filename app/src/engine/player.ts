@@ -13,7 +13,7 @@ import { compositeOp } from "@/lib/blend"
 import { setLutLoadedHandler } from "@/lib/curves"
 import { fxListAt } from "@/lib/fxkeys"
 import { imageObjectUrl } from "@/engine/media"
-import { rateOf, mediaById, projectEnd, setCursor, useEditor } from '@/store/editor'
+import { rateOf, mediaById, projectEnd, setCursor, speedAt, srcTime, useEditor } from '@/store/editor'
 import { fontStack, TITLE_DEFAULTS, titleAnimProgress } from '@/lib/titles'
 import type { Bus, Fx, Generator, Motion, TLEvent, Track } from '@/store/types'
 
@@ -327,16 +327,19 @@ class Player {
       if (soon) {
         // предзагрузка: ставим на начало заранее, чтобы не было рывка на стыке
         if (!el.paused) el.pause()
-        if (Math.abs(el.currentTime - e.offset) > 0.05 && !el.seeking) el.currentTime = e.offset
+        const first = srcTime(e, 0)
+        if (Math.abs(el.currentTime - first) > 0.05 && !el.seeking) el.currentTime = first
         continue
       }
 
-      const expected = Math.min(e.offset + (t - e.start) * rateOf(e), Math.max(0, m.duration - 0.001))
+      // время исходника: скорость, кривая скорости, реверс
+      const expected = Math.min(srcTime(e, t - e.start), Math.max(0, m.duration - 0.001))
       if (slot.gain && slot.pan) {
         const evs = doc.events.filter((x) => x.trackId === e.trackId)
         const [p] = fadeProgress(e, effectiveFades(e, evs, s.autoCrossfade), t)
         const audible = !tr.mute && !e.mute && (!audioSolo || tr.solo)
-        slot.gain.gain.value = audible ? tr.level * envAt(tr.levelEnv, t, 1) * e.level * Math.sin((p * Math.PI) / 2) : 0
+        // обратный звук в превью не воспроизводится (в готовом файле он есть)
+        slot.gain.gain.value = audible && !e.reverse ? tr.level * envAt(tr.levelEnv, t, 1) * e.level * Math.sin((p * Math.PI) / 2) : 0
         slot.pan.pan.value = Math.max(-1, Math.min(1, envAt(tr.panEnv, t, tr.pan)))
         // звук события идёт через шину своей дорожки (эффекты дорожки)
         const input = this.bus(tr, doc.buses)
@@ -346,8 +349,8 @@ class Player {
           slot.bus = tr.id
         }
       }
-      if (playing && s.playRate > 0) {
-        el.playbackRate = rate * rateOf(e)
+      if (playing && s.playRate > 0 && !e.reverse) {
+        el.playbackRate = Math.min(16, Math.max(0.0625, rate * rateOf(e) * speedAt(e, t - e.start)))
         if (el.paused) {
           el.currentTime = expected
           void el.play().catch(() => {})
@@ -355,6 +358,7 @@ class Player {
           el.currentTime = expected
         }
       } else {
+        // пауза или реверс: элемент стоит, кадр выставляется перемоткой (реверс в превью — покадрово)
         if (!el.paused) el.pause()
         if (Math.abs(el.currentTime - expected) > 0.5 / fps && !el.seeking) el.currentTime = expected
       }

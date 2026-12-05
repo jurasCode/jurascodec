@@ -5,7 +5,7 @@
 import { canEncodeAudio, canEncodeVideo } from 'mediabunny'
 import { exportProject } from '@/engine/export'
 import { importPaths } from '@/engine/media'
-import { addFx, newProject, placeGenerator, placeMedia, projectEnd, useEditor } from '@/store/editor'
+import { addFx, mediaById, newProject, placeGenerator, placeMedia, projectEnd, useEditor } from '@/store/editor'
 
 function sineWav(seconds: number, freq: number, rate = 48000) {
   const n = Math.round(seconds * rate)
@@ -375,6 +375,41 @@ export async function runSelfTest(dir: string) {
         const fixed = spread(pos.slice(30, 60).map((p) => p[0]))
         step(`стабилизация: ключей ${keys.length}, увеличение ${Math.round((keys[0]?.scale ?? 1) * 100)}%, размах дрожания по X ${rawSpread} → ${fixed.toFixed(1)} пикс.`)
         if (!(keys.length > 60 && fixed < rawSpread / 3)) throw new Error('стабилизация не работает')
+      }
+      // реверс и кривая скорости: рендер идёт, длина файла верная
+      if (shk) {
+        const rev = useEditor.getState().doc.events.find((e) => e.mediaId === shk && e.kind === 'video')!
+        uev([rev.id], (e) => ({ ...e, panCrop: undefined, reverse: true, length: 2 }), 'реверс')
+        const tr0 = performance.now()
+        await ex.exportJurasCodec(
+          { preset: 'jurascodec', quality: 'low', scale: 0.25, range: { start: 0, end: 2 }, audio: true, signal: new AbortController().signal, onProgress: () => {} },
+          `${dir}/selftest-reverse.mp4`,
+        )
+        uev([rev.id], (e) => ({ ...e, reverse: false, speedEnv: [{ t: 0, v: 0.5 }, { t: 2, v: 2 }] }), 'кривая скорости')
+        await ex.exportJurasCodec(
+          { preset: 'jurascodec', quality: 'low', scale: 0.25, range: { start: 0, end: 2 }, audio: true, signal: new AbortController().signal, onProgress: () => {} },
+          `${dir}/selftest-speed.mp4`,
+        )
+        const [r1, r2] = await importPaths([`${dir}/selftest-reverse.mp4`, `${dir}/selftest-speed.mp4`])
+        const d1 = mediaById(r1)?.duration ?? 0
+        const d2 = mediaById(r2)?.duration ?? 0
+        step(`реверс и кривая скорости: ${d1.toFixed(2)} с и ${d2.toFixed(2)} с за ${((performance.now() - tr0) / 1000).toFixed(1)} с`)
+        if (Math.abs(d1 - 2) > 0.1 || Math.abs(d2 - 2) > 0.1) throw new Error('реверс или кривая скорости рендерятся неверно')
+      }
+      // автосубтитры: речь синтезированного файла распознаётся на этом Mac и становится фразами на дорожке
+      const [spk] = await importPaths([`${dir}/speech.wav`]).catch(() => [] as string[])
+      if (spk) {
+        useEditor.setState((st) => ({ doc: { tracks: [], events: [], markers: [], regions: [] }, project: { ...st.project, width: 1280, height: 720, fps: 30 } }))
+        pm2(spk, 1)
+        const aev = useEditor.getState().doc.events.find((e) => e.mediaId === spk)!
+        useEditor.setState({ selectedIds: [aev.id] })
+        const ts0 = performance.now()
+        const { autoSubtitlesSelected } = await import('@/lib/subtitles')
+        const why = await autoSubtitlesSelected()
+        const subs = useEditor.getState().doc.events.filter((e) => e.gen?.type === 'text')
+        const txt = subs.map((e) => (e.gen as { text?: string }).text ?? '').join(' | ').replace(/\n/g, ' ')
+        step(`автосубтитры: ${subs.length} фраз за ${((performance.now() - ts0) / 1000).toFixed(1)} с (${why}), начало ${subs[0]?.start.toFixed(2)} с: «${txt}»`)
+        if (!subs.length || !/провер/i.test(txt) || (subs[0]?.start ?? 0) < 0.95) throw new Error('автосубтитры не работают')
       }
       if (!lutErr.includes('LUT')) throw new Error('рендер с пропавшим LUT не остановился')
       useEditor.setState(saved)

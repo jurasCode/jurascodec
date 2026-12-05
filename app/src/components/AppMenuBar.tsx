@@ -261,6 +261,7 @@ export function AppMenuBar() {
           <Item cmd="mc.mode" />
           <MenubarSeparator />
           <Item cmd="ev.stabilize" />
+          <Item cmd="ev.autosubs" />
         </MenubarContent>
       </MenubarMenu>
 

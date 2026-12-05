@@ -1,6 +1,6 @@
 import { memo, useEffect, useRef } from 'react'
 import { Crop, Layers, Sparkles, Type, Video } from 'lucide-react'
-import { useEditor } from '@/store/editor'
+import { srcTime, useEditor } from '@/store/editor'
 import { curve, type Fades } from '@/lib/fades'
 import { cn } from '@/lib/utils'
 import type { MediaItem, TLEvent, Track } from '@/store/types'
@@ -59,6 +59,8 @@ export const EventView = memo(function EventView({ e, track, media, pps, selecte
           </span>
         )}
         {e.fx.length > 0 && w < 64 && <Sparkles className="size-2.5 shrink-0 text-amber-300" />}
+        {e.reverse && <span className="shrink-0 rounded-sm bg-black/40 px-1 text-[9px] text-sky-200" title="Обратное воспроизведение">◀</span>}
+        {!!e.speedEnv?.length && <span className="shrink-0 rounded-sm bg-black/40 px-1 text-[9px] text-sky-200" title="Кривая скорости">∿</span>}
         {(e.rate ?? 1) !== 1 && (
           <span className="shrink-0 rounded-sm bg-black/40 px-1 text-[9px] text-sky-200 tabular">×{(e.rate ?? 1).toFixed(2).replace(/\.?0+$/, '')}</span>
         )}
@@ -155,7 +157,7 @@ function Thumbs({
   const last = Math.min(Math.ceil(total / tileW), Math.ceil((viewRight - x0) / tileW))
   const tiles = []
   for (let i = first; i < last && i - first < 200; i++) {
-    const t = e.offset + ((i * tileW) / pps) * (e.rate ?? 1)
+    const t = srcTime(e, (i * tileW) / pps)
     let best = media.thumbs[0]
     for (const th of media.thumbs) if (Math.abs(th.t - t) < Math.abs(best.t - t)) best = th
     tiles.push(

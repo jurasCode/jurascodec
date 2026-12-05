@@ -17,6 +17,7 @@ import Accelerate
 import Foundation
 import VideoToolbox
 import Vision
+import Speech
 
 func fail(_ msg: String) -> Never {
     FileHandle.standardError.write(("jcenc: " + msg + "\n").data(using: .utf8)!)
@@ -185,6 +186,95 @@ if let src = opts["stab-in"] {
         xs.append(cx); ys.append(cy)
     }
     let json: [String: Any] = ["w": Double(size.width), "h": Double(size.height), "t": ts, "x": xs, "y": ys]
+    FileHandle.standardOutput.write(try! JSONSerialization.data(withJSONObject: json))
+    exit(0)
+}
+
+// ---------------------------------------------------------------- распознавание речи (субтитры)
+// jcenc --transcribe <файл> --from <с> --dur <с> --locale ru-RU: речь в текст на этом Mac (без интернета).
+// stdout: JSON {"words":[{"w":"слово","t":начало,"d":длительность}...], "text":"…"}; время — от начала куска.
+if let src = opts["transcribe"] {
+    let from = Double(opts["from"] ?? "0") ?? 0, dur = Double(opts["dur"] ?? "0") ?? 0
+    let locale = Locale(identifier: opts["locale"] ?? "ru-RU")
+    // звук куска → временный WAV 16 кГц моно
+    let tmp = FileManager.default.temporaryDirectory.appendingPathComponent("jc-speech-\(getpid()).wav")
+    var mono: [Float] = []
+    readAudio(src, from: from, dur: dur, rate: 16000) { buf in
+        var i = 0
+        while i + 1 < buf.count { mono.append((buf[i] + buf[i + 1]) / 2); i += 2 }
+    }
+    guard !mono.isEmpty else { fail("в куске нет звука") }
+    let fmt = AVAudioFormat(commonFormat: .pcmFormatFloat32, sampleRate: 16000, channels: 1, interleaved: false)!
+    let pcm = AVAudioPCMBuffer(pcmFormat: fmt, frameCapacity: AVAudioFrameCount(mono.count))!
+    pcm.frameLength = AVAudioFrameCount(mono.count)
+    mono.withUnsafeBufferPointer { pcm.floatChannelData![0].update(from: $0.baseAddress!, count: mono.count) }
+    do {
+        let file = try AVAudioFile(forWriting: tmp, settings: fmt.settings)
+        try file.write(from: pcm)
+    } catch { fail("временный файл звука: \(error.localizedDescription)") }
+    defer { try? FileManager.default.removeItem(at: tmp) }
+    // macOS 26+: системный диктовочный распознаватель SpeechAnalyzer — на устройстве, без отдельного разрешения
+    if #available(macOS 26, *) {
+        let sem = DispatchSemaphore(value: 0)
+        var words: [[String: Any]] = []
+        var text = ""
+        var err: String?
+        Task {
+            do {
+                guard let loc = await DictationTranscriber.supportedLocale(equivalentTo: locale) else { throw NSError(domain: "jc", code: 1, userInfo: [NSLocalizedDescriptionKey: "язык \(locale.identifier) не поддерживается"]) }
+                let tr = DictationTranscriber(locale: loc, contentHints: [], transcriptionOptions: [.punctuation], reportingOptions: [], attributeOptions: [.audioTimeRange])
+                if await AssetInventory.status(forModules: [tr]) != .installed, let req = try await AssetInventory.assetInstallationRequest(supporting: [tr]) {
+                    try await req.downloadAndInstall() // модель языка скачивается один раз системой
+                }
+                let file = try AVAudioFile(forReading: tmp)
+                let an = SpeechAnalyzer(modules: [tr])
+                let collect = Task {
+                    var w: [[String: Any]] = []
+                    var t = ""
+                    for try await r in tr.results {
+                        t += String(r.text.characters)
+                        for run in r.text.runs {
+                            let s = String(r.text[run.range].characters).trimmingCharacters(in: .whitespaces)
+                            guard !s.isEmpty, let tr = run.audioTimeRange else { continue }
+                            w.append(["w": s, "t": tr.start.seconds, "d": tr.duration.seconds])
+                        }
+                    }
+                    return (w, t)
+                }
+                if let end = try await an.analyzeSequence(from: file) { try await an.finalizeAndFinish(through: end) } else { await an.cancelAndFinishNow() }
+                (words, text) = try await collect.value
+            } catch { err = error.localizedDescription }
+            sem.signal()
+        }
+        sem.wait()
+        if let err { fail("распознавание: \(err)") }
+        let json: [String: Any] = ["words": words, "text": text.trimmingCharacters(in: .whitespaces), "onDevice": true]
+        FileHandle.standardOutput.write(try! JSONSerialization.data(withJSONObject: json))
+        exit(0)
+    }
+    // старые macOS: SFSpeechRecognizer (первый раз — системный запрос разрешения)
+    var auth = SFSpeechRecognizer.authorizationStatus()
+    if auth == .notDetermined {
+        SFSpeechRecognizer.requestAuthorization { s in auth = s; CFRunLoopStop(CFRunLoopGetMain()) }
+        CFRunLoopRun()
+    }
+    guard auth == .authorized else { fail("нет разрешения на распознавание речи (Системные настройки → Конфиденциальность → Распознавание речи)") }
+    guard let rec = SFSpeechRecognizer(locale: locale), rec.isAvailable else { fail("распознавание для \(locale.identifier) недоступно") }
+    let req = SFSpeechURLRecognitionRequest(url: tmp)
+    req.shouldReportPartialResults = false
+    if rec.supportsOnDeviceRecognition { req.requiresOnDeviceRecognition = true }
+    req.addsPunctuation = true
+    var result: SFSpeechRecognitionResult?
+    var errText: String?
+    rec.recognitionTask(with: req) { r, e in
+        if let e { errText = e.localizedDescription; CFRunLoopStop(CFRunLoopGetMain()); return }
+        if let r, r.isFinal { result = r; CFRunLoopStop(CFRunLoopGetMain()) }
+    }
+    CFRunLoopRun()
+    if let errText, result == nil { fail("распознавание: \(errText)") }
+    let segs = result?.bestTranscription.segments ?? []
+    let words: [[String: Any]] = segs.map { ["w": $0.substring, "t": $0.timestamp, "d": $0.duration] }
+    let json: [String: Any] = ["words": words, "text": result?.bestTranscription.formattedString ?? "", "onDevice": rec.supportsOnDeviceRecognition]
     FileHandle.standardOutput.write(try! JSONSerialization.data(withJSONObject: json))
     exit(0)
 }
@@ -903,7 +993,9 @@ func composeFrame(_ img: CVPixelBuffer) -> CVPixelBuffer {
 /// Читатель источника для роли (0/1): кусок, идущий подряд в том же файле, продолжает чтение без перемотки.
 func reader(_ role: Int, _ seg: Segment) -> FrameProvider {
     let step = (seg.rate ?? 1) / fps
-    if let s = sources[role], s.path == seg.path, (s is ImageSource) || (s.lastTs >= 0 && abs(seg.start - (s.lastTs + step)) < step * 0.5 + 1e-4) { return s }
+    // продолжаем чтение, если кусок идёт вперёд по тому же файлу недалеко (кривая скорости меняет шаг от кадра к кадру)
+    if let s = sources[role], s.path == seg.path,
+       (s is ImageSource) || (s.lastTs >= 0 && seg.start > s.lastTs - step * 0.5 && seg.start - s.lastTs < 2.0) { return s }
     sources[role]?.close()
     let r: FrameProvider = seg.img == true ? ImageSource(path: seg.path) : SourceReader(path: seg.path, from: seg.start, toneMap: seg.tm ?? false)
     sources[role] = r

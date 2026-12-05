@@ -109,6 +109,8 @@ export interface TLEvent {
   groupId: string | null
   mute: boolean
   rate?: number // скорость воспроизведения события (1 — обычная, 2 — вдвое быстрее, 0,5 — замедление)
+  reverse?: boolean // обратное воспроизведение
+  speedEnv?: EnvPoint[] // кривая скорости: t — время внутри события, v — множитель скорости (0,1…4)
   panCrop?: Keyframe[] // Pan/Crop события: ключевые кадры (пусто — без трансформации)
   nestId?: string // вложенный таймлайн: событие показывает Doc.nests[nestId], offset — время внутри него
   takes?: Take[] // дубли / ракурсы мультикамеры; активный — takeIndex (его mediaId и offset — у события)

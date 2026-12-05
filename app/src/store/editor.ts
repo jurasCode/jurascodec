@@ -29,6 +29,47 @@ import { mapNested } from '@/lib/flatten'
 /** Скорость события (по умолчанию 1). Время исходника = offset + (t − start) × rate. */
 export const rateOf = (e: { rate?: number }) => e.rate ?? 1
 
+/** Множитель кривой скорости в момент local (линейно между точками). */
+export function speedAt(e: { speedEnv?: EnvPoint[] }, local: number) {
+  const env = e.speedEnv
+  if (!env?.length) return 1
+  if (local <= env[0].t) return env[0].v
+  for (let i = 1; i < env.length; i++) if (local <= env[i].t) {
+    const a = env[i - 1]
+    const b = env[i]
+    return b.t === a.t ? b.v : a.v + ((b.v - a.v) * (local - a.t)) / (b.t - a.t)
+  }
+  return env[env.length - 1].v
+}
+
+/** Сколько секунд исходника (без общей скорости) проходит за первые local секунд события: интеграл кривой скорости. */
+export function speedIntegral(e: { speedEnv?: EnvPoint[] }, local: number) {
+  const env = e.speedEnv
+  if (!env?.length) return local
+  let acc = 0
+  let t = 0
+  let v = speedAt(e, 0)
+  const cuts = [...env.map((p) => p.t).filter((x) => x > 0 && x < local), local]
+  for (const c of cuts) {
+    const v2 = speedAt(e, c)
+    acc += ((v + v2) / 2) * (c - t) // трапеция: между точками кривая линейная
+    t = c
+    v = v2
+  }
+  return acc
+}
+
+/** Время в исходнике для момента local внутри события: общая скорость, кривая скорости, реверс. */
+export function srcTime(e: Pick<TLEvent, 'offset' | 'length' | 'rate' | 'reverse' | 'speedEnv'>, local: number) {
+  const l = Math.max(0, Math.min(e.length, local))
+  const used = speedIntegral(e, l)
+  const u = e.reverse ? speedIntegral(e, e.length) - used : used
+  return e.offset + u * rateOf(e)
+}
+
+/** Сколько исходника занимает событие целиком (с) — для границ чтения файла. */
+export const srcSpan = (e: Pick<TLEvent, 'length' | 'rate' | 'speedEnv'>) => speedIntegral(e, e.length) * rateOf(e)
+
 export const uid = () => Math.random().toString(36).slice(2, 10)
 
 const TRACK_COLORS = ['#7c6cf2', '#3fa7d6', '#59c27a', '#e0a43a', '#e2655b', '#c46ad8', '#4fc1b6', '#d6cf4a']
@@ -136,6 +177,7 @@ export interface EditorState {
   afxTarget: string | null // аудиодорожка, для которой открыто окно эффектов
   historyOpen: boolean // окно истории действий
   markerEdit: { kind: 'marker' | 'region'; id: string } | null // правка имени и цвета маркера/региона
+  speedTarget: string | null // событие, для которого открыт редактор кривой скорости
   multicamMode: boolean // режим мультикамеры: сетка ракурсов в превью, клавиши 1–9 переключают ракурс
   nestStack: NestFrame[] // открытые вложенные таймлайны (правка внутри); пусто — основной проект
 }
@@ -202,6 +244,7 @@ export const useEditor = create<EditorState>(() => ({
   afxTarget: null,
   historyOpen: false,
   markerEdit: null,
+  speedTarget: null,
   multicamMode: false,
   nestStack: [],
 }))

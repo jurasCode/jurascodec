@@ -28,7 +28,7 @@ import { ensureLut, missingLuts } from '@/lib/curves'
 import { effectiveFades, fadeProgress } from '@/lib/fades'
 import { flatDoc } from '@/lib/flatten'
 import { buildChain, chainLatency, effectTail, ensureWorklet } from '@/lib/audiofx'
-import { rateOf, mediaById, projectEnd, useEditor } from '@/store/editor'
+import { rateOf, mediaById, projectEnd, speedAt, srcSpan, srcTime, useEditor } from '@/store/editor'
 import type { Motion, TLEvent, Track } from '@/store/types'
 import { player, type FrameSource } from './player'
 
@@ -126,11 +126,22 @@ class EventFrames {
     }
     if (!track) throw new Error(`видео «${m.name}» не читается`)
     const sink = new VideoSampleSink(track)
-    this.iter = sink.samples(this.e.offset, this.e.offset + this.e.length * rateOf(this.e) + 1)
+    // реверс читается произвольным доступом (кадры идут от конца к началу), остальное — подряд
+    if (this.e.reverse) this.sink = sink
+    else this.iter = sink.samples(this.e.offset, this.e.offset + srcSpan(this.e) + 1)
   }
+  private sink: VideoSampleSink | null = null
 
   /** Кадр исходника для момента источника ts (последний кадр с timestamp ≤ ts). */
   async frameAt(ts: number): Promise<FrameSource | null> {
+    if (this.sink) {
+      const smp = await this.sink.getSample(ts)
+      if (smp) {
+        this.cur?.close()
+        this.cur = smp
+      }
+      return this.cur ? this.frameOf(this.cur) : null
+    }
     if (!this.iter) return null
     if (!this.cur && !this.done) this.cur = await this.pull()
     if (!this.next && !this.done) this.next = await this.pull()
@@ -140,7 +151,10 @@ class EventFrames {
       this.next = this.done ? null : await this.pull()
     }
     if (!this.cur) return null
-    const c = this.cur
+    return this.frameOf(this.cur)
+  }
+
+  private frameOf(c: VideoSample): FrameSource {
     if (c.rotation || c.flip) {
       // кадр с поворотом (видео с телефона): toCanvasImageSource отдаёт его без поворота — разворачиваем сами
       if (!this.rot || this.rot.width !== c.displayWidth || this.rot.height !== c.displayHeight)
@@ -275,8 +289,11 @@ export async function mixAudio(start: number, end: number, sampleRate: number, s
       if (b <= a) continue
       const m = mediaById(e.mediaId)
       if (!m?.url) continue
-      const from = e.offset + (a - e.start) * rateOf(e)
-      const dur = (b - a) * rateOf(e)
+      // кусок исходника для [a, b): с учётом кривой скорости и реверса (тогда он читается и разворачивается)
+      const s0 = srcTime(e, a - e.start)
+      const s1 = srcTime(e, b - e.start)
+      const from = Math.min(s0, s1)
+      const dur = Math.abs(s1 - s0)
       let buf: AudioBuffer | null
       let bufOffset = from
       if (m.path) {
@@ -294,6 +311,19 @@ export async function mixAudio(start: number, end: number, sampleRate: number, s
         buf = cache.get(m.id) ?? null
       }
       if (!buf) continue
+      if (e.reverse) {
+        // обратное воспроизведение: нужный кусок копируется и разворачивается
+        const i0 = Math.round(bufOffset * buf.sampleRate)
+        const n = Math.max(1, Math.min(buf.length - i0, Math.round((dur + 0.05) * buf.sampleRate)))
+        const rb = ctx.createBuffer(buf.numberOfChannels, n, buf.sampleRate)
+        for (let c = 0; c < buf.numberOfChannels; c++) {
+          const part = buf.getChannelData(c).slice(i0, i0 + n).reverse()
+          // конец куска (с запасом 0,05 с) теперь в начале — сдвигаем, чтобы звук начинался с нужного места
+          rb.copyToChannel(part, c)
+        }
+        buf = rb
+        bufOffset = 0.05 * (n > Math.round(dur * buf.sampleRate) ? 1 : 0)
+      }
       any = true
       const src = ctx.createBufferSource()
       src.buffer = buf
@@ -315,8 +345,17 @@ export async function mixAudio(start: number, end: number, sampleRate: number, s
       gain.gain.setValueCurveAtTime(g, a - start, b - a)
       pan.pan.setValueCurveAtTime(p, a - start, b - a)
       // скорость события: исходник читается быстрее/медленнее (высота тона меняется, как у плёнки)
-      src.playbackRate.value = rateOf(e)
-      src.start(a - start, bufOffset, dur)
+      if (e.speedEnv?.length) {
+        // кривая скорости: скорость чтения меняется во времени (шаг 10 мс)
+        const sp = new Float32Array(steps)
+        for (let i = 0; i < steps; i++) sp[i] = rateOf(e) * speedAt(e, a + ((b - a) * i) / (steps - 1) - e.start)
+        src.playbackRate.setValueCurveAtTime(sp, a - start, b - a)
+        src.start(a - start, bufOffset)
+        src.stop(b - start)
+      } else {
+        src.playbackRate.value = rateOf(e)
+        src.start(a - start, bufOffset, dur)
+      }
     }
   }
   if (!any) return null
@@ -454,7 +493,7 @@ export async function renderFrame(canvas: HTMLCanvasElement, frames: Map<string,
   for (const [id, f] of frames) {
     const e = events.find((x) => x.id === id)!
     if (t < e.start || t >= e.start + e.length) continue
-    const fr = await f.frameAt(e.offset + (t - e.start) * rateOf(e))
+    const fr = await f.frameAt(srcTime(e, t - e.start))
     if (fr) sources.set(id, fr)
   }
   player.render(canvas, { time: t, sources, size: { w: W, h: H }, ...extra })
@@ -633,11 +672,12 @@ export async function planDirect(start: number, total: number, fps: number, W: n
   const asLayer = async (e: TLEvent, t: number) => {
     const tr = trackOf.get(e.trackId)!
     const m = mediaById(e.mediaId)
-    const src = e.offset + (t - e.start) * rateOf(e)
+    const src = srcTime(e, t - e.start)
     const [p, ftype] = fadeOf(e, t)
     const pc = motionAt(e.panCrop, t - e.start)
     const ok =
-      !e.gen && (!tr.blend || tr.blend === 'normal') &&
+      // реверс кодировщик не умеет (читает файл только вперёд) — такие кадры собираются обычным путём
+      !e.gen && !e.reverse && (!tr.blend || tr.blend === 'normal') &&
       !!m && src < m.duration - 0.5 / fps && opsOf(e) !== null
     const pr = ok && e.mediaId ? await probe(e.mediaId) : null
     if (!pr) return null
@@ -646,7 +686,9 @@ export async function planDirect(start: number, total: number, fps: number, W: n
     const clip = p < 1 && (ftype === 'wipe' || ftype === 'iris') ? [ftype === 'wipe' ? 1 : 2, p] : [0]
     // эффекты с ключами меняются от кадра к кадру — кусок кодировщику не должен смешивать разные значения
     const ops = opsOf(e, t) ?? []
-    const opsKey = hasFxKeys(e.fx) ? JSON.stringify(fxListAt(e.fx, t - e.start).map((f) => [f.amount, f.params])) : ''
+    // эффекты с ключами и кривая скорости меняются от кадра к кадру — каждый кадр отдельным куском
+    const opsKey =
+      (hasFxKeys(e.fx) ? JSON.stringify(fxListAt(e.fx, t - e.start).map((f) => [f.amount, f.params])) : '') + (e.speedEnv?.length ? `@${t.toFixed(4)}` : '')
     return { e, ops, opsKey, path: m!.path!, src: pr.image ? 0 : src, hdr: pr.hdr, image: !!pr.image, clip, alpha: tr.level * envAt(tr.levelEnv, t, 1) * e.level * fade, ...placement(tr, pc, pr) }
   }
 

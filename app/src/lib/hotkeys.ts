@@ -114,6 +114,7 @@ export const commands: Command[] = [
 
   // ---------------------------------------------------------------- воспроизведение
   { id: 'play.toggle', label: 'Воспроизведение / стоп', group: 'Воспроизведение', keys: ['Space'], run: () => player.toggle() },
+  { id: 'ev.autosubs', label: 'Автосубтитры по речи', group: 'События', keys: [], run: () => void import('@/lib/subtitles').then((m) => m.autoSubtitlesSelected()) },
   { id: 'ev.stabilize', label: 'Стабилизировать видео', group: 'События', keys: [], run: () => void import('@/lib/stabilize').then((m) => m.stabilizeSelected()) },
   { id: 'audio.loudness', label: 'Анализ громкости (LUFS)…', group: 'Воспроизведение', keys: [], run: () => void import('@/lib/audioTools').then((m) => m.analyzeLoudness()) },
   { id: 'audio.normalize', label: 'Нормализовать громкость событий', group: 'События', keys: [], run: () => void import('@/lib/audioTools').then((m) => m.normalizeSelected()) },

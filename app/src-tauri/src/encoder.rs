@@ -428,3 +428,11 @@ pub async fn jc_stabilize(path: String, from: f64, dur: f64) -> Result<String, S
     let out = tauri::async_runtime::spawn_blocking(move || jcenc_bytes(args)).await.map_err(|e| e.to_string())??;
     Ok(String::from_utf8_lossy(&out).to_string())
 }
+
+/// Распознавание речи куска файла на этом Mac (субтитры): JSON со словами и их временем.
+#[tauri::command]
+pub async fn jc_transcribe(path: String, from: f64, dur: f64, locale: String) -> Result<String, String> {
+    let args = vec!["--transcribe".into(), path, "--from".into(), from.to_string(), "--dur".into(), dur.to_string(), "--locale".into(), locale];
+    let out = tauri::async_runtime::spawn_blocking(move || jcenc_bytes(args)).await.map_err(|e| e.to_string())??;
+    Ok(String::from_utf8_lossy(&out).to_string())
+}

@@ -814,6 +814,7 @@ export function Timeline() {
               )}
               <ContextMenuSeparator />
               {ctx.kind === 'audio' && <CtxItem cmd="audio.normalize" />}
+              <CtxItem cmd="ev.autosubs" />
               <CtxItem cmd="mc.sync" />
               <CtxItem cmd="mc.create" />
               {(ctx.takes?.length ?? 0) > 1 && (
@@ -871,6 +872,13 @@ export function Timeline() {
                   <CtxItem cmd="ev.panCrop" />
                   <ContextMenuItem onSelect={() => useEditor.setState({ fxTarget: ctx.id })}>Эффекты события…</ContextMenuItem>
                   <CtxItem cmd="ev.stabilize" />
+                  <ContextMenuCheckboxItem
+                    checked={!!ctx.reverse}
+                    onCheckedChange={(v) => updateEvents(get().selectedIds, (e) => ({ ...e, reverse: !!v }), v ? 'Обратное воспроизведение' : 'Обычное воспроизведение')}
+                  >
+                    Обратное воспроизведение
+                  </ContextMenuCheckboxItem>
+                  <ContextMenuItem onSelect={() => useEditor.setState({ speedTarget: ctx.id })}>Кривая скорости…</ContextMenuItem>
                   <ContextMenuSub>
                     <ContextMenuSubTrigger>Переход на входе</ContextMenuSubTrigger>
                     <ContextMenuSubContent>
