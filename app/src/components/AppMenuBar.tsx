@@ -200,6 +200,7 @@ export function AppMenuBar() {
         <MenubarContent>
           <Item cmd="win.trimmer" />
           <Item cmd="win.color" />
+          <Item cmd="win.shorts" />
           <Item cmd="win.explorer" />
           <Item cmd="win.media" />
           <Item cmd="win.notes" />

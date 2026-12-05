@@ -9,10 +9,12 @@ import { insertTrack, placeMedia, useEditor } from '@/store/editor'
 interface VoiceState {
   rec: boolean
   level: number
+  /** пики записи по 50 мс — живая волна на дорожке */
+  peaks: number[]
   t0: number
   trackId: string | null
 }
-export const useVoice = create<VoiceState>(() => ({ rec: false, level: 0, t0: 0, trackId: null }))
+export const useVoice = create<VoiceState>(() => ({ rec: false, level: 0, peaks: [], t0: 0, trackId: null }))
 
 let unlisten: (() => void) | null = null
 
@@ -33,9 +35,9 @@ export async function startRecording() {
   try {
     if (s.playing) player.stop()
     const t0 = useEditor.getState().cursor
-    unlisten = await listen<number>('rec-level', (e) => useVoice.setState({ level: e.payload }))
+    unlisten = await listen<number>('rec-level', (e) => useVoice.setState((v) => ({ level: e.payload, peaks: v.rec ? [...v.peaks, e.payload] : v.peaks })))
     const path = await invoke<string>('jc_record_start', { name: stamp() })
-    useVoice.setState({ rec: true, t0, trackId, level: 0 })
+    useVoice.setState({ rec: true, t0, trackId, level: 0, peaks: [] })
     recPath = path
     player.play()
   } catch (err) {
@@ -65,7 +67,7 @@ export async function stopRecording() {
   } finally {
     unlisten?.()
     unlisten = null
-    useVoice.setState({ rec: false, level: 0 })
+    useVoice.setState({ rec: false, level: 0, peaks: [] })
   }
 }
 

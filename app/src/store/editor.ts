@@ -23,6 +23,7 @@ import type {
   Nest,
   Take,
   Bus,
+  ShortClip,
 } from './types'
 import { mapNested } from '@/lib/flatten'
 
@@ -789,7 +790,8 @@ export function addFx(ids: string[], type: FxType) {
   if (!ids.length) return
   updateEvents(
     ids,
-    (e) => (e.kind === 'video' ? { ...e, fx: [...e.fx, { id: uid(), type, amount: defaultFxAmount(type) } as Fx] } : e),
+    // цветокоррекция у клипа одна (её настройки — в окне «Цветокоррекция»); второй экземпляр наложился бы на первый
+    (e) => (e.kind !== 'video' || (type === 'grade' && e.fx.some((f) => f.type === 'grade')) ? e : { ...e, fx: [...e.fx, { id: uid(), type, amount: defaultFxAmount(type) } as Fx] }),
     'Добавление эффекта',
   )
 }
@@ -1034,6 +1036,9 @@ export function normalizeDoc(raw: Partial<Doc> | undefined): Doc {
     buses: arr<Bus>(raw.buses)
       .filter((b) => b && typeof b.id === 'string')
       .map((b) => ({ ...b, name: b.name || 'Шина', level: num(b.level, 1), mute: !!b.mute, color: b.color || '#3fae7a' })),
+    shorts: arr<ShortClip>(raw.shorts)
+      .filter((c) => c && typeof c.id === 'string' && Number.isFinite(c.start) && Number.isFinite(c.end) && c.end > c.start)
+      .map((c) => ({ ...c, name: c.name || 'Shorts', mode: c.mode === 'blur' || c.mode === 'fit' ? c.mode : 'fill', focus: num(c.focus, 0), zoom: num(c.zoom, 1), blur: num(c.blur, 24) })),
   }
 }
 

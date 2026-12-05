@@ -98,7 +98,13 @@ export function EventFxPanel() {
           </DropdownMenuTrigger>
           <DropdownMenuContent align="start">
             {FX_LIST.map((f) => (
-              <DropdownMenuItem key={f.type} onSelect={() => addFx([e.id], f.type)}>
+              <DropdownMenuItem key={f.type} onSelect={() => {
+                  addFx([e.id], f.type)
+                  if (f.type === 'grade') {
+                    useEditor.setState({ selectedIds: [e.id] })
+                    void import('@/components/ColorPage').then((m) => m.useColorPage.setState({ open: true }))
+                  }
+                }}>
                 {f.label}
               </DropdownMenuItem>
             ))}

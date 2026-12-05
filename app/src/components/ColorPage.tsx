@@ -98,7 +98,10 @@ function ColorPageInner() {
   /** Применить изменение к грейду клипа; клип без грейда получает его. live — без записи в историю. */
   const patch = (p: { params?: Record<string, number | string>; amount?: number; replace?: boolean }, label?: string) => {
     if (!e) return
-    const fn = (x: TLEvent): TLEvent => {
+    const fn = (x0: TLEvent): TLEvent => {
+      // лишние экземпляры грейда (добавленные раньше через меню эффектов) убираются — иначе они накладываются
+      const first = x0.fx.find((f) => f.type === 'grade')
+      const x = first && x0.fx.filter((f) => f.type === 'grade').length > 1 ? { ...x0, fx: x0.fx.filter((f) => f.type !== 'grade' || f === first) } : x0
       const g = x.fx.find((f) => f.type === 'grade')
       if (!g) {
         const nf: Fx = { id: uid(), type: 'grade', amount: p.amount ?? 1, params: { ...p.params } }
@@ -113,7 +116,10 @@ function ColorPageInner() {
         }),
       }
     }
-    if (label) updateEvents([e.id], fn, label)
+    // пресет и сброс — для всех выделенных видеоклипов сразу
+    const sel = useEditor.getState().selectedIds
+    const ids = p.replace ? doc.events.filter((x) => x.kind === 'video' && (x.id === e.id || sel.includes(x.id))).map((x) => x.id) : [e.id]
+    if (label) updateEvents(ids, fn, label)
     else liveUpdate((d) => ({ ...d, events: d.events.map((x) => (x.id === e.id ? fn(x) : x)) }))
   }
 

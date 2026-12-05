@@ -103,6 +103,7 @@ export const commands: Command[] = [
   { id: 'win.timeline', label: 'Фокус на таймлайн', group: 'Окна', keys: ['alt+Digit0'], run: () => useEditor.setState({ focusedArea: 'timeline' }) },
   { id: "win.trimmer", label: "Trimmer", group: "Окна", keys: ["alt+Digit2"], run: () => useEditor.setState({ dockTab: "trimmer" }) },
   { id: 'win.color', label: 'Цветокоррекция', group: 'Окна', keys: ['alt+KeyG'], run: () => void import('@/components/ColorPage').then((m) => m.toggleColorPage()) },
+  { id: 'win.shorts', label: 'Студия Shorts', group: 'Окна', keys: ['alt+KeyV'], run: () => void import('@/components/ShortsStudio').then((m) => m.toggleStudio()) },
   { id: 'win.explorer', label: 'Проводник', group: 'Окна', keys: ['alt+Digit1'], run: () => useEditor.setState({ dockTab: 'explorer' }) },
   { id: 'win.media', label: 'Медиа проекта', group: 'Окна', keys: ['alt+Digit5'], run: () => useEditor.setState({ dockTab: 'media' }) },
   { id: 'win.notes', label: 'Заметки проекта', group: 'Окна', keys: ['alt+Digit6'], run: () => useEditor.setState({ dockTab: 'notes' }) },

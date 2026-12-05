@@ -470,6 +470,81 @@ export async function runSelfTest(dir: string) {
         step(`GPU-превью: ${okG ? 'видеокарта' : 'нет'}, ${msG.toFixed(1)} мс против ${msC.toFixed(1)} мс на процессоре, отличие ${d.toFixed(2)} из 255`)
         if (!okG || d > 3) throw new Error('GPU-превью расходится с процессором')
       }
+      // Студия Shorts: ролик 9:16 из отрезка таймлайна (заполнить и размытый фон), документ проекта после рендера прежний
+      if (shk) {
+        useEditor.setState((st) => ({ doc: { tracks: [], events: [], markers: [], regions: [] }, project: { ...st.project, width: 1280, height: 720, fps: 30 } }))
+        pm2(shk, 0)
+        const sh = await import('@/lib/shorts')
+        const c1 = { ...sh.newShort(0.5, 2.5, 1), focus: -0.6 }
+        const c2 = { ...sh.newShort(0.5, 2.5, 2), mode: 'blur' as const }
+        useEditor.setState((st) => ({ doc: { ...st.doc, shorts: [c1, c2] } }))
+        const before = useEditor.getState().doc
+        const ts = performance.now()
+        const r1 = await sh.renderShort(c1, `${dir}/selftest-short1.mp4`, 'medium', () => {}, new AbortController().signal)
+        const r2 = await sh.renderShort(c2, `${dir}/selftest-short2.mp4`, 'medium', () => {}, new AbortController().signal)
+        const { invoke } = await import('@tauri-apps/api/core')
+        const p1 = await invoke<[number, number, boolean, number[], boolean]>('jc_probe', { path: `${dir}/selftest-short1.mp4` })
+        const p2 = await invoke<[number, number, boolean, number[], boolean]>('jc_probe', { path: `${dir}/selftest-short2.mp4` })
+        const restored = useEditor.getState().doc === before
+        step(`Студия Shorts: ${p1[0]}×${p1[1]} (${r1.frames} кадров) и ${p2[0]}×${p2[1]} (${r2.frames}), за ${((performance.now() - ts) / 1000).toFixed(1)} с, проект возвращён: ${restored}`)
+        if (p1[0] !== 1080 || p1[1] !== 1920 || p2[1] !== 1920 || r1.frames !== 60 || !restored) throw new Error('Студия Shorts рендерит неверно')
+      }
+      // окно цветокоррекции: пресеты заменяют друг друга, а не накладываются
+      {
+        useEditor.setState((st) => ({ doc: { tracks: [], events: [], markers: [], regions: [] }, project: { ...st.project, width: 640, height: 360, fps: 30 } }))
+        placeGenerator({ type: 'gradient', color: '#c0392b', color2: '#2980b9', text: '' }, 'Цвет', 0)
+        const gev = useEditor.getState().doc.events[0]
+        useEditor.setState({ selectedIds: [gev.id], cursor: 1 })
+        const cp = await import('@/components/ColorPage')
+        const { GRADE_PRESETS } = await import('@/lib/grade')
+        cp.useColorPage.setState({ open: true })
+        await new Promise((r) => setTimeout(r, 600))
+        const btn = (hint: string) => [...document.querySelectorAll('button')].find((b) => b.title === hint) as HTMLButtonElement | undefined
+        const A = GRADE_PRESETS.find((x) => x.id === 'night')!
+        const B = GRADE_PRESETS.find((x) => x.id === 'golden')!
+        btn(A.hint)?.click()
+        await new Promise((r) => setTimeout(r, 200))
+        btn(B.hint)?.click()
+        await new Promise((r) => setTimeout(r, 400))
+        const ev2 = useEditor.getState().doc.events.find((x) => x.id === gev.id)!
+        const grades = ev2.fx.filter((f) => f.type === 'grade')
+        const same = JSON.stringify(Object.entries(grades[0]?.params ?? {}).sort()) === JSON.stringify(Object.entries(B.p).sort())
+        // плитки пресетов не перекрываются
+        const tiles = [...document.querySelectorAll('button')].filter((b) => GRADE_PRESETS.some((x) => x.hint === b.title)).map((b) => b.getBoundingClientRect())
+        let overlap = 0
+        for (let i = 0; i < tiles.length; i++)
+          for (let j = i + 1; j < tiles.length; j++) {
+            const p = tiles[i]
+            const q = tiles[j]
+            if (p.left < q.right - 1 && q.left < p.right - 1 && p.top < q.bottom - 1 && q.top < p.bottom - 1) overlap++
+          }
+        // кадр превью после второго пресета = исходник + только второй пресет
+        const pv = (bypass: boolean) => {
+          const c = document.createElement('canvas')
+          pf.setGradeBypass(bypass)
+          try {
+            player.render(c, { size: { w: 128, h: 72 } })
+          } finally {
+            pf.setGradeBypass(false)
+          }
+          return c.getContext('2d', { willReadFrequently: true })!.getImageData(0, 0, 128, 72).data
+        }
+        const pf = await import('@/lib/pixelfx')
+        const { player } = await import('@/engine/player')
+        const { applyGradeData } = await import('@/lib/grade')
+        const { lutSample } = await import('@/lib/curves')
+        const got = pv(false)
+        const want = pv(true)
+        applyGradeData(want, { params: B.p as Record<string, number | string>, amount: 1 }, lutSample)
+        let pd = 0
+        for (let i = 0; i < got.length; i += 4) pd += Math.abs(got[i] - want[i]) + Math.abs(got[i + 1] - want[i + 1]) + Math.abs(got[i + 2] - want[i + 2])
+        pd /= (got.length / 4) * 3
+        step(`кадр превью после двух пресетов отличается от одного второго на ${pd.toFixed(2)} из 255`)
+        if (pd > 3) throw new Error(`превью: пресеты накладываются (${pd.toFixed(1)})`)
+        cp.useColorPage.setState({ open: false })
+        step(`окно цветокоррекции: кнопок пресетов ${tiles.length}, грейдов у клипа ${grades.length}, после двух пресетов настройки второго: ${same}, перекрытий плиток ${overlap}; ${JSON.stringify(grades[0]?.params)}`)
+        if (grades.length !== 1 || !same || overlap) throw new Error('пресеты цветокоррекции накладываются')
+      }
       if (!lutErr.includes('LUT')) throw new Error('рендер с пропавшим LUT не остановился')
       useEditor.setState(saved)
       const worst = Math.max(...Object.values(results))

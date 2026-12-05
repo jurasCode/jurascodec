@@ -46,6 +46,7 @@ import {
 import type { FxType, TLEvent, TransitionType } from '@/store/types'
 import type { NewTrackWhere } from '@/store/editor'
 import { EDGE_PX, EventView } from './EventView'
+import { RecordingLane } from './RecordingLane'
 import { EnvelopeLayer } from "./EnvelopeLayer"
 import { Ruler } from './Ruler'
 import { RULER_H } from './rulerMath'
@@ -694,6 +695,7 @@ export function Timeline() {
             />
           ))}
           <EnvelopeLayer track={track} pps={pps} width={contentW} />
+          <RecordingLane trackId={track.id} pps={pps} height={track.height} />
         </div>
       </div>
     )

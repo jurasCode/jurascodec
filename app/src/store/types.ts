@@ -245,6 +245,23 @@ export interface Doc {
   regions: Region[]
   nests?: Record<string, Nest> // вложенные таймлайны проекта
   buses?: Bus[] // шины микшера
+  shorts?: ShortClip[] // ролики Студии Shorts (вертикальные фрагменты таймлайна)
+}
+
+/** Вертикальный ролик Студии Shorts: отрезок основного таймлайна, перекадрированный в 9:16. */
+export interface ShortClip {
+  id: string
+  name: string
+  start: number
+  end: number
+  /** fill — заполнить кадр (обрезка по бокам), blur — целиком на размытом фоне, fit — целиком на чёрном */
+  mode: 'fill' | 'blur' | 'fit'
+  /** куда смотрит кадр по горизонтали: −1 левый край … 0 центр … 1 правый край */
+  focus: number
+  /** дополнительное увеличение (1 — без увеличения) */
+  zoom: number
+  /** размытие фона, пикс. */
+  blur: number
 }
 
 export interface ProjectSettings {
