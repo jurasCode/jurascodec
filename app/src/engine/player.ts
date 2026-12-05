@@ -8,14 +8,14 @@ import { applyFxPixels, canvasFilterSupported, setPreviewMode } from "@/lib/pixe
 import { PIXEL_ONLY_FX } from "@/lib/dnd"
 import { cellRect, flatDoc, type FlatEvent } from "@/lib/flatten"
 import { cachedFrame } from "@/lib/previewCache"
-import { buildChain, chainKey } from "@/lib/audiofx"
+import { buildChain, chainKey, ensureWorklet } from "@/lib/audiofx"
 import { compositeOp } from "@/lib/blend"
 import { setLutLoadedHandler } from "@/lib/curves"
 import { fxListAt } from "@/lib/fxkeys"
 import { imageObjectUrl } from "@/engine/media"
 import { rateOf, mediaById, projectEnd, setCursor, useEditor } from '@/store/editor'
 import { fontStack, TITLE_DEFAULTS, titleAnimProgress } from '@/lib/titles'
-import type { Fx, Generator, Motion, TLEvent, Track } from '@/store/types'
+import type { Bus, Fx, Generator, Motion, TLEvent, Track } from '@/store/types'
 
 interface Slot {
   el: HTMLVideoElement | HTMLAudioElement
@@ -139,6 +139,12 @@ class Player {
     splitter.connect(this.analysers[1], 1)
     this.audio = ctx
     this.master = master
+    // модуль шумоподавления: после загрузки цепочки с ним перестраиваются
+    void ensureWorklet(ctx).then(() => {
+      for (const b of this.buses.values()) b.key = ''
+      for (const b of this.mixBuses.values()) b.key = ''
+      this.sync(useEditor.getState().cursor, useEditor.getState().playing)
+    })
     this.updateMaster()
     for (const slot of this.slots.values()) this.connect(slot)
   }
@@ -151,13 +157,47 @@ class Player {
   /** Шины дорожек: вход → эффекты дорожки → мастер. Перестраиваются при изменении эффектов. */
   private buses = new Map<string, { input: GainNode; key: string; output: AudioNode }>()
 
-  private bus(trackId: string, fx: import('@/store/types').AudioFx[] | undefined): GainNode | null {
+  /** Шины микшера: вход → эффекты шины → уровень → мастер. */
+  private mixBuses = new Map<string, { input: GainNode; key: string; output: AudioNode; gain: GainNode }>()
+
+  private mixBus(b: Bus): GainNode | null {
     if (!this.audio || !this.master) return null
-    const key = chainKey(fx)
+    const key = chainKey(b.afx)
+    const m = this.mixBuses.get(b.id)
+    if (m && m.key === key) {
+      m.gain.gain.value = b.mute ? 0 : b.level
+      return m.input
+    }
+    const chain = buildChain(this.audio, b.afx)
+    const gain = this.audio.createGain()
+    gain.gain.value = b.mute ? 0 : b.level
+    chain.output.connect(gain).connect(this.master)
+    if (m) {
+      m.input.disconnect()
+      m.input.connect(chain.input)
+      m.gain.disconnect()
+      this.mixBuses.set(b.id, { input: m.input, key, output: chain.output, gain })
+      return m.input
+    }
+    const input = this.audio.createGain()
+    input.connect(chain.input)
+    this.mixBuses.set(b.id, { input, key, output: chain.output, gain })
+    return input
+  }
+
+  private bus(tr: Track, buses: Bus[] | undefined): GainNode | null {
+    if (!this.audio || !this.master) return null
+    const trackId = tr.id
+    const fx = tr.afx
+    // выход дорожки — в её шину микшера или в мастер
+    const target = tr.busId ? buses?.find((b) => b.id === tr.busId) : undefined
+    const out = target ? this.mixBus(target) : this.master
+    if (!out) return null
+    const key = chainKey(fx) + '|' + (target?.id ?? '')
     let b = this.buses.get(trackId)
     if (b && b.key === key) return b.input
     const chain = buildChain(this.audio, fx)
-    chain.output.connect(this.master)
+    chain.output.connect(out)
     if (b) {
       // старая цепочка: вход переподключается к новой, хвост отключается от мастера
       b.input.disconnect()
@@ -299,7 +339,7 @@ class Player {
         slot.gain.gain.value = audible ? tr.level * envAt(tr.levelEnv, t, 1) * e.level * Math.sin((p * Math.PI) / 2) : 0
         slot.pan.pan.value = Math.max(-1, Math.min(1, envAt(tr.panEnv, t, tr.pan)))
         // звук события идёт через шину своей дорожки (эффекты дорожки)
-        const input = this.bus(tr.id, tr.afx)
+        const input = this.bus(tr, doc.buses)
         if (input && slot.bus !== tr.id) {
           slot.pan.disconnect()
           slot.pan.connect(input)

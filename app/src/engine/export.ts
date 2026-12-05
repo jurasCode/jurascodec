@@ -27,7 +27,7 @@ import { titleAnimProgress } from '@/lib/titles'
 import { ensureLut, missingLuts } from '@/lib/curves'
 import { effectiveFades, fadeProgress } from '@/lib/fades'
 import { flatDoc } from '@/lib/flatten'
-import { buildChain, effectTail } from '@/lib/audiofx'
+import { buildChain, chainLatency, effectTail, ensureWorklet } from '@/lib/audiofx'
 import { rateOf, mediaById, projectEnd, useEditor } from '@/store/editor'
 import type { Motion, TLEvent, Track } from '@/store/types'
 import { player, type FrameSource } from './player'
@@ -199,7 +199,7 @@ export async function mixAudioWindows(
 /** Захлёст окна сведения, с: не меньше 2 с и не меньше самого длинного хвоста эффектов дорожек. */
 function prerollSeconds() {
   const doc = flatDoc(useEditor.getState().doc)
-  return Math.max(2, ...doc.tracks.filter((t) => t.kind === 'audio').map((t) => effectTail(t.afx) + 0.5))
+  return Math.max(2, ...doc.tracks.filter((t) => t.kind === 'audio').map((t) => effectTail(t.afx) + 0.5), ...(doc.buses ?? []).map((b) => effectTail(b.afx) + 0.5))
 }
 
 /** Кусок звука файла через нативный декодер: PCM стерео нужной частоты. null — звука нет или файл не читается. */
@@ -224,20 +224,49 @@ export async function mixAudio(start: number, end: number, sampleRate: number, s
   const doc = flatDoc(s.doc)
   const length = Math.ceil((end - start) * sampleRate)
   if (length <= 0) return null
-  const ctx = new OfflineAudioContext(2, length, sampleRate)
+  // шумоподавление задерживает звук на 1024 отсчёта: все дорожки выравниваются по самой «долгой», а результат сдвигается назад
+  const busOf = (tr: Track) => (tr.busId ? doc.buses?.find((x) => x.id === tr.busId) : undefined)
+  const pathLat = (tr: Track) => chainLatency(tr.afx) + chainLatency(busOf(tr)?.afx)
+  const maxLat = Math.max(0, ...doc.tracks.filter((t) => t.kind === 'audio').map(pathLat))
+  const ctx = new OfflineAudioContext(2, length + maxLat, sampleRate)
+  await ensureWorklet(ctx)
   const master = ctx.createGain()
   master.gain.value = s.masterMute ? 0 : s.masterLevel
   master.connect(ctx.destination)
   const solo = doc.tracks.some((t) => t.kind === 'audio' && t.solo)
   const cache = new Map<string, AudioBuffer | null>()
   let any = false
+  const busNodes = new Map<string, AudioNode>()
 
   for (const tr of doc.tracks) {
     if (tr.kind !== 'audio' || tr.mute || (solo && !tr.solo)) continue
     const evs = doc.events.filter((e) => e.trackId === tr.id)
     // шина дорожки с её эффектами — так же, как в превью
-    const chain = buildChain(ctx, tr.afx)
-    chain.output.connect(master)
+    const chain0 = buildChain(ctx, tr.afx)
+    // выравнивание задержки: дорожки без шумоподавления (или с меньшим числом) ждут остальных
+    const lag = maxLat - pathLat(tr)
+    let chainOut: AudioNode = chain0.output
+    if (lag > 0) {
+      const d = ctx.createDelay(1)
+      d.delayTime.value = lag / sampleRate
+      chain0.output.connect(d)
+      chainOut = d
+    }
+    const chain = { input: chain0.input, output: chainOut }
+    // выход дорожки — в её шину микшера (эффекты и уровень шины) или в мастер
+    const busDef = tr.busId ? doc.buses?.find((x) => x.id === tr.busId) : undefined
+    if (busDef) {
+      let bn = busNodes.get(busDef.id)
+      if (!bn) {
+        const bc = buildChain(ctx, busDef.afx)
+        const g = ctx.createGain()
+        g.gain.value = busDef.mute ? 0 : busDef.level
+        bc.output.connect(g).connect(master)
+        bn = bc.input
+        busNodes.set(busDef.id, bn)
+      }
+      chain.output.connect(bn)
+    } else chain.output.connect(master)
     for (const e of evs) {
       if (signal.aborted) throw new DOMException('Отменено', 'AbortError')
       if (e.mute) continue
@@ -291,7 +320,12 @@ export async function mixAudio(start: number, end: number, sampleRate: number, s
     }
   }
   if (!any) return null
-  return ctx.startRendering()
+  const out = await ctx.startRendering()
+  if (!maxLat) return out
+  // убрать задержку обработки: результат начинается на maxLat отсчётов позже
+  const res = new AudioBuffer({ numberOfChannels: out.numberOfChannels, length, sampleRate })
+  for (let c = 0; c < out.numberOfChannels; c++) res.copyToChannel(out.getChannelData(c).subarray(maxLat, maxLat + length), c)
+  return res
 }
 
 // ---------------------------------------------------------------- экспорт

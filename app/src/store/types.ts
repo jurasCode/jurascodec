@@ -180,6 +180,17 @@ export interface Track {
   motion?: Motion // Track Motion (видео)
   afx?: AudioFx[] // цепочка аудиоэффектов дорожки (аудио)
   blend?: BlendMode // режим наложения видеодорожки на нижние (по умолчанию обычный)
+  busId?: string | null // аудиодорожка идёт в шину микшера (нет — сразу в мастер)
+}
+
+/** Шина микшера: группа дорожек с общим уровнем, выключением и эффектами; выход — в мастер. */
+export interface Bus {
+  id: string
+  name: string
+  level: number
+  mute: boolean
+  afx?: AudioFx[]
+  color: string
 }
 
 export type BlendMode =
@@ -198,7 +209,7 @@ export type BlendMode =
   | 'color'
   | 'luminosity'
 
-export type AudioFxType = 'eq' | 'highpass' | 'comp' | 'limiter' | 'gate' | 'reverb' | 'delay'
+export type AudioFxType = 'eq' | 'highpass' | 'comp' | 'limiter' | 'gate' | 'reverb' | 'delay' | 'denoise'
 
 /** Аудиоэффект дорожки; параметры — AFX_PARAMS в lib/audiofx.ts. */
 export interface AudioFx {
@@ -230,6 +241,7 @@ export interface Doc {
   markers: Marker[]
   regions: Region[]
   nests?: Record<string, Nest> // вложенные таймлайны проекта
+  buses?: Bus[] // шины микшера
 }
 
 export interface ProjectSettings {

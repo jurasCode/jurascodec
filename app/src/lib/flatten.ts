@@ -32,7 +32,7 @@ export function flatDoc(doc: Doc, grid = false): Doc {
 
 function expand(doc: Pick<Doc, 'tracks' | 'events'> & Partial<Doc>, nests: Record<string, Nest>, depth: number): Doc {
   const hasNest = doc.events.some((e) => e.nestId && nests[e.nestId])
-  if (!hasNest) return { tracks: doc.tracks, events: doc.events, markers: doc.markers ?? [], regions: doc.regions ?? [], nests: doc.nests }
+  if (!hasNest) return { tracks: doc.tracks, events: doc.events, markers: doc.markers ?? [], regions: doc.regions ?? [], nests: doc.nests, buses: doc.buses }
   const tracks: Track[] = []
   const events: TLEvent[] = doc.events.filter((e) => !(e.nestId && nests[e.nestId]))
   for (const tr of doc.tracks) {
@@ -48,7 +48,7 @@ function expand(doc: Pick<Doc, 'tracks' | 'events'> & Partial<Doc>, nests: Recor
     }
     tracks.push(tr)
   }
-  return { tracks, events, markers: doc.markers ?? [], regions: doc.regions ?? [], nests: doc.nests }
+  return { tracks, events, markers: doc.markers ?? [], regions: doc.regions ?? [], nests: doc.nests, buses: doc.buses }
 }
 
 /**

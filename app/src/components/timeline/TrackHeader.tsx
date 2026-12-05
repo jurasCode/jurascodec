@@ -51,8 +51,11 @@ function FlagBtn({ on, label, title, onClick, tone }: { on: boolean; label: stri
   )
 }
 
+const NO_BUSES: import('@/store/types').Bus[] = []
+
 export const TrackHeader = memo(function TrackHeader({ track, index }: { track: Track; index: number }) {
   const selected = useEditor((s) => s.selectedTrackId === track.id)
+  const buses = useEditor((s) => s.doc.buses ?? NO_BUSES)
   const [editing, setEditing] = useState(false)
   const isVideo = track.kind === 'video'
   const Icon = isVideo ? Film : AudioLines
@@ -219,6 +222,22 @@ export const TrackHeader = memo(function TrackHeader({ track, index }: { track: 
         )}
         {!isVideo && (
           <ContextMenuItem onSelect={() => useEditor.setState({ afxTarget: track.id })}>Аудиоэффекты дорожки…</ContextMenuItem>
+        )}
+        {!isVideo && (
+          <ContextMenuSub>
+            <ContextMenuSubTrigger>Выход: {buses.find((b) => b.id === track.busId)?.name ?? 'Мастер'}</ContextMenuSubTrigger>
+            <ContextMenuSubContent>
+              <ContextMenuCheckboxItem checked={!track.busId} onCheckedChange={() => updateTrack(track.id, { busId: null }, 'Выход дорожки: мастер')}>
+                Мастер
+              </ContextMenuCheckboxItem>
+              {buses.map((b) => (
+                <ContextMenuCheckboxItem key={b.id} checked={track.busId === b.id} onCheckedChange={() => updateTrack(track.id, { busId: b.id }, `Выход дорожки: ${b.name}`)}>
+                  {b.name}
+                </ContextMenuCheckboxItem>
+              ))}
+              {!buses.length && <ContextMenuItem disabled>Шин пока нет — «+» в окне мастера</ContextMenuItem>}
+            </ContextMenuSubContent>
+          </ContextMenuSub>
         )}
         <ContextMenuSeparator />
         <ContextMenuSub>

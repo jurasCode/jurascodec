@@ -5,6 +5,7 @@ import { ToolBtn } from '@/components/ToolBtn'
 import { player } from '@/engine/player'
 import { cn } from '@/lib/utils'
 import { useEditor } from '@/store/editor'
+import { BusStrips } from '@/components/BusStrips'
 
 const DB_MIN = -60
 const SCALE = [6, 0, -6, -12, -18, -24, -30, -36, -42, -48, -54]
@@ -92,7 +93,8 @@ export function MasterBus() {
         </ToolBtn>
         <span className="ml-1 text-[11px] font-medium">Мастер</span>
       </div>
-      <div className="flex min-h-0 flex-1 gap-1.5 px-2 py-2">
+      <div className="flex min-h-0 flex-1 gap-1.5 overflow-x-auto px-2 py-2">
+        <BusStrips />
         <div className="flex flex-col items-center gap-1">
           <Slider
             orientation="vertical"

@@ -22,6 +22,7 @@ import type {
   Region,
   Nest,
   Take,
+  Bus,
 } from './types'
 import { mapNested } from '@/lib/flatten'
 
@@ -987,6 +988,9 @@ export function normalizeDoc(raw: Partial<Doc> | undefined): Doc {
     nests,
     markers: arr<Marker>(raw.markers).filter((m) => m && Number.isFinite(m.time)),
     regions: arr<Region>(raw.regions).filter((r) => r && Number.isFinite(r.start) && Number.isFinite(r.end)),
+    buses: arr<Bus>(raw.buses)
+      .filter((b) => b && typeof b.id === 'string')
+      .map((b) => ({ ...b, name: b.name || 'Шина', level: num(b.level, 1), mute: !!b.mute, color: b.color || '#3fae7a' })),
   }
 }
 

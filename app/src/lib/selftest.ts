@@ -414,6 +414,53 @@ export async function runSelfTest(dir: string) {
       if (Math.abs(lw.integrated - lf.integrated) > 0.5 || Math.abs(L.length / 48000 - end) > 0.2) throw new Error('звук длинного проекта сведён неверно')
     }
     {
+      // шина микшера и шумоподавление: шум + тон с 1 до 2 с; уровень шины, подавление шума, отсутствие сдвига во времени
+      const ex = await import('@/engine/export')
+      const { encodeWav } = await import('@/lib/exchange')
+      const { placeMedia: pmN, commit: cm, updateTrack: utN } = await import('@/store/editor')
+      const sr = 48000
+      const buf = new AudioBuffer({ numberOfChannels: 2, length: sr * 4, sampleRate: sr })
+      let seed = 7
+      const rnd = () => ((seed = (seed * 1103515245 + 12345) & 0x7fffffff) / 0x7fffffff) * 2 - 1
+      for (let c = 0; c < 2; c++) {
+        const d = buf.getChannelData(c)
+        seed = 7
+        for (let i = 0; i < d.length; i++) d[i] = 0.05 * rnd() + (i >= sr * 1.5 && i < sr * 2.5 ? 0.3 * Math.sin((2 * Math.PI * 440 * i) / sr) : 0)
+      }
+      await write(`${dir}/noisy.wav`, new Uint8Array(await encodeWav(buf).arrayBuffer()))
+      const saved = { doc: useEditor.getState().doc, project: useEditor.getState().project }
+      useEditor.setState((st) => ({ doc: { tracks: [], events: [], markers: [], regions: [] }, project: { ...st.project, width: 640, height: 360 } }))
+      const [nid] = await importPaths([`${dir}/noisy.wav`])
+      pmN(nid, 0)
+      const tr = useEditor.getState().doc.tracks.find((t) => t.kind === 'audio')!
+      const rms = (x: Float32Array, a: number, b: number) => {
+        let q = 0
+        for (let i = Math.floor(a); i < Math.floor(b); i++) q += x[i] * x[i]
+        return Math.sqrt(q / (Math.floor(b) - Math.floor(a)))
+      }
+      const mixL = async () => (await ex.mixAudio(0, 4, sr, new AbortController().signal))!.getChannelData(0)
+      const dry = await mixL()
+      // шина с уровнем 0,5 (−6 дБ)
+      cm('шина', (d) => ({ ...d, buses: [{ id: 'b1', name: 'Голос', level: 0.5, mute: false, color: '#3fae7a' }] }))
+      utN(tr.id, { busId: 'b1' }, 'в шину')
+      const viaBus = await mixL()
+      const busDb = 20 * Math.log10(rms(viaBus, sr * 1.6, sr * 2.4) / rms(dry, sr * 1.6, sr * 2.4))
+      // шумоподавление на шине
+      cm('шумоподавление', (d) => ({ ...d, buses: d.buses!.map((b) => ({ ...b, level: 1, afx: [{ id: 'n', type: 'denoise', params: { reduction: 18, sensitivity: 0.5 } }] })) }))
+      const den = await mixL()
+      const noiseDb = 20 * Math.log10(rms(den, sr * 3.2, sr * 3.9) / rms(dry, sr * 3.2, sr * 3.9))
+      const toneDb = 20 * Math.log10(rms(den, sr * 1.7, sr * 2.3) / rms(dry, sr * 1.7, sr * 2.3))
+      // сдвиг во времени: начало тона (первый отсчёт заметно громче шума)
+      const onset = (x: Float32Array) => {
+        for (let i = sr; i < sr * 2; i++) if (Math.abs(x[i]) > 0.2) return i
+        return -1
+      }
+      const shift = onset(den) - onset(dry)
+      useEditor.setState(saved)
+      step(`шина −6 дБ → ${busDb.toFixed(1)} дБ; шумоподавление: шум ${noiseDb.toFixed(1)} дБ, тон ${toneDb.toFixed(2)} дБ, сдвиг ${shift} отсч.`)
+      if (Math.abs(busDb + 6.02) > 0.3 || noiseDb > -10 || Math.abs(toneDb) > 0.6 || Math.abs(shift) > 48) throw new Error('шина или шумоподавление работают неверно')
+    }
+    {
       // ProRes 422: MOV со звуком PCM, открывается обратно
       const ex2 = await import('@/engine/export')
       const { exportJurasCodec } = ex2

@@ -4,17 +4,27 @@ import { Button } from '@/components/ui/button'
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from '@/components/ui/dropdown-menu'
 import { AFX_LIST, AFX_PARAMS, afxLabel, afxParam, defaultParams } from '@/lib/audiofx'
 import { cn } from '@/lib/utils'
-import { beginGesture, endGesture, uid, updateTrack, useEditor } from '@/store/editor'
-import type { AudioFx, AudioFxType } from '@/store/types'
+import { beginGesture, commit, endGesture, liveUpdate, uid, updateTrack, useEditor } from '@/store/editor'
+import type { AudioFx, AudioFxType, Doc } from '@/store/types'
 
 /** Плавающее окно «Аудиоэффекты дорожки»: цепочка по порядку, параметры, обход, перестановка. */
 export function AudioFxPanel() {
   const id = useEditor((s) => s.afxTarget)
-  const track = useEditor((s) => (id ? s.doc.tracks.find((t) => t.id === id) : undefined))
-  if (!id || !track) return null
-  const fx = track.afx ?? []
+  // цель — дорожка или шина микшера («bus:<id>»)
+  const busId = id?.startsWith('bus:') ? id.slice(4) : null
+  const track = useEditor((s) => (id && !busId ? s.doc.tracks.find((t) => t.id === id) : undefined))
+  const bus = useEditor((s) => (busId ? s.doc.buses?.find((b) => b.id === busId) : undefined))
+  const owner = track ?? bus
+  if (!id || !owner) return null
+  const fx = owner.afx ?? []
   const close = () => useEditor.setState({ afxTarget: null })
-  const setFx = (next: AudioFx[], label?: string) => updateTrack(track.id, { afx: next }, label)
+  const write = (next: AudioFx[], label?: string) => {
+    if (track) return updateTrack(track.id, { afx: next }, label)
+    const recipe = (d: Doc) => ({ ...d, buses: (d.buses ?? []).map((b) => (b.id === busId ? { ...b, afx: next } : b)) })
+    if (label) commit(label, recipe)
+    else liveUpdate(recipe)
+  }
+  const setFx = write
   const add = (type: AudioFxType) => setFx([...fx, { id: uid(), type, params: defaultParams(type) }], `Аудиоэффект: ${afxLabel(type)}`)
   const move = (i: number, d: -1 | 1) => {
     const j = i + d
@@ -28,7 +38,7 @@ export function AudioFxPanel() {
     <div className="fixed top-16 right-3 z-40 flex max-h-[calc(100vh-5rem)] w-[320px] flex-col rounded-lg border bg-popover shadow-2xl">
       <div className="flex h-8 shrink-0 items-center gap-1 border-b px-2">
         <AudioLines className="size-3.5 text-emerald-400" />
-        <span className="truncate text-xs font-medium">Аудиоэффекты — {track.name || 'Аудио'}</span>
+        <span className="truncate text-xs font-medium">Аудиоэффекты — {bus ? `шина «${bus.name}»` : track!.name || 'Аудио'}</span>
         <button className="ml-auto text-muted-foreground hover:text-foreground" onClick={close}>
           <X className="size-3.5" />
         </button>
@@ -70,7 +80,7 @@ export function AudioFxPanel() {
                   value={[afxParam(f, p.k)]}
                   onPointerDown={beginGesture}
                   onValueChange={([v]) =>
-                    updateTrack(track.id, { afx: fx.map((x) => (x.id === f.id ? { ...x, params: { ...x.params, [p.k]: v } } : x)) })
+                    write(fx.map((x) => (x.id === f.id ? { ...x, params: { ...x.params, [p.k]: v } } : x)))
                   }
                   onValueCommit={() => endGesture(`${afxLabel(f.type)}: ${p.label.toLowerCase()}`)}
                   className="flex-1"

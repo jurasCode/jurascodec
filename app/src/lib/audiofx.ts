@@ -16,6 +16,7 @@ export interface AfxParam {
 export const AFX_LIST: { type: AudioFxType; label: string; hint: string }[] = [
   { type: 'eq', label: 'Эквалайзер', hint: 'Три полосы: низы, середина, верха' },
   { type: 'highpass', label: 'Срез низов', hint: 'Убирает гул, ветер, стук по микрофону' },
+  { type: 'denoise', label: 'Шумоподавление', hint: 'Убирает постоянный шум (гул, кондиционер, улица) прямо под голосом' },
   { type: 'gate', label: 'Шумовой гейт', hint: 'Глушит фоновый шум в паузах речи' },
   { type: 'comp', label: 'Компрессор', hint: 'Выравнивает громкость голоса' },
   { type: 'limiter', label: 'Лимитер', hint: 'Не даёт звуку перегружаться' },
@@ -31,6 +32,10 @@ export const AFX_PARAMS: Record<AudioFxType, AfxParam[]> = {
     { k: 'high', label: 'Верха (8 кГц)', min: -15, max: 15, step: 0.5, def: 0, unit: 'дБ' },
   ],
   highpass: [{ k: 'freq', label: 'Частота среза', min: 20, max: 400, step: 1, def: 80, unit: 'Гц' }],
+  denoise: [
+    { k: 'reduction', label: 'Подавление', min: 6, max: 30, step: 1, def: 18, unit: 'дБ' },
+    { k: 'sensitivity', label: 'Чувствительность', min: 0, max: 1, step: 0.01, def: 0.5 },
+  ],
   gate: [
     { k: 'threshold', label: 'Порог', min: -80, max: -10, step: 1, def: -50, unit: 'дБ' },
     { k: 'range', label: 'Подавление', min: 0, max: 60, step: 1, def: 30, unit: 'дБ' },
@@ -140,6 +145,21 @@ export function buildChain(ctx: BaseAudioContext, fx: AudioFx[] | undefined): { 
         last = h
         break
       }
+      case 'denoise': {
+        // спектральное шумоподавление (public/nr-worklet.js); пока модуль не загружен — звук проходит как есть
+        if (!workletReady.has(ctx)) break
+        const node = new AudioWorkletNode(ctx, 'jc-denoise', {
+          numberOfInputs: 1,
+          numberOfOutputs: 1,
+          outputChannelCount: [2],
+          channelCount: 2,
+          channelCountMode: 'explicit',
+          processorOptions: { reduction: p('reduction'), sensitivity: p('sensitivity') },
+        })
+        last.connect(node)
+        last = node
+        break
+      }
       case 'gate': {
         const out = ctx.createGain()
         gate(ctx, last, out, f)
@@ -214,6 +234,8 @@ export function effectTail(fx: AudioFx[] | undefined): number {
   for (const f of fx ?? []) {
     if (f.bypass) continue
     if (f.type === 'reverb') tail = Math.max(tail, afxParam(f, 'size'))
+    // шумоподавлению нужно ~1,5 с звука, чтобы оценить шум, — иначе на стыке окон сведения проскочит шум
+    if (f.type === 'denoise') tail = Math.max(tail, 1.5)
     if (f.type === 'delay') {
       const fb = Math.max(0.01, afxParam(f, 'feedback'))
       // повторы затухают до −60 дБ
@@ -222,3 +244,26 @@ export function effectTail(fx: AudioFx[] | undefined): number {
   }
   return Math.min(10, tail)
 }
+
+// ---------------------------------------------------------------- модуль шумоподавления
+
+const workletReady = new WeakSet<BaseAudioContext>()
+const workletLoading = new WeakMap<BaseAudioContext, Promise<void>>()
+
+/** Загрузить модуль шумоподавления в аудиоконтекст (один раз на контекст). */
+export function ensureWorklet(ctx: BaseAudioContext): Promise<void> {
+  if (workletReady.has(ctx)) return Promise.resolve()
+  let p = workletLoading.get(ctx)
+  if (!p) {
+    p = ctx.audioWorklet
+      .addModule('/nr-worklet.js')
+      .then(() => void workletReady.add(ctx))
+      .catch(() => {})
+    workletLoading.set(ctx, p)
+  }
+  return p
+}
+
+/** Задержка цепочки, отсчётов: каждое шумоподавление — 1024 (STFT). */
+export const NR_LATENCY = 1024
+export const chainLatency = (fx: AudioFx[] | undefined) => (fx ?? []).filter((f) => f.type === 'denoise' && !f.bypass).length * NR_LATENCY
