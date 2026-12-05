@@ -133,6 +133,8 @@ export interface EditorState {
   motionTarget: { kind: 'event' | 'track'; id: string } | null
   fxTarget: string | null // событие, для которого открыто окно «Эффекты события»
   afxTarget: string | null // аудиодорожка, для которой открыто окно эффектов
+  historyOpen: boolean // окно истории действий
+  markerEdit: { kind: 'marker' | 'region'; id: string } | null // правка имени и цвета маркера/региона
   multicamMode: boolean // режим мультикамеры: сетка ракурсов в превью, клавиши 1–9 переключают ракурс
   nestStack: NestFrame[] // открытые вложенные таймлайны (правка внутри); пусто — основной проект
 }
@@ -197,6 +199,8 @@ export const useEditor = create<EditorState>(() => ({
   motionTarget: null,
   fxTarget: null,
   afxTarget: null,
+  historyOpen: false,
+  markerEdit: null,
   multicamMode: false,
   nestStack: [],
 }))

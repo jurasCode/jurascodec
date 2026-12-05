@@ -92,6 +92,15 @@ async function afterLoad() {
     toast.warning(`Не найдены файлы LUT: ${luts.length}`, {
       description: `${luts.map((p) => p.split('/').pop()).join(', ')}. Выберите их заново в эффекте «LUT (.cube)», иначе цветокоррекция не применится.`,
       duration: 20000,
+      action: {
+        label: 'Найти в папке…',
+        onClick: () =>
+          void import('@/lib/curves').then(async ({ relinkLutsFromFolder }) => {
+            const r = await relinkLutsFromFolder()
+            if (r?.found) toast.success(`Переподключено LUT: ${r.found}${r.missing ? `, не найдено: ${r.missing}` : ''}`)
+            else if (r) toast.error('В этой папке нужных файлов .cube нет')
+          }),
+      },
     })
   }
 }

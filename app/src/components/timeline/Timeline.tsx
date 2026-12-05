@@ -58,7 +58,7 @@ const isMod = (e: { metaKey: boolean; ctrlKey: boolean }) => (isMac ? e.metaKey 
 
 /** move, обрезка, фейды; slip — содержимое внутри события (⌥), slide — событие с подрезкой соседей (⌘⌥),
  *  stretch — растяжение конца с изменением скорости (⌘). */
-type DragMode = 'move' | 'trim-start' | 'trim-end' | 'fade-in' | 'fade-out' | 'slip' | 'slide' | 'stretch'
+type DragMode = 'move' | 'trim-start' | 'trim-end' | 'fade-in' | 'fade-out' | 'slip' | 'slide' | 'stretch' | 'roll'
 
 export function Timeline() {
   const doc = useEditor((s) => s.doc)
@@ -250,6 +250,20 @@ export function Timeline() {
 
   // ------------------------------------------------------------ перетаскивание событий
 
+  /** Соседний клип вплотную к краю (на той же дорожке, зазор меньше полукадра): пара «левый — правый» для roll. */
+  const rollRef = useRef<{ left: TLEvent; right: TLEvent } | null>(null)
+  const rollNeighbor = (e: TLEvent, side: DragMode) => {
+    const s = get()
+    const gap = 0.5 / s.project.fps
+    const same = s.doc.events.filter((x) => x.trackId === e.trackId && x.id !== e.id)
+    if (side === 'trim-end') {
+      const r = same.find((x) => Math.abs(x.start - (e.start + e.length)) < gap)
+      return r ? { left: e, right: r } : null
+    }
+    const l = same.find((x) => Math.abs(x.start + x.length - e.start) < gap)
+    return l ? { left: l, right: e } : null
+  }
+
   const startEventDrag = (mode: DragMode, e0: TLEvent, down: React.PointerEvent, t0: number) => {
     const s = get()
     const startDoc = s.doc
@@ -269,7 +283,9 @@ export function Timeline() {
         }),
       )
     }
-    const pts = snapPoints(ids)
+    // roll: пара клипов, между которыми двигается стык
+    const rollPair = mode === 'roll' ? rollRef.current : null
+    const pts = snapPoints(mode === 'roll' && rollPair ? new Set([rollPair.left.id, rollPair.right.id]) : ids)
     let moved = false
     let newTrack: NewTrackWhere | null = null
     beginGesture()
@@ -357,6 +373,37 @@ export function Timeline() {
           ...startDoc,
           events: startDoc.events.map((x) => (x.id === e0.id ? { ...x, length: len, rate, fadeOut: Math.min(x.fadeOut, len) } : x)),
         }))
+      } else if (mode === 'roll') {
+        // стык двух клипов: левый удлиняется/укорачивается с конца, правый — с начала
+        const n = rollPair!
+        const left = n.left
+        const right = n.right
+        const cut0 = left.start + left.length
+        dt = q(cut0 + dt) - cut0
+        if (snapOn) {
+          const b = snapDelta([cut0 + dt], pts)
+          if (b) {
+            dt += b.d
+            snapAt = b.at
+          }
+        }
+        // пределы: каждый клип не короче кадра и не дальше границ своего исходника
+        let lo = Math.max(frame - left.length, -(right.offset / rateOf(right)))
+        let hi = right.length - frame
+        const ll = sourceLimit(left)
+        if (Number.isFinite(ll)) hi = Math.min(hi, (ll - left.offset) / rateOf(left) - left.length)
+        if (!Number.isFinite(sourceLimit(right))) lo = Math.max(frame - left.length, -right.start)
+        const d = Math.max(lo, Math.min(hi, dt))
+        liveUpdate(() => ({
+          ...startDoc,
+          events: startDoc.events.map((x) =>
+            x.id === left.id
+              ? { ...x, length: x.length + d, fadeOut: Math.min(x.fadeOut, x.length + d) }
+              : x.id === right.id
+                ? { ...x, start: x.start + d, length: x.length - d, offset: x.offset + d * rateOf(x), fadeIn: Math.min(x.fadeIn, x.length - d) }
+                : x,
+          ),
+        }))
       } else if (mode === 'trim-start' || mode === 'trim-end') {
         const edge0 = mode === 'trim-start' ? e0.start : e0.start + e0.length
         dt = q(edge0 + dt) - edge0
@@ -430,6 +477,7 @@ export function Timeline() {
         slip: 'Slip (сдвиг содержимого)',
         slide: 'Slide (сдвиг с соседями)',
         stretch: 'Растяжение (скорость)',
+        roll: 'Roll (сдвиг стыка)',
         'trim-start': 'Обрезка начала',
         'trim-end': 'Обрезка конца',
         'fade-in': 'Фейд на входе',
@@ -501,7 +549,9 @@ export function Timeline() {
     // модификаторы как в событийном монтаже: ⌥ — slip, ⌘⌥ — slide, ⌘ + конец события — растяжение
     if (mode === 'move' && ev.altKey) mode = isMod(ev) ? 'slide' : 'slip'
     else if (mode === 'trim-end' && isMod(ev) && !ev.altKey) mode = 'stretch'
-    const special = mode === 'slip' || mode === 'slide' || mode === 'stretch'
+    // ⌥ на краю, к которому вплотную примыкает соседний клип, — roll: стык двигается, общая длина та же
+    else if ((mode === 'trim-start' || mode === 'trim-end') && ev.altKey && (rollRef.current = rollNeighbor(e, mode))) mode = 'roll'
+    const special = mode === 'slip' || mode === 'slide' || mode === 'stretch' || mode === 'roll'
 
     useEditor.setState({ selectedTrackId: e.trackId })
     if (special) selectEvents([id])

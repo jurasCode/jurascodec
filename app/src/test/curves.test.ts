@@ -44,3 +44,15 @@ describe('цветовые колёса', () => {
     expect(t[2][200]).toBeLessThan(200)
   })
 })
+
+describe('анимация титров', () => {
+  it('появление и исчезновение', async () => {
+    const { titleAnimProgress } = await import('@/lib/titles')
+    const st = { anim: 'fade' as const, animDur: 1, animOut: true }
+    expect(titleAnimProgress(st, 0, 5)).toBe(0)
+    expect(titleAnimProgress(st, 0.5, 5)).toBeCloseTo(0.5)
+    expect(titleAnimProgress(st, 2.5, 5)).toBe(1)
+    expect(titleAnimProgress(st, 4.75, 5)).toBeCloseTo(0.25)
+    expect(titleAnimProgress({ anim: 'none' }, 0, 5)).toBe(1)
+  })
+})

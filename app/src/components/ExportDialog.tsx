@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 import { Cpu, Zap } from 'lucide-react'
 import { toast } from 'sonner'
+import { getSetting, setSetting, type RenderPreset } from '@/lib/settings'
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
@@ -219,6 +220,18 @@ function ExportForm({ busy, setBusy }: { busy: boolean; setBusy: (b: boolean) =>
           </div>
 
           <div className="grid grid-cols-[96px_1fr] gap-x-3 gap-y-2.5 text-xs">
+            <Row label="Мои пресеты">
+              <MyPresets
+                busy={busy}
+                current={{ preset, quality, scale, audio }}
+                apply={(p) => {
+                  if (p.preset in PRESETS) setPreset(p.preset as ExportPreset)
+                  setQuality(p.quality as ExportQuality)
+                  setScale(p.scale)
+                  setAudio(p.audio)
+                }}
+              />
+            </Row>
             <Row label="Имя файла">
               <div className="flex items-center gap-1.5">
                 <Input value={name} disabled={busy} onChange={(e) => setName(e.target.value)} className="h-8" />
@@ -336,5 +349,98 @@ function notifyRendered(title: string, path: string) {
       <div className="mt-0.5 text-[11px] font-normal text-primary">Щёлкните, чтобы открыть папку</div>
     </button>,
     { duration: 12000, action: { label: 'Показать', onClick: reveal } },
+  )
+}
+
+/** Свои пресеты рендера: выбрать сохранённые настройки, сохранить текущие, удалить. */
+function MyPresets({
+  busy,
+  current,
+  apply,
+}: {
+  busy: boolean
+  current: { preset: string; quality: string; scale: string; audio: boolean }
+  apply: (p: RenderPreset) => void
+}) {
+  const [list, setList] = useState<RenderPreset[]>(() => getSetting('renderPresets') ?? [])
+  const [sel, setSel] = useState('')
+  const store = (next: RenderPreset[]) => {
+    setList(next)
+    setSetting('renderPresets', next)
+  }
+  // окно ввода имени — прямо в строке (системные диалоги prompt в окне программы недоступны)
+  const [naming, setNaming] = useState<string | null>(null)
+  const save = () => {
+    const name = (naming ?? '').trim()
+    if (!name) return
+    store([...list.filter((p) => p.name !== name), { name, ...current }])
+    setSel(name)
+    setNaming(null)
+    toast.success(`Пресет «${name}» сохранён`)
+  }
+  if (naming !== null)
+    return (
+      <div className="flex items-center gap-1.5">
+        <Input
+          autoFocus
+          className="h-8"
+          value={naming}
+          placeholder="Название пресета"
+          onChange={(e) => setNaming(e.target.value)}
+          onKeyDown={(e) => {
+            if (e.key === 'Enter') save()
+            if (e.key === 'Escape') setNaming(null)
+          }}
+        />
+        <Button size="sm" onClick={save}>
+          OK
+        </Button>
+        <Button size="sm" variant="ghost" onClick={() => setNaming(null)}>
+          Отмена
+        </Button>
+      </div>
+    )
+  return (
+    <div className="flex items-center gap-1.5">
+      <Select
+        value={sel}
+        disabled={busy || !list.length}
+        onValueChange={(v) => {
+          setSel(v)
+          const p = list.find((x) => x.name === v)
+          if (p) apply(p)
+        }}
+      >
+        <SelectTrigger className="h-8 flex-1">
+          <SelectValue placeholder={list.length ? 'Выбрать…' : 'Пока нет — сохраните текущие настройки'} />
+        </SelectTrigger>
+        <SelectContent>
+          {list.map((p) => (
+            <SelectItem key={p.name} value={p.name}>
+              {p.name}
+            </SelectItem>
+          ))}
+        </SelectContent>
+      </Select>
+      <Button
+        size="sm"
+        variant="outline"
+        disabled={busy}
+        onClick={() => setNaming(`${CARDS[current.preset as ExportPreset]?.title ?? current.preset} — ${current.quality}`)}
+      >
+        Сохранить
+      </Button>
+      <Button
+        size="sm"
+        variant="ghost"
+        disabled={busy || !sel}
+        onClick={() => {
+          store(list.filter((p) => p.name !== sel))
+          setSel('')
+        }}
+      >
+        Удалить
+      </Button>
+    </div>
   )
 }

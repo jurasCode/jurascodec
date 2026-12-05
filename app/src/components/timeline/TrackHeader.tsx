@@ -28,6 +28,8 @@ import type { Track } from '@/store/types'
 
 export const HEADER_W = 236
 
+const TRACK_SWATCHES = ['#6b8afd', '#3fae7a', '#e0a33c', '#d4576b', '#9b6bdf', '#3bb8c4', '#c27c4e', '#8a8f98']
+
 const fmtDb = (g: number) => (g <= 0.0001 ? '-Inf' : (20 * Math.log10(g)).toFixed(1)) + ' dB'
 const fmtPan = (p: number) => (Math.abs(p) < 0.005 ? 'Центр' : p < 0 ? `${Math.round(-p * 100)}% Л` : `${Math.round(p * 100)}% П`)
 
@@ -219,6 +221,19 @@ export const TrackHeader = memo(function TrackHeader({ track, index }: { track: 
           <ContextMenuItem onSelect={() => useEditor.setState({ afxTarget: track.id })}>Аудиоэффекты дорожки…</ContextMenuItem>
         )}
         <ContextMenuSeparator />
+        <ContextMenuSub>
+          <ContextMenuSubTrigger>Цвет дорожки</ContextMenuSubTrigger>
+          <ContextMenuSubContent className="grid grid-cols-4 gap-1 p-1.5">
+            {TRACK_SWATCHES.map((c) => (
+              <ContextMenuItem
+                key={c}
+                className={cn('size-6 rounded-sm p-0', track.color === c && 'ring-2 ring-white')}
+                style={{ background: c }}
+                onSelect={() => updateTrack(track.id, { color: c }, 'Цвет дорожки')}
+              />
+            ))}
+          </ContextMenuSubContent>
+        </ContextMenuSub>
         <ContextMenuItem onSelect={() => setEditing(true)}>Переименовать</ContextMenuItem>
         <ContextMenuItem variant="destructive" onSelect={() => deleteTrack(track.id)}>
           Удалить дорожку

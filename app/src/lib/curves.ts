@@ -236,3 +236,40 @@ export function wheelsTables(p: (k: string) => number, mix: number): Uint8Array[
     return t
   })
 }
+
+/**
+ * Найти пропавшие LUT в выбранной папке (по имени файла, рекурсивно) и переподключить их во всём проекте,
+ * включая вложенные таймлайны. Возвращает число найденных файлов.
+ */
+export async function relinkLutsFromFolder(): Promise<{ found: number; missing: number } | null> {
+  const { useEditor, commit } = await import('@/store/editor')
+  const doc = useEditor.getState().doc
+  const bad = await missingLuts(doc)
+  if (!bad.length) return { found: 0, missing: 0 }
+  const { open } = await import('@tauri-apps/plugin-dialog')
+  const dir = await open({ directory: true, title: 'Папка, где лежат файлы LUT' })
+  if (typeof dir !== 'string') return null
+  const { invoke } = await import('@tauri-apps/api/core')
+  const names = [...new Set(bad.map((p) => p.split('/').pop()!))]
+  const hits = await invoke<Record<string, string>>('find_files', { dir, names })
+  const map = new Map<string, string>()
+  for (const p of bad) {
+    const hit = hits[p.split('/').pop()!]
+    if (hit && (await ensureLut(hit))) map.set(p, hit)
+  }
+  if (map.size) {
+    type Evs = typeof doc.events
+    const fix = (evs: Evs): Evs =>
+      evs.map((e) =>
+        e.fx.some((f) => f.type === 'lut' && map.has(String(f.params?.file)))
+          ? { ...e, fx: e.fx.map((f) => (f.type === 'lut' && map.has(String(f.params?.file)) ? { ...f, params: { ...f.params, file: map.get(String(f.params?.file))! } } : f)) }
+          : e,
+      )
+    commit('Переподключение LUT', (d) => ({
+      ...d,
+      events: fix(d.events),
+      nests: d.nests ? Object.fromEntries(Object.entries(d.nests).map(([k, n]) => [k, { ...n, events: fix(n.events) }])) : d.nests,
+    }))
+  }
+  return { found: map.size, missing: bad.length - map.size }
+}

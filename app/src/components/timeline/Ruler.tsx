@@ -70,17 +70,30 @@ export const Ruler = memo(function Ruler({ width, pps, viewLeft, viewRight, onMa
         )}
         {regions.map((r, i) => (
           <div key={r.id} className="pointer-events-none absolute inset-y-0" style={{ left: r.start * pps, width: (r.end - r.start) * pps }}>
-            <div className="absolute inset-y-0 left-0 w-px bg-emerald-400" />
-            <div className="absolute inset-y-0 right-0 w-px bg-emerald-400" />
-            <span className="absolute top-0.5 left-0 rounded-r-sm bg-emerald-500 px-1 text-[9px] leading-3 font-bold text-black">
+            <div className="absolute inset-y-0 left-0 w-px" style={{ background: r.color ?? '#34d399' }} />
+            <div className="absolute inset-y-0 right-0 w-px" style={{ background: r.color ?? '#34d399' }} />
+            <span
+              className="pointer-events-auto absolute top-0.5 left-0 cursor-pointer truncate rounded-r-sm px-1 text-[9px] leading-3 font-bold text-black"
+              style={{ background: r.color ?? '#10b981', maxWidth: Math.max(14, (r.end - r.start) * pps) }}
+              title="Двойной щелчок — имя и цвет"
+              onPointerDown={(ev) => ev.stopPropagation()}
+              onDoubleClick={() => useEditor.setState({ markerEdit: { kind: 'region', id: r.id } })}
+            >
               {i + 1}
+              {r.label && ` ${r.label}`}
             </span>
           </div>
         ))}
         {markers.map((m, i) => (
           <div key={m.id} className="pointer-events-none absolute inset-y-0" style={{ left: m.time * pps }}>
-            <div className="absolute inset-y-0 w-px bg-orange-400" />
-            <span className="absolute top-0.5 left-0 rounded-r-sm bg-orange-400 px-1 text-[9px] leading-3 font-bold text-black">
+            <div className="absolute inset-y-0 w-px" style={{ background: m.color ?? '#fb923c' }} />
+            <span
+              className="pointer-events-auto absolute top-0.5 left-0 cursor-pointer rounded-r-sm px-1 text-[9px] leading-3 font-bold whitespace-nowrap text-black"
+              style={{ background: m.color ?? '#fb923c' }}
+              title="Двойной щелчок — имя и цвет"
+              onPointerDown={(ev) => ev.stopPropagation()}
+              onDoubleClick={() => useEditor.setState({ markerEdit: { kind: 'marker', id: m.id } })}
+            >
               {i + 1}
               {m.label && ` ${m.label}`}
             </span>

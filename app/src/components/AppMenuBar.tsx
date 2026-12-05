@@ -134,6 +134,7 @@ export function AppMenuBar() {
         <MenubarContent>
           <Item cmd="edit.undo" label={undoLabel ? `Отменить: ${undoLabel}` : 'Отменить'} disabled={!canUndo} />
           <Item cmd="edit.redo" disabled={!canRedo} />
+          <Item cmd="win.history" />
           <MenubarSeparator />
           <Item cmd="edit.cut" />
           <Item cmd="edit.copy" />

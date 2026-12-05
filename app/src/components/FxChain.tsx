@@ -9,7 +9,7 @@ import type { Fx, TLEvent } from '@/store/types'
 import { toast } from 'sonner'
 import { CurveEditor } from '@/components/CurveEditor'
 import { ColorWheel } from '@/components/ColorWheel'
-import { ensureLut, lutState } from '@/lib/curves'
+import { ensureLut, lutState, relinkLutsFromFolder } from '@/lib/curves'
 import { cn } from '@/lib/utils'
 
 /** Цепочка эффектов одного события: параметры, удаление. */
@@ -161,6 +161,20 @@ function FxParams({ e, f, f0, local, eps }: { e: TLEvent; f: Fx; f0: Fx; local: 
               {lutState(String(fxParam(f, p.k))) === 'error' ? 'Файл не найден: ' : ''}
               {String(fxParam(f, p.k)).split('/').pop() || 'Файл не выбран'}
             </span>
+            {lutState(String(fxParam(f, p.k))) === 'error' && (
+              <button
+                className="shrink-0 rounded border border-destructive/60 px-1.5 py-0.5 text-destructive hover:bg-accent"
+                title="Найти пропавшие LUT проекта в папке по имени файла"
+                onClick={async () => {
+                  const r = await relinkLutsFromFolder()
+                  if (!r) return
+                  if (r.found) toast.success(`Переподключено LUT: ${r.found}${r.missing ? `, не найдено: ${r.missing}` : ''}`)
+                  else toast.error('В этой папке нужных файлов .cube нет')
+                }}
+              >
+                Найти в папке…
+              </button>
+            )}
             <button
               className="shrink-0 rounded border px-1.5 py-0.5 hover:bg-accent"
               onClick={async () => {

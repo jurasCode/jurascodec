@@ -27,6 +27,16 @@ export interface Settings {
   fileAutosaveMinutes: number
   /** прокси: auto — для видео больше 1080p, always — для всех видео, never — только вручную */
   proxyMode: 'auto' | 'always' | 'never'
+  /** свои пресеты рендера */
+  renderPresets: RenderPreset[]
+}
+
+export interface RenderPreset {
+  name: string
+  preset: string
+  quality: string
+  scale: string
+  audio: boolean
 }
 
 const DEFAULTS: Settings = {
@@ -36,6 +46,7 @@ const DEFAULTS: Settings = {
   autoUpdate: true,
   fileAutosaveMinutes: 5,
   proxyMode: 'auto',
+  renderPresets: [],
 }
 
 let data: Settings = structuredClone(DEFAULTS)

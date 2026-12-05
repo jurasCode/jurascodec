@@ -109,6 +109,7 @@ export const commands: Command[] = [
   { id: 'win.fx', label: 'Видеоэффекты', group: 'Окна', keys: ['alt+Digit8'], run: () => useEditor.setState({ dockTab: 'fx' }) },
   { id: 'win.generators', label: 'Генераторы медиа', group: 'Окна', keys: ['alt+Digit9'], run: () => useEditor.setState({ dockTab: 'generators' }) },
   { id: "app.checkUpdates", label: "Проверить обновления…", group: "Окна", keys: [], run: () => useEditor.setState({ updateOpen: true }) },
+  { id: 'win.history', label: 'История действий', group: 'Окна', keys: ['mod+shift+KeyH'], run: () => useEditor.setState({ historyOpen: !st().historyOpen }) },
   { id: 'help.shortcuts', label: 'Горячие клавиши', group: 'Окна', keys: ['F1', 'mod+Slash'], run: () => useEditor.setState({ shortcutsOpen: true }) },
 
   // ---------------------------------------------------------------- воспроизведение

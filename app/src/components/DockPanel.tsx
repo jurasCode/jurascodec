@@ -20,6 +20,7 @@ import { ToolBtn } from '@/components/ToolBtn'
 import { TrimmerTab } from "@/components/TrimmerTab"
 import { TitleControls } from "@/components/TitleControls"
 import { FxChain } from "@/components/FxChain"
+import { TITLE_TEMPLATES } from "@/lib/titles"
 import { ContextMenu, ContextMenuContent, ContextMenuItem, ContextMenuSeparator, ContextMenuTrigger } from "@/components/ui/context-menu"
 import { dropProxy, makeProxy } from "@/lib/proxy"
 import { log } from "@/lib/log"
@@ -440,6 +441,33 @@ function GeneratorsTab() {
     <div className="flex h-full">
       <ScrollArea className="min-w-0 flex-1">
         <div className="grid grid-cols-[repeat(auto-fill,minmax(92px,1fr))] gap-2 p-2">
+          <div className="col-span-full text-[10px] font-medium tracking-wide text-muted-foreground uppercase">Шаблоны титров</div>
+          {TITLE_TEMPLATES.map((g) => (
+            <div
+              key={g.label}
+              draggable
+              onDragStart={(e) => e.dataTransfer.setData(DND.generator, JSON.stringify(g))}
+              title="Перетащите на таймлайн"
+              className="cursor-grab overflow-hidden rounded-md border bg-background/60 hover:border-foreground/30"
+            >
+              <div className="relative aspect-video bg-gradient-to-br from-slate-700 to-slate-900">
+                <span
+                  className="absolute truncate px-1 font-semibold text-white"
+                  style={{
+                    left: g.gen.align === 'left' ? '6%' : '50%',
+                    top: `${(g.gen.y ?? 0.5) * 100}%`,
+                    transform: `translate(${g.gen.align === 'left' ? 0 : -50}%, -50%)`,
+                    fontSize: Math.max(7, (g.gen.size ?? 0.1) * 60),
+                    background: g.gen.box ? 'rgba(0,0,0,0.6)' : undefined,
+                  }}
+                >
+                  {g.gen.text.split('\n')[0]}
+                </span>
+              </div>
+              <div className="px-1.5 py-1 text-[11px]">{g.label}</div>
+            </div>
+          ))}
+          <div className="col-span-full text-[10px] font-medium tracking-wide text-muted-foreground uppercase">Генераторы</div>
           {GENERATORS.map((g) => (
             <div
               key={g.label}

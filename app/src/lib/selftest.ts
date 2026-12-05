@@ -290,7 +290,7 @@ export async function runSelfTest(dir: string) {
       }), 'кен бёрнс')
       pgen({ type: 'text', color: '#ffffff', color2: '#000000', text: 'Конец', box: false }, 'Конец', 31, clips[0].trackId)
       const fin = useEditor.getState().doc.events.find((e) => e.gen?.text === 'Конец')!
-      uev([fin.id], (e) => ({ ...e, length: 3 }), 'титр в конце')
+      uev([fin.id], (e) => ({ ...e, length: 3, gen: { ...e.gen!, anim: 'slide', animDur: 1 } }), 'титр в конце')
       const end = projectEnd()
       const t0r = performance.now()
       const fast = await ex.exportJurasCodec(
@@ -323,7 +323,7 @@ export async function runSelfTest(dir: string) {
       const points: [string, number][] = [
         ['чистое', 1], ['кроссфейд', 2.75], ['цвет', 4.0], ['титр', 4.5], ['наезд', 7.5], ['появление+обрезка+размытие', 9.4],
         ...(rid ? ([['повёрнутое', 13.5]] as [string, number][]) : []),
-        ['хромакей+маска', 19.5], ['шторка', 21.7], ['кривые', 23.0], ['LUT', 24.5], ['диафрагма', 26.0], ['фото с наездом, колёса, ключи', 29.0], ['фото: ключи эффекта', 30.5], ['титр на чёрном', 32.5],
+        ['хромакей+маска', 19.5], ['шторка', 21.7], ['кривые', 23.0], ['LUT', 24.5], ['диафрагма', 26.0], ['фото с наездом, колёса, ключи', 29.0], ['фото: ключи эффекта', 30.5], ['титр: анимация', 31.5], ['титр на чёрном', 32.5],
       ]
       for (const [name, ts] of points) {
         const t = Math.round(ts * 30) / 30 + 1 / 60

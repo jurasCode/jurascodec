@@ -14,7 +14,7 @@ import { setLutLoadedHandler } from "@/lib/curves"
 import { fxListAt } from "@/lib/fxkeys"
 import { imageObjectUrl } from "@/engine/media"
 import { rateOf, mediaById, projectEnd, setCursor, useEditor } from '@/store/editor'
-import { fontStack, TITLE_DEFAULTS } from '@/lib/titles'
+import { fontStack, TITLE_DEFAULTS, titleAnimProgress } from '@/lib/titles'
 import type { Fx, Generator, Motion, TLEvent, Track } from '@/store/types'
 
 interface Slot {
@@ -664,7 +664,7 @@ class Player {
     applyMotion(ctx, pc, W, H)
 
     if (e.gen) {
-      this.drawGenerator(ctx, e.gen, W, H, t - e.start)
+      this.drawGenerator(ctx, e.gen, W, H, t - e.start, e.length)
     } else {
       const m = mediaById(e.mediaId)
       let src: CanvasImageSource | null = null
@@ -714,7 +714,7 @@ class Player {
     }
   }
 
-  private drawGenerator(ctx: CanvasRenderingContext2D, g: Generator, W: number, H: number, local: number) {
+  private drawGenerator(ctx: CanvasRenderingContext2D, g: Generator, W: number, H: number, local: number, len = Infinity) {
     switch (g.type) {
       case 'solid':
         ctx.fillStyle = g.color
@@ -769,6 +769,18 @@ class Player {
       case 'text': {
         const st = { ...TITLE_DEFAULTS, ...g }
         const size = Math.max(4, Math.round(H * st.size))
+        // анимация появления/исчезновения
+        const ap = titleAnimProgress(st, local, len)
+        const ease = 1 - Math.pow(1 - ap, 3)
+        ctx.save()
+        if (st.anim === 'fade' || st.anim === 'slide' || st.anim === 'zoom') ctx.globalAlpha *= ease
+        if (st.anim === 'slide') ctx.translate(0, (1 - ease) * size * 1.2)
+        if (st.anim === 'zoom') {
+          const z = 0.8 + 0.2 * ease
+          ctx.translate(W * st.x, H * st.y)
+          ctx.scale(z, z)
+          ctx.translate(-W * st.x, -H * st.y)
+        }
         ctx.font = `${st.italic ? 'italic ' : ''}${st.bold ? 700 : 500} ${size}px ${fontStack(st.font)}`
         ctx.textAlign = st.align
         ctx.textBaseline = 'middle'
@@ -790,7 +802,11 @@ class Player {
           ctx.shadowBlur = size / 5
           ctx.shadowOffsetY = size / 18
         }
-        lines.forEach((line, i) => {
+        // печатная машинка: видна часть символов
+        let budget = st.anim === 'type' ? Math.floor(lines.join('').length * ap) : Infinity
+        lines.forEach((full, i) => {
+          const line = full.slice(0, Math.max(0, budget))
+          budget -= full.length
           const y = y0 + i * lh
           if (st.outline > 0) {
             ctx.strokeStyle = st.outlineColor
@@ -801,6 +817,7 @@ class Player {
           ctx.fillStyle = g.color
           ctx.fillText(line, x, y)
         })
+        ctx.restore()
         break
       }
     }

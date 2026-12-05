@@ -23,6 +23,7 @@ import {
 import { envAt, hasMask, IDENTITY, isIdentity, motionAt } from '@/lib/automation'
 import { nativeOps, type NativeOp } from '@/lib/pixelfx'
 import { fxListAt, hasFxKeys } from '@/lib/fxkeys'
+import { titleAnimProgress } from '@/lib/titles'
 import { ensureLut, missingLuts } from '@/lib/curves'
 import { effectiveFades, fadeProgress } from '@/lib/fades'
 import { flatDoc } from '@/lib/flatten'
@@ -589,7 +590,9 @@ export async function planDirect(start: number, total: number, fps: number, W: n
   const layerKey = (e: TLEvent, t: number) => {
     const tr = trackOf.get(e.trackId)!
     const m = mediaById(e.mediaId)
-    const moving = (m && m.kind === 'video') || e.gen?.type === 'noise'
+    // анимированный титр меняется в начале и в конце — там слой перерисовывается каждый кадр
+    const titleMoving = e.gen?.type === 'text' && titleAnimProgress(e.gen, t - e.start, e.length) < 1
+    const moving = (m && m.kind === 'video') || e.gen?.type === 'noise' || titleMoving
     return JSON.stringify([e.id, fadeOf(e, t)[0].toFixed(4), motionAt(e.panCrop, t - e.start), tr.motion, tr.level * envAt(tr.levelEnv, t, 1), moving ? t.toFixed(4) : 0, hasFxKeys(e.fx) ? fxListAt(e.fx, t - e.start) : 0])
   }
   /** Нижний слой, если кодировщик может повторить его сам. */

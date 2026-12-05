@@ -30,6 +30,9 @@ export type GeneratorType = 'solid' | 'gradient' | 'text' | 'checker' | 'bars' |
 
 /** Параметры титра (генератор «Текст»). Все поля необязательны — значения по умолчанию в TITLE_DEFAULTS. */
 export interface TitleStyle {
+  anim?: 'none' | 'fade' | 'slide' | 'zoom' | 'type' // анимация появления: проявление, выезд снизу, увеличение, печатная машинка
+  animDur?: number // длительность анимации, с
+  animOut?: boolean // та же анимация в обратную сторону в конце
   font?: string // семейство шрифта
   size?: number // высота строки в долях высоты кадра (0,11 ≈ кегль 120 для 1080p)
   x?: number // позиция центра/края текста 0..1 по ширине кадра
@@ -209,6 +212,7 @@ export interface Marker {
   id: string
   time: number
   label: string
+  color?: string // цвет флажка (по умолчанию оранжевый)
 }
 
 export interface Region {
@@ -216,6 +220,7 @@ export interface Region {
   start: number
   end: number
   label: string
+  color?: string // цвет региона (по умолчанию зелёный)
 }
 
 /** Часть состояния, которая попадает в undo/redo и в файл проекта. */

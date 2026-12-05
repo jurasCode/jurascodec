@@ -3,7 +3,7 @@ import { Slider } from '@/components/ui/slider'
 import { Input } from '@/components/ui/input'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import { ToolBtn } from '@/components/ToolBtn'
-import { TITLE_DEFAULTS, TITLE_FONTS } from '@/lib/titles'
+import { TITLE_ANIMS, TITLE_DEFAULTS, TITLE_FONTS } from '@/lib/titles'
 import { beginGesture, endGesture, liveUpdate, updateEvents } from '@/store/editor'
 import type { TLEvent, TitleStyle } from '@/store/types'
 
@@ -96,6 +96,45 @@ export function TitleControls({ e }: { e: TLEvent }) {
         <input type="checkbox" className="accent-primary" checked={st.box} onChange={(ev) => set({ box: ev.target.checked }, 'Титр: подложка')} />
         Подложка
       </label>
+      <div className="space-y-1.5 border-t pt-2">
+        <div className="flex items-center gap-2">
+          <span className="w-16 shrink-0 text-muted-foreground">Анимация</span>
+          <Select value={st.anim} onValueChange={(v) => set({ anim: v as TitleStyle['anim'] }, 'Титр: анимация')}>
+            <SelectTrigger size="sm" className="h-7 flex-1 text-xs">
+              <SelectValue />
+            </SelectTrigger>
+            <SelectContent>
+              {TITLE_ANIMS.map((a) => (
+                <SelectItem key={a.id} value={a.id}>
+                  {a.label}
+                </SelectItem>
+              ))}
+            </SelectContent>
+          </Select>
+        </div>
+        {st.anim !== 'none' && (
+          <>
+            <div className="flex items-center gap-2">
+              <span className="w-16 shrink-0 text-muted-foreground">Длит.</span>
+              <Slider
+                min={0.1}
+                max={3}
+                step={0.05}
+                value={[st.animDur]}
+                onPointerDown={beginGesture}
+                onValueChange={([v]) => live({ animDur: v })}
+                onValueCommit={() => endGesture('Титр: длительность анимации')}
+                className="flex-1"
+              />
+              <span className="w-10 shrink-0 text-right tabular">{st.animDur.toFixed(1)} с</span>
+            </div>
+            <label className="flex items-center gap-2">
+              <input type="checkbox" className="accent-primary" checked={st.animOut} onChange={(ev) => set({ animOut: ev.target.checked }, 'Титр: анимация в конце')} />
+              И в конце (исчезновение)
+            </label>
+          </>
+        )}
+      </div>
     </div>
   )
 }
