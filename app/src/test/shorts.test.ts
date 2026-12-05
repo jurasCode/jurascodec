@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest'
-import { focusFor, newShort, pickFragments, shortDoc, shortLength, smoothPath, subItems } from '@/lib/shorts'
+import { focusFor, newShort, pickFragments, shortDoc, shortLength, smoothPath, subGen, subItems, wordTimes } from '@/lib/shorts'
+import { karaokeAt } from '@/lib/titles'
 
 describe('Студия Shorts', () => {
   it('авто-кадр: дрожание сглаживается, склейка — сразу', () => {
@@ -41,7 +42,18 @@ describe('Студия Shorts', () => {
   it('«Крупно по слову» делит фразу на слова', () => {
     const c = { ...newShort(0, 5, 1), subStyle: 'word' as const, subs: [{ start: 0, end: 2, text: 'раз два,' }] }
     const w = subItems(c)
-    expect(w.map((x) => x.text)).toEqual(['раз', 'два'])
+    expect(w.map((x) => x.text)).toEqual(['раз', 'два,'])
     expect(w[1].end).toBeCloseTo(2)
+    expect(subGen('word', w[1].text).text).toBe('ДВА')
+  })
+  it('караоке: текущее слово по времени и подскок', () => {
+    expect(karaokeAt({ words: [0, 0.5, 1] }, 0.3)).toEqual({ i: 0, pop: 0 })
+    expect(karaokeAt({ words: [0, 0.5, 1] }, 0.56).i).toBe(1)
+    expect(karaokeAt({ words: [0, 0.5, 1] }, 0.56).pop).toBeCloseTo(0.5)
+  })
+  it('распознанные слова держатся, пока текст не правили; после правки — поровну', () => {
+    const p = { start: 0, end: 3, text: 'один два три', words: [0, 1.4, 2] }
+    expect(wordTimes(p)).toEqual([0, 1.4, 2])
+    expect(wordTimes({ ...p, text: 'один два' }).length).toBe(2)
   })
 })

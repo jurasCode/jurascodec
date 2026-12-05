@@ -45,6 +45,10 @@ export interface TitleStyle {
   shadow?: boolean
   box?: boolean // полупрозрачная подложка под текстом
   boxColor?: string
+  /** караоке: начало каждого слова текста (с от начала события) — текущее слово подсвечивается */
+  words?: number[]
+  hlColor?: string // цвет текущего слова (или его плашки)
+  hlBox?: boolean // текущее слово на цветной плашке
 }
 
 export interface Generator extends TitleStyle {
@@ -265,15 +269,27 @@ export interface ShortClip {
   /** авто-кадр: центр главного (лицо/объект) по времени, t — от начала ролика, x — 0..1 по ширине кадра проекта */
   track?: { t: number; x: number }[]
   /** субтитры ролика: время от начала ролика (можно править текст) */
-  subs?: { start: number; end: number; text: string }[]
+  subs?: ShortSub[]
   subStyle?: SubStyleId
+  /** положение (центр по высоте 0..1) и размер субтитров (1 — как в шаблоне) */
+  subLook?: { y: number; size: number }
   /** рекламный баннер (стоп-кадр с картинкой и текстом) */
   banner?: ShortBanner
   /** публикация: заголовок, описание, теги */
   pub?: { title: string; desc: string; tags: string }
 }
 
-export type SubStyleId = 'classic' | 'yellow' | 'box' | 'neon' | 'word'
+export type SubStyleId = 'classic' | 'yellow' | 'pill' | 'box' | 'neon' | 'word'
+
+/** Фраза субтитров ролика: время от начала ролика; words — начало каждого слова (для подсветки) */
+export interface ShortSub {
+  start: number
+  end: number
+  text: string
+  words?: number[]
+}
+
+export type BannerLayout = 'card' | 'bar' | 'full'
 
 export interface ShortBanner {
   at: number // момент ролика, с
@@ -284,6 +300,7 @@ export interface ShortBanner {
   cta: string // призыв: «Ссылка в описании»
   mediaId?: string // картинка (сгенерированная или из файла) в медиатеке
   paid: boolean // пометка «Реклама» в кадре и платное размещение при загрузке
+  layout?: BannerLayout // макет: карточка по центру, плашка снизу, картинка на весь экран
 }
 
 export interface ProjectSettings {

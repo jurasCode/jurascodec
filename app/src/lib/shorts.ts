@@ -3,7 +3,7 @@
 // сверху — субтитры и баннер; дальше работает обычный рендер jurasCodec (умный путь, Pan/Crop, размытие).
 // Авто-кадр (лицо/объект), распознавание речи и тексты баннера считаются на этом Mac (jcenc).
 
-import type { Doc, Fx, Generator, ShortBanner, ShortClip, SubStyleId, TLEvent, Track } from '@/store/types'
+import type { BannerLayout, Doc, Fx, Generator, ShortBanner, ShortClip, ShortSub, SubStyleId, TLEvent, Track } from '@/store/types'
 import { makeEvent, mediaById, rateOf, uid, useEditor } from '@/store/editor'
 import { wordsToPhrases, type Word } from '@/lib/subtitles'
 
@@ -85,76 +85,154 @@ function timeMap(c: ShortClip) {
   return (t: number) => (t < b.at ? t : t + b.dur)
 }
 
-// ---------------------------------------------------------------- шаблоны субтитров
+// ---------------------------------------------------------------- шаблоны субтитров (как в CapCut)
 
 export const SUB_STYLES: { id: SubStyleId; label: string }[] = [
+  { id: 'yellow', label: 'Караоке' },
+  { id: 'pill', label: 'Плашка слова' },
+  { id: 'word', label: 'По слову' },
   { id: 'classic', label: 'Классика' },
-  { id: 'yellow', label: 'Жёлтый акцент' },
-  { id: 'box', label: 'Плашка' },
   { id: 'neon', label: 'Неон' },
-  { id: 'word', label: 'Крупно по слову' },
+  { id: 'box', label: 'Подложка' },
 ]
+export const DEFAULT_SUB_STYLE: SubStyleId = 'yellow'
 
-/** Генератор текста субтитра в шаблоне (над безопасной зоной снизу). */
-export function subGen(style: SubStyleId, text: string): Generator {
-  const base: Generator = { type: 'text', color: '#ffffff', color2: '#000000', text, size: 0.036, x: 0.5, y: 0.7, align: 'center', bold: true, outline: 0.12, outlineColor: '#000000' }
+/** Разбить текст фразы на слова (как их рисует титр). */
+export const splitWords = (text: string) => text.split(/\s+/).filter(Boolean)
+
+/** Начала слов фразы: распознанные, если число слов не менялось, иначе — поровну по длине слов. */
+export function wordTimes(p: ShortSub): number[] {
+  const ws = splitWords(p.text)
+  if (p.words?.length === ws.length) return p.words
+  const total = ws.reduce((a, w) => a + w.length + 1, 0) || 1
+  let t = p.start
+  return ws.map((w) => {
+    const s = t
+    t += ((p.end - p.start) * (w.length + 1)) / total
+    return s
+  })
+}
+
+/** Генератор текста субтитра в шаблоне (над безопасной зоной снизу). words — начала слов от начала события. */
+export function subGen(style: SubStyleId, text: string, words?: number[], look?: { y: number; size: number }): Generator {
+  const k = look?.size ?? 1
+  const y = look?.y ?? 0.68
+  const base: Generator = { type: 'text', color: '#ffffff', color2: '#000000', text, size: 0.04 * k, x: 0.5, y, align: 'center', bold: true, outline: 0.13, outlineColor: '#000000', shadow: true, font: 'system' }
   switch (style) {
     case 'yellow':
-      return { ...base, color: '#ffe11a', outline: 0.14, shadow: true }
-    case 'box':
-      return { ...base, outline: 0, box: true, boxColor: '#000000', bold: false, size: 0.032 }
-    case 'neon':
-      return { ...base, color: '#9cf6ff', outline: 0.1, outlineColor: '#0a4bff', shadow: true }
+      return { ...base, words, hlColor: '#ffe11a' }
+    case 'pill':
+      return { ...base, text: text.toUpperCase(), words, hlColor: '#16c75e', hlBox: true, outline: 0.11 }
     case 'word':
-      return { ...base, text: text.toUpperCase(), size: 0.062, outline: 0.14, y: 0.66, anim: 'zoom', animDur: 0.12 }
+      return { ...base, text: text.toUpperCase().replace(/[,.;:!?…]+$/, ''), size: 0.068 * k, outline: 0.14, words: [0], hlColor: '#ffffff' }
+    case 'neon':
+      return { ...base, color: '#9cf6ff', outline: 0.1, outlineColor: '#0a4bff', words, hlColor: '#ffffff' }
+    case 'box':
+      return { ...base, outline: 0, shadow: false, box: true, boxColor: 'rgba(0,0,0,0.72)', bold: false, size: 0.034 * k }
     default:
       return base
   }
 }
 
-/** Фразы → события субтитров ролика; «Крупно по слову» — каждое слово отдельно (время слов делится по длине). */
-export function subItems(c: ShortClip): { start: number; end: number; text: string }[] {
+/** Фразы → события субтитров ролика; «По слову» — каждое слово отдельно. Время — от начала ролика. */
+export function subItems(c: ShortClip): { start: number; end: number; text: string; words?: number[] }[] {
   const subs = c.subs ?? []
-  if ((c.subStyle ?? 'classic') !== 'word') return subs
+  if ((c.subStyle ?? DEFAULT_SUB_STYLE) !== 'word') return subs.map((p) => ({ ...p, words: wordTimes(p) }))
   const out: { start: number; end: number; text: string }[] = []
   for (const p of subs) {
-    const words = p.text.split(/\s+/).filter(Boolean)
-    const total = words.reduce((a, w) => a + w.length + 1, 0)
-    let t = p.start
-    for (const w of words) {
-      const d = ((p.end - p.start) * (w.length + 1)) / total
-      out.push({ start: t, end: t + d, text: w.replace(/[,.;:]+$/, '') })
-      t += d
-    }
+    const ws = splitWords(p.text)
+    const ts = wordTimes(p)
+    ws.forEach((w, i) => out.push({ start: ts[i], end: i + 1 < ts.length ? ts[i + 1] : p.end, text: w }))
   }
   return out
 }
 
 // ---------------------------------------------------------------- баннер
 
-export const newBanner = (c: ShortClip): ShortBanner => ({
-  at: Math.min(3, (c.end - c.start) / 2),
+export const BANNER_LAYOUTS: { id: BannerLayout; label: string; hint: string }[] = [
+  { id: 'card', label: 'Карточка', hint: 'Видео на паузе и темнеет, по центру — картинка, заголовок и кнопка' },
+  { id: 'bar', label: 'Плашка', hint: 'Видео идёт дальше, снизу выезжает плашка с заголовком и кнопкой (без картинки)' },
+  { id: 'full', label: 'На весь экран', hint: 'Картинка на весь кадр, крупный заголовок и кнопка' },
+]
+
+export const newBanner = (c: ShortClip, at?: number): ShortBanner => ({
+  at: at ?? Math.min(3, (c.end - c.start) / 2),
   dur: 3,
   freeze: true,
-  title: '',
+  layout: 'card',
+  title: 'Заголовок',
   subtitle: '',
   cta: 'Ссылка в описании',
   paid: true,
 })
 
-function bannerEvents(b: ShortBanner, ids: { dim: string; img: string; txt: string }): TLEvent[] {
+const T = { dim: '__sbd', img: '__sbi', title: '__sbt', sub: '__sbs', cta: '__sbc', paid: '__sbp', subs: '__ssub' }
+/** Порядок слоёв поверх ролика, сверху вниз. */
+const OVERLAY_ORDER = [T.subs, T.paid, T.cta, T.sub, T.title, T.img, T.dim]
+
+function bannerEvents(b: ShortBanner): TLEvent[] {
   const ev = (trackId: string, extra: Partial<TLEvent>) => makeEvent({ trackId, kind: 'video', start: b.at, length: b.dur, ...extra })
-  const out: TLEvent[] = [ev(ids.dim, { name: 'затемнение', level: 0.55, gen: { type: 'solid', color: '#000000', color2: '#000000', text: '' } })]
+  const text = (trackId: string, t: string, g: Partial<Generator>) =>
+    ev(trackId, { name: t.slice(0, 30), gen: { type: 'text', color: '#ffffff', color2: '#000000', text: t, x: 0.5, align: 'center', bold: true, outline: 0, shadow: false, font: 'system', ...g } })
   const m = mediaById(b.mediaId ?? null)
   const img = !!m && m.kind === 'image'
-  if (img) out.push(ev(ids.img, { name: 'картинка', mediaId: m!.id, fadeIn: 0.15, panCrop: [{ t: 0, x: 0, y: -0.14, scale: 0.62, rotation: 0 }] }))
-  const ty = img ? 0.6 : 0.42
-  const text = (t: string, g: Partial<Generator>) => ev(ids.txt, { name: t.slice(0, 30), fadeIn: 0.15, gen: { type: 'text', color: '#ffffff', color2: '#000000', text: t, x: 0.5, align: 'center', bold: true, outline: 0.08, outlineColor: '#000000', ...g } })
-  if (b.title) out.push(text(b.title, { size: 0.05, y: ty, anim: 'zoom', animDur: 0.25 }))
-  if (b.subtitle) out.push({ ...text(b.subtitle, { size: 0.03, y: ty + 0.06, bold: false }), trackId: ids.txt + 's' })
-  if (b.cta) out.push({ ...text(b.cta, { size: 0.032, y: ty + 0.125, box: true, boxColor: '#e11d48', outline: 0 }), trackId: ids.txt + 'c' })
-  if (b.paid) out.push({ ...text('Реклама', { size: 0.02, x: 0.07, y: 0.095, align: 'left', bold: false, box: true, boxColor: '#000000', outline: 0 }), trackId: ids.txt + 'p' })
+  const layout = b.layout ?? 'card'
+  const out: TLEvent[] = []
+  const pop = { anim: 'zoom' as const, animDur: 0.25 }
+  if (layout === 'card') {
+    out.push(ev(T.dim, { name: 'затемнение', level: 0.6, gen: { type: 'solid', color: '#000000', color2: '#000000', text: '' } }))
+    if (img) out.push(ev(T.img, { name: 'картинка', mediaId: m!.id, fadeIn: 0.15, panCrop: [{ t: 0, x: 0, y: -0.13, scale: 0.66, rotation: 0 }] }))
+    const ty = img ? 0.6 : 0.42
+    if (b.title) out.push(text(T.title, b.title, { size: 0.05, y: ty, ...pop, shadow: true }))
+    if (b.subtitle) out.push(text(T.sub, b.subtitle, { size: 0.03, y: ty + 0.06, bold: false, color: '#e5e5e5' }))
+    if (b.cta) out.push(text(T.cta, b.cta, { size: 0.032, y: ty + 0.125, box: true, boxColor: '#fe2c55', anim: 'slide', animDur: 0.35 }))
+  } else if (layout === 'bar') {
+    // плашка над подписью ролика: белая карточка с заголовком, под ней кнопка; видео идёт дальше
+    const slide = { anim: 'slide' as const, animDur: 0.3 }
+    if (b.title) out.push(text(T.title, b.title, { size: 0.036, y: 0.6, color: '#111111', box: true, boxColor: '#ffffff', ...slide }))
+    if (b.subtitle) out.push(text(T.sub, b.subtitle, { size: 0.024, y: 0.648, bold: false, color: '#111111', box: true, boxColor: 'rgba(255,255,255,0.85)', ...slide }))
+    if (b.cta) out.push(text(T.cta, b.cta, { size: 0.028, y: b.subtitle ? 0.7 : 0.66, box: true, boxColor: '#fe2c55', ...slide }))
+  } else {
+    out.push(ev(T.dim, { name: 'фон', gen: { type: 'gradient', color: '#1e1b4b', color2: '#831843', text: '' } }))
+    if (img) out.push(ev(T.img, { name: 'картинка', mediaId: m!.id, fadeIn: 0.15, panCrop: [{ t: 0, x: 0, y: 0, scale: m!.width && m!.height ? Math.max(1, (16 / 9) * (m!.width / m!.height)) : 1.78, rotation: 0 }] }))
+    if (b.title) out.push(text(T.title, b.title, { size: 0.06, y: 0.56, ...pop, outline: 0.1, shadow: true }))
+    if (b.subtitle) out.push(text(T.sub, b.subtitle, { size: 0.032, y: 0.63, bold: false, outline: 0.1 }))
+    if (b.cta) out.push(text(T.cta, b.cta, { size: 0.036, y: 0.71, box: true, boxColor: '#fe2c55', anim: 'slide', animDur: 0.35 }))
+  }
+  if (b.paid) out.push(text(T.paid, 'Реклама', { size: 0.02, x: 0.07, y: 0.095, align: 'left', bold: false, box: true, boxColor: 'rgba(0,0,0,0.6)' }))
   return out
+}
+
+/**
+ * Слои поверх ролика (субтитры и баннер). freeze — с учётом стоп-кадра (время готового файла);
+ * без него — время ролика как на таймлайне (так их показывает превью Студии).
+ */
+export function overlayEvents(c: ShortClip, freeze = true): { tracks: Track[]; events: TLEvent[] } {
+  const len = c.end - c.start
+  const b0 = c.banner && c.banner.dur > 0 ? { ...c.banner, at: clamp(c.banner.at, 0, len) } : null
+  const b = b0 && !freeze ? { ...b0, freeze: false } : b0
+  const tl = freeze ? timeMap(c) : (t: number) => t
+  const events: TLEvent[] = b ? bannerEvents(b) : []
+  const style = c.subStyle ?? DEFAULT_SUB_STYLE
+  const sub = (st: number, en: number, p: { text: string; words?: number[] }, shift: number) => {
+    if (en - st < 0.05) return
+    const words = p.words?.map((w) => Math.max(0, w + shift - st))
+    events.push(makeEvent({ trackId: T.subs, kind: 'video', start: st, length: en - st, name: p.text.slice(0, 40), gen: subGen(style, p.text, words, c.subLook) }))
+  }
+  for (const p of subItems(c)) {
+    // пока идёт реклама, субтитры прячутся
+    if (!b || p.end <= b.at || (!b.freeze && p.start >= b.at + b.dur)) sub(p.start, p.end, p, 0)
+    else if (b.freeze) {
+      // фраза, прерванная стоп-кадром, договаривается после него
+      if (p.start < b.at) sub(p.start, b.at, p, 0)
+      sub(Math.max(tl(p.start), b.at + b.dur), tl(p.end), p, b.dur)
+    } else {
+      if (p.start < b.at) sub(p.start, b.at, p, 0)
+      if (p.end > b.at + b.dur) sub(Math.max(p.start, b.at + b.dur), p.end, p, 0)
+    }
+  }
+  const used = new Set(events.map((e) => e.trackId))
+  return { tracks: OVERLAY_ORDER.filter((id) => used.has(id)).map((id) => track(id, 'video', id === T.subs ? 'Субтитры' : 'Баннер')), events }
 }
 
 // ---------------------------------------------------------------- документ ролика
@@ -208,33 +286,9 @@ export function shortDoc(doc: Doc, c: ShortClip, projW: number, projH: number): 
       layer('__sv2', bg, () => [{ t: 0, x: 0, y: 0, scale: coverScale(projW, projH) * 1.05, rotation: 0 }], fx)
     }
   }
-  // сверху вниз: субтитры, тексты баннера, картинка, затемнение, ролик
-  const top: Track[] = []
-  if (b) {
-    const ids = { dim: '__sbd', img: '__sbi', txt: '__sbt' }
-    const bev = bannerEvents(b, ids)
-    for (const id of [ids.txt + 'p', ids.txt + 'c', ids.txt + 's', ids.txt, ids.img, ids.dim]) if (bev.some((e) => e.trackId === id)) top.push(track(id, 'video', 'Баннер'))
-    events.push(...bev)
-  }
-  const subs = subItems(c)
-  if (subs.length) {
-    top.unshift(track('__ssub', 'video', 'Субтитры'))
-    const style = c.subStyle ?? 'classic'
-    for (const p of subs) {
-      // во время баннера субтитры не показываются
-      const st = tl(p.start)
-      const en = Math.min(tl(p.end), b && !b.freeze && p.start < b.at + b.dur && p.end > b.at ? b.at : Infinity)
-      if (b?.freeze && p.start < b.at && p.end > b.at) {
-        // фраза, прерванная стоп-кадром, договаривается после него
-        events.push(makeEvent({ trackId: '__ssub', kind: 'video', start: st, length: b.at - st, name: p.text.slice(0, 40), gen: subGen(style, p.text) }))
-        events.push(makeEvent({ trackId: '__ssub', kind: 'video', start: b.at + b.dur, length: tl(p.end) - b.at - b.dur, name: p.text.slice(0, 40), gen: subGen(style, p.text) }))
-        continue
-      }
-      if (en - st < 0.05) continue
-      events.push(makeEvent({ trackId: '__ssub', kind: 'video', start: st, length: en - st, name: p.text.slice(0, 40), gen: subGen(style, p.text) }))
-    }
-  }
-  return { tracks: [...top, ...tracks], events, markers: [], regions: [], nests, buses: doc.buses }
+  const ov = overlayEvents(c)
+  events.push(...ov.events)
+  return { tracks: [...ov.tracks, ...tracks], events, markers: [], regions: [], nests, buses: doc.buses }
 }
 
 /** Отрендерить ролик в файл 1080×1920. Документ проекта на время рендера подменяется и потом возвращается как был. */
@@ -263,7 +317,7 @@ export const shortFileName = (c: ShortClip) => `${c.name.replace(/[\\/:*?"<>|]+/
 // ---------------------------------------------------------------- этап 2: авто-кадр
 
 /** Верхнее видимое видео-событие из файла в момент t (для поиска лица). */
-function topVideoAt(doc: Doc, t: number) {
+export function topVideoAt(doc: Doc, t: number) {
   for (const tr of doc.tracks) {
     if (tr.kind !== 'video' || tr.mute) continue
     const e = doc.events.find((x) => x.trackId === tr.id && x.kind === 'video' && t >= x.start && t < x.start + x.length)
@@ -358,8 +412,15 @@ export async function transcribeShort(c: ShortClip, signal: AbortSignal) {
   await saveBytes(path, new Uint8Array(await encodeWav(buf).arrayBuffer()))
   const raw = await invoke<string>('jc_transcribe', { path, from: 0, dur: c.end - c.start, locale: 'ru-RU' })
   const res = JSON.parse(raw) as { words: Word[]; text: string }
-  // узкий кадр: строки короче, фразы быстрее
-  return { phrases: wordsToPhrases(res.words, 18, 3), text: res.text }
+  // как в CapCut: короткие фразы по 2–5 слов; начала слов — для подсветки текущего слова
+  const phrases: ShortSub[] = wordsToPhrases(res.words, 16, 2.4)
+  let wi = 0
+  for (const p of phrases) {
+    const n = splitWords(p.text).length
+    p.words = res.words.slice(wi, wi + n).map((w) => w.t)
+    wi += n
+  }
+  return { phrases, text: res.text }
 }
 
 // ---------------------------------------------------------------- этап 4: подсказка фрагментов

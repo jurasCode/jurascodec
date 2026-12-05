@@ -243,3 +243,13 @@ pub fn grade_cube(app: tauri::AppHandle, name: String, text: String) -> Result<S
     }
     Ok(p.to_string_lossy().to_string())
 }
+
+/// Открыть страницу в браузере по умолчанию (только https).
+#[tauri::command]
+pub fn open_url(url: String) -> Result<(), String> {
+    if !url.starts_with("https://") {
+        return Err("разрешены только https-ссылки".into());
+    }
+    std::process::Command::new("open").arg(&url).spawn().map_err(|e| e.to_string())?;
+    Ok(())
+}

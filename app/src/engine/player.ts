@@ -16,7 +16,7 @@ import { setLutLoadedHandler } from "@/lib/curves"
 import { fxListAt } from "@/lib/fxkeys"
 import { imageObjectUrl } from "@/engine/media"
 import { rateOf, mediaById, projectEnd, setCursor, speedAt, srcTime, useEditor } from '@/store/editor'
-import { fontStack, TITLE_DEFAULTS, titleAnimProgress } from '@/lib/titles'
+import { drawTitle } from '@/lib/titles'
 import type { Bus, Fx, Generator, Motion, TLEvent, Track } from '@/store/types'
 
 interface Slot {
@@ -812,60 +812,9 @@ class Player {
         ctx.drawImage(this.noise, 0, 0, W, H)
         break
       }
-      case 'text': {
-        const st = { ...TITLE_DEFAULTS, ...g }
-        const size = Math.max(4, Math.round(H * st.size))
-        // анимация появления/исчезновения
-        const ap = titleAnimProgress(st, local, len)
-        const ease = 1 - Math.pow(1 - ap, 3)
-        ctx.save()
-        if (st.anim === 'fade' || st.anim === 'slide' || st.anim === 'zoom') ctx.globalAlpha *= ease
-        if (st.anim === 'slide') ctx.translate(0, (1 - ease) * size * 1.2)
-        if (st.anim === 'zoom') {
-          const z = 0.8 + 0.2 * ease
-          ctx.translate(W * st.x, H * st.y)
-          ctx.scale(z, z)
-          ctx.translate(-W * st.x, -H * st.y)
-        }
-        ctx.font = `${st.italic ? 'italic ' : ''}${st.bold ? 700 : 500} ${size}px ${fontStack(st.font)}`
-        ctx.textAlign = st.align
-        ctx.textBaseline = 'middle'
-        ctx.lineJoin = 'round'
-        const lines = g.text.split('\n')
-        const lh = size * 1.2
-        const x = W * st.x
-        const y0 = H * st.y - ((lines.length - 1) * lh) / 2
-        if (st.box) {
-          // подложка по самой широкой строке
-          const wMax = Math.max(...lines.map((l) => ctx.measureText(l).width))
-          const pad = size * 0.35
-          const left = st.align === 'left' ? x : st.align === 'right' ? x - wMax : x - wMax / 2
-          ctx.fillStyle = st.boxColor
-          ctx.fillRect(left - pad, y0 - lh / 2 - pad / 2, wMax + pad * 2, lh * lines.length + pad)
-        }
-        if (st.shadow) {
-          ctx.shadowColor = 'rgba(0,0,0,0.65)'
-          ctx.shadowBlur = size / 5
-          ctx.shadowOffsetY = size / 18
-        }
-        // печатная машинка: видна часть символов
-        let budget = st.anim === 'type' ? Math.floor(lines.join('').length * ap) : Infinity
-        lines.forEach((full, i) => {
-          const line = full.slice(0, Math.max(0, budget))
-          budget -= full.length
-          const y = y0 + i * lh
-          if (st.outline > 0) {
-            ctx.strokeStyle = st.outlineColor
-            ctx.lineWidth = size * st.outline * 2
-            ctx.strokeText(line, x, y)
-            ctx.shadowColor = 'transparent'
-          }
-          ctx.fillStyle = g.color
-          ctx.fillText(line, x, y)
-        })
-        ctx.restore()
+      case 'text':
+        drawTitle(ctx, g, W, H, local, len)
         break
-      }
     }
     void local
   }

@@ -23,7 +23,7 @@ import {
 import { envAt, hasMask, IDENTITY, isIdentity, motionAt } from '@/lib/automation'
 import { nativeOps, type NativeOp } from '@/lib/pixelfx'
 import { fxListAt, hasFxKeys } from '@/lib/fxkeys'
-import { titleAnimProgress } from '@/lib/titles'
+import { karaokeAt, titleAnimProgress } from '@/lib/titles'
 import { ensureLut, missingLuts } from '@/lib/curves'
 import { gradeFilePath, prepareGradeFiles } from '@/lib/grade'
 import { effectiveFades, fadeProgress } from '@/lib/fades'
@@ -671,9 +671,11 @@ export async function planDirect(start: number, total: number, fps: number, W: n
     const tr = trackOf.get(e.trackId)!
     const m = mediaById(e.mediaId)
     // анимированный титр меняется в начале и в конце — там слой перерисовывается каждый кадр
-    const titleMoving = e.gen?.type === 'text' && titleAnimProgress(e.gen, t - e.start, e.length) < 1
+    const titleMoving = e.gen?.type === 'text' && (titleAnimProgress(e.gen, t - e.start, e.length) < 1 || karaokeAt(e.gen, t - e.start).pop > 0)
+    // караоке: слой меняется при смене текущего слова
+    const word = e.gen?.words?.length ? karaokeAt(e.gen, t - e.start).i : 0
     const moving = (m && m.kind === 'video') || e.gen?.type === 'noise' || titleMoving
-    return JSON.stringify([e.id, fadeOf(e, t)[0].toFixed(4), motionAt(e.panCrop, t - e.start), tr.motion, tr.level * envAt(tr.levelEnv, t, 1), moving ? t.toFixed(4) : 0, hasFxKeys(e.fx) ? fxListAt(e.fx, t - e.start) : 0])
+    return JSON.stringify([e.id, fadeOf(e, t)[0].toFixed(4), motionAt(e.panCrop, t - e.start), tr.motion, tr.level * envAt(tr.levelEnv, t, 1), moving ? t.toFixed(4) : 0, hasFxKeys(e.fx) ? fxListAt(e.fx, t - e.start) : 0, word])
   }
   /** Нижний слой, если кодировщик может повторить его сам. */
   const asLayer = async (e: TLEvent, t: number) => {

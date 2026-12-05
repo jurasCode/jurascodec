@@ -110,6 +110,7 @@ pub fn run() {
             files::find_files,
             files::take_pending_open,
             files::reveal_in_finder,
+            files::open_url,
             files::stills_dir,
             encoder::proxy_existing,
             encoder::make_proxy,
