@@ -5,6 +5,8 @@
 import { envAt, hasMask, IDENTITY, isIdentity, motionAt } from "@/lib/automation"
 import { effectiveFades, fadeProgress } from "@/lib/fades"
 import { applyFxPixels, canvasFilterSupported, setPreviewMode } from "@/lib/pixelfx"
+import { applyFxGpu } from "@/lib/gpufx"
+import { getSetting } from "@/lib/settings"
 import { PIXEL_ONLY_FX } from "@/lib/dnd"
 import { cellRect, flatDoc, type FlatEvent } from "@/lib/flatten"
 import { cachedFrame } from "@/lib/previewCache"
@@ -638,7 +640,7 @@ class Player {
       lctx.save()
       this.drawContent(lctx, e, tr, t, W, H, sources, pc)
       lctx.restore()
-      if (pixelFx) applyFxPixels(L, fx, scale)
+      if (pixelFx && !(getSetting('gpuPreview') && applyFxGpu(L, fx, scale))) applyFxPixels(L, fx, scale)
       if (masked) this.applyMask(lctx, pc, tr, W, H)
       if (!pixelFx) ctx.filter = fxFilter(fx, scale)
       ctx.drawImage(L, 0, 0)

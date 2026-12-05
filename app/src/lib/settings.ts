@@ -27,6 +27,8 @@ export interface Settings {
   fileAutosaveMinutes: number
   /** прокси: auto — для видео больше 1080p, always — для всех видео, never — только вручную */
   proxyMode: 'auto' | 'always' | 'never'
+  /** эффекты превью на видеокарте (WebGL2) */
+  gpuPreview: boolean
   /** свои пресеты рендера */
   renderPresets: RenderPreset[]
 }
@@ -46,6 +48,7 @@ const DEFAULTS: Settings = {
   autoUpdate: true,
   fileAutosaveMinutes: 5,
   proxyMode: 'auto',
+  gpuPreview: true,
   renderPresets: [],
 }
 

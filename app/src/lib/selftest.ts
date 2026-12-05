@@ -411,6 +411,64 @@ export async function runSelfTest(dir: string) {
         step(`автосубтитры: ${subs.length} фраз за ${((performance.now() - ts0) / 1000).toFixed(1)} с (${why}), начало ${subs[0]?.start.toFixed(2)} с: «${txt}»`)
         if (!subs.length || !/провер/i.test(txt) || (subs[0]?.start ?? 0) < 0.95) throw new Error('автосубтитры не работают')
       }
+      // HDR 10 бит: HLG-ролик без обработки уходит в файл с пометкой HLG (BT.2020)
+      const [hlgId] = await importPaths([`${dir}/hlg.mov`]).catch(() => [] as string[])
+      if (hlgId) {
+        useEditor.setState((st) => ({ doc: { tracks: [], events: [], markers: [], regions: [] }, project: { ...st.project, width: 1280, height: 720, fps: 30 } }))
+        pm2(hlgId, 0)
+        const th = performance.now()
+        const rh = await ex.exportJurasCodec(
+          { preset: 'jurascodec', quality: 'low', scale: 0.5, range: { start: 0, end: 1 }, audio: false, hdr: 'hlg', signal: new AbortController().signal, onProgress: () => {} },
+          `${dir}/selftest-hdr.mp4`,
+        )
+        const { invoke } = await import('@tauri-apps/api/core')
+        const pr = await invoke<[number, number, boolean, number[], boolean]>('jc_probe', { path: `${dir}/selftest-hdr.mp4` })
+        step(`HDR 10 бит: ${pr[0]}×${pr[1]}, HDR-пометка ${pr[4]}, прямых кадров ${ex.directFrames}/${rh.frames} за ${((performance.now() - th) / 1000).toFixed(1)} с`)
+        if (!pr[4] || ex.directFrames < rh.frames * 0.9) throw new Error('вывод HDR не работает')
+      }
+      // GPU-превью: та же цепочка эффектов на видеокарте и на процессоре даёт ту же картинку
+      {
+        const { applyFxGpu } = await import('@/lib/gpufx')
+        const { applyFxPixels } = await import('@/lib/pixelfx')
+        const mk = () => {
+          const c = document.createElement('canvas')
+          c.width = 640
+          c.height = 360
+          const g = c.getContext('2d', { willReadFrequently: true })!
+          const gr = g.createLinearGradient(0, 0, 640, 360)
+          gr.addColorStop(0, '#102030')
+          gr.addColorStop(0.5, '#20c040')
+          gr.addColorStop(1, '#f0e0d0')
+          g.fillStyle = gr
+          g.fillRect(0, 0, 640, 360)
+          g.fillStyle = '#c03020'
+          g.fillRect(200, 100, 160, 120)
+          return c
+        }
+        const chain: import('@/store/types').Fx[] = [
+          { id: 'g1', type: 'brightness', amount: 1.2 },
+          { id: 'g2', type: 'saturate', amount: 1.4 },
+          { id: 'g3', type: 'color', amount: 1, params: { exposure: 0.3, temperature: 0.2, tint: 0, lift: 0.05, gamma: 1.1, gain: 1, contrast: 1.1, saturation: 1.2 } },
+          { id: 'g4', type: 'lut', amount: 0.8, params: { file: `${dir}/warm.cube` } },
+          { id: 'g5', type: 'blur', amount: 3 },
+          { id: 'g6', type: 'chromakey', amount: 1, params: { key: '#00ff00', tolerance: 0.25, softness: 0.1, spill: 0.5 } },
+        ]
+        const a = mk()
+        const b = mk()
+        const tg = performance.now()
+        const okG = applyFxGpu(a, chain, 1)
+        const msG = performance.now() - tg
+        const tc = performance.now()
+        applyFxPixels(b, chain, 1)
+        const msC = performance.now() - tc
+        const da = a.getContext('2d')!.getImageData(0, 0, 640, 360).data
+        const db = b.getContext('2d')!.getImageData(0, 0, 640, 360).data
+        let d = 0
+        for (let i = 0; i < da.length; i += 4) d += Math.abs(da[i] - db[i]) + Math.abs(da[i + 1] - db[i + 1]) + Math.abs(da[i + 2] - db[i + 2]) + Math.abs(da[i + 3] - db[i + 3])
+        d /= (da.length / 4) * 4
+        step(`GPU-превью: ${okG ? 'видеокарта' : 'нет'}, ${msG.toFixed(1)} мс против ${msC.toFixed(1)} мс на процессоре, отличие ${d.toFixed(2)} из 255`)
+        if (!okG || d > 3) throw new Error('GPU-превью расходится с процессором')
+      }
       if (!lutErr.includes('LUT')) throw new Error('рендер с пропавшим LUT не остановился')
       useEditor.setState(saved)
       const worst = Math.max(...Object.values(results))

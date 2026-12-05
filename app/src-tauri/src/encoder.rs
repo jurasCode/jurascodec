@@ -57,6 +57,9 @@ pub struct EncodeArgs {
     audio_rate: u32,
     #[serde(default)]
     gop: Option<f64>,
+    /// HDR-вывод: "hlg" или "pq" (HEVC Main10, BT.2020)
+    #[serde(default)]
+    hdr: Option<String>,
 }
 
 fn default_rate_mode() -> String {
@@ -95,6 +98,7 @@ pub fn jc_enc_start(state: tauri::State<'_, Encoder>, args: EncodeArgs) -> Resul
             "--audio-rate", &args.audio_rate.to_string(),
             "--gop", &args.gop.unwrap_or(2.0).to_string(),
         ])
+        .args(args.hdr.iter().flat_map(|h| ["--hdr".to_string(), h.clone()]))
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -302,7 +306,6 @@ struct ProxyProgress {
 /// Создать прокси (960×540 H.264) в фоне; прогресс — событие `proxy-progress`. Возвращает путь прокси.
 #[tauri::command]
 pub async fn make_proxy(app: tauri::AppHandle, src: String) -> Result<String, String> {
-    use tauri::Emitter;
     let out = proxy_file(&app, &src)?;
     if out.is_file() {
         return Ok(out.to_string_lossy().to_string());
@@ -310,6 +313,7 @@ pub async fn make_proxy(app: tauri::AppHandle, src: String) -> Result<String, St
     let exe = jcenc_path()?;
     tauri::async_runtime::spawn_blocking(move || {
         use std::io::BufRead;
+    use tauri::Emitter;
         let mut child = Command::new(exe)
             .args(["--proxy-in", &src, "--out", &out.to_string_lossy()])
             .stdout(Stdio::piped())
@@ -435,4 +439,68 @@ pub async fn jc_transcribe(path: String, from: f64, dur: f64, locale: String) ->
     let args = vec!["--transcribe".into(), path, "--from".into(), from.to_string(), "--dur".into(), dur.to_string(), "--locale".into(), locale];
     let out = tauri::async_runtime::spawn_blocking(move || jcenc_bytes(args)).await.map_err(|e| e.to_string())??;
     Ok(String::from_utf8_lossy(&out).to_string())
+}
+
+/// Запись голоса с микрофона: процесс jcenc, пока он жив — идёт запись; уровни — событием «rec-level».
+#[derive(Default)]
+pub struct Recorder(Mutex<Option<(std::process::Child, std::sync::mpsc::Receiver<f64>)>>);
+
+#[tauri::command]
+pub fn jc_record_start(app: tauri::AppHandle, state: tauri::State<'_, Recorder>, name: String) -> Result<String, String> {
+    use std::io::BufRead;
+    use tauri::Emitter;
+    let mut slot = state.0.lock().unwrap();
+    if let Some((mut c, _)) = slot.take() {
+        let _ = c.kill();
+    }
+    // записи — в «Фильмы/JurasCodec/Голос»
+    let dir = std::path::PathBuf::from(std::env::var("HOME").map_err(|e| e.to_string())?).join("Movies/JurasCodec/Голос");
+    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    let path = dir.join(name).to_string_lossy().to_string();
+    let mut child = Command::new(jcenc_path()?)
+        .args(["--record", &path])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|e| format!("не удалось запустить запись: {e}"))?;
+    let out = std::io::BufReader::new(child.stdout.take().ok_or("нет вывода")?);
+    let mut lines = out.lines();
+    // первая строка — «start <частота>» или ошибка (нет доступа к микрофону)
+    let first = lines.next().and_then(|l| l.ok()).unwrap_or_default();
+    if first.strip_prefix("start ").is_none() {
+        let mut err = String::new();
+        if let Some(mut e) = child.stderr.take() {
+            let _ = e.read_to_string(&mut err);
+        }
+        let _ = child.wait();
+        return Err(err.trim().trim_start_matches("jcenc: ").to_string());
+    };
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        for l in lines.map_while(Result::ok) {
+            if let Some(v) = l.strip_prefix("lvl ") {
+                let _ = app.emit("rec-level", v.trim().parse::<f64>().unwrap_or(0.0));
+            } else if let Some(d) = l.strip_prefix("done ") {
+                let _ = tx.send(d.trim().parse::<f64>().unwrap_or(0.0));
+            }
+        }
+    });
+    *slot = Some((child, rx));
+    Ok(path)
+}
+
+/// Остановить запись: длительность записанного в секундах.
+#[tauri::command]
+pub async fn jc_record_stop(state: tauri::State<'_, Recorder>) -> Result<f64, String> {
+    let Some((mut child, rx)) = state.0.lock().unwrap().take() else { return Err("запись не идёт".into()) };
+    drop(child.stdin.take()); // закрытый stdin — сигнал остановки
+    let d = tauri::async_runtime::spawn_blocking(move || {
+        let d = rx.recv_timeout(std::time::Duration::from_secs(10)).unwrap_or(0.0);
+        let _ = child.wait();
+        d
+    })
+    .await
+    .map_err(|e| e.to_string())?;
+    Ok(d)
 }

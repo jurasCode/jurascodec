@@ -45,6 +45,8 @@ export interface ExportOptions {
   signal: AbortSignal
   /** умный рендер jurasCodec: куски без обработки — прямо из исходника (по умолчанию включён) */
   direct?: boolean
+  /** HDR 10 бит (только HEVC/jurasCodec): HDR-исходники без обработки идут в файл как есть */
+  hdr?: 'hlg' | 'pq'
 }
 
 /** native — кодек нативного кодировщика (jcenc): запись сразу в файл, минуя движок окна. */
@@ -847,6 +849,7 @@ export async function exportJurasCodec(o: ExportOptions, outPath: string): Promi
       max_bitrate: Math.min(240e6, avg * 3),
       channels,
       audio_rate: project.sampleRate,
+      hdr: o.hdr && (PRESETS[o.preset].native ?? 'hevc') === 'hevc' ? o.hdr : null,
     },
   })
 

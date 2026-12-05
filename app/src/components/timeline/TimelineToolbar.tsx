@@ -23,6 +23,7 @@ import { player } from '@/engine/player'
 import { commandById } from '@/lib/hotkeys'
 import { formatTimecode } from '@/lib/time'
 import { useEditor, zoom } from '@/store/editor'
+import { useVoice } from '@/lib/voice'
 
 const run = (id: string) => () => commandById(id).run()
 
@@ -31,6 +32,8 @@ export function TimelineToolbar() {
   const playing = useEditor((s) => s.playing)
   const rate = useEditor((s) => (s.playing ? s.playRate : 0))
   const loop = useEditor((s) => s.loop)
+  const rec = useVoice((s) => s.rec)
+  const level = useVoice((s) => s.level)
   const snap = useEditor((s) => s.snap)
   const ripple = useEditor((s) => s.autoRipple)
   const ignoreGroup = useEditor((s) => s.ignoreGrouping)
@@ -48,9 +51,14 @@ export function TimelineToolbar() {
         </div>
       </div>
       <ToolSep />
-      <ToolBtn tip="Запись (скоро)" disabled>
-        <Circle className="text-red-400" />
+      <ToolBtn tip={rec ? 'Остановить запись' : 'Запись голоса с микрофона'} cmd="play.record" active={rec} onClick={run('play.record')}>
+        <Circle className={rec ? 'fill-red-500 text-red-500 animate-pulse' : 'text-red-400'} />
       </ToolBtn>
+      {rec && (
+        <div className="mx-1 h-2 w-16 overflow-hidden rounded bg-muted" title="Уровень микрофона">
+          <div className={`h-full ${level > 0.9 ? 'bg-red-500' : level > 0.5 ? 'bg-yellow-400' : 'bg-green-500'}`} style={{ width: `${Math.min(100, Math.sqrt(level) * 100)}%` }} />
+        </div>
+      )}
       <ToolBtn tip="Цикл" cmd="play.loop" active={loop} onClick={run('play.loop')}>
         <Repeat />
       </ToolBtn>

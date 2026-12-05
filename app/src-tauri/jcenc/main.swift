@@ -191,6 +191,55 @@ if let src = opts["stab-in"] {
 }
 
 // ---------------------------------------------------------------- распознавание речи (субтитры)
+// jcenc --record <файл.wav>: запись с микрофона по умолчанию до закрытия stdin. stdout: «start <частота>»,
+// затем «lvl <пик 0…1>» ~20 раз в секунду, в конце «done <секунд>».
+if let outPath = opts["record"] {
+    var granted = AVCaptureDevice.authorizationStatus(for: .audio) == .authorized
+    if !granted {
+        let sem = DispatchSemaphore(value: 0)
+        AVCaptureDevice.requestAccess(for: .audio) { ok in granted = ok; sem.signal() }
+        sem.wait()
+    }
+    guard granted else { fail("нет доступа к микрофону (Системные настройки → Конфиденциальность → Микрофон → JurasCodec)") }
+    let engine = AVAudioEngine()
+    let input = engine.inputNode
+    let fmt = input.outputFormat(forBus: 0)
+    guard fmt.sampleRate > 0, fmt.channelCount > 0 else { fail("микрофон не найден") }
+    let settings: [String: Any] = [AVFormatIDKey: kAudioFormatLinearPCM, AVSampleRateKey: fmt.sampleRate, AVNumberOfChannelsKey: min(2, fmt.channelCount),
+                                   AVLinearPCMBitDepthKey: 24, AVLinearPCMIsFloatKey: false, AVLinearPCMIsBigEndianKey: false]
+    let file: AVAudioFile
+    do { file = try AVAudioFile(forWriting: URL(fileURLWithPath: outPath), settings: settings, commonFormat: .pcmFormatFloat32, interleaved: false) }
+    catch { fail("файл записи: \(error.localizedDescription)") }
+    let lock = NSLock()
+    var peak: Float = 0
+    var frames: Int64 = 0
+    input.installTap(onBus: 0, bufferSize: 2048, format: fmt) { buf, _ in
+        try? file.write(from: buf)
+        var p: Float = 0
+        if let ch = buf.floatChannelData {
+            for c in 0..<Int(buf.format.channelCount) { var m: Float = 0; vDSP_maxmgv(ch[c], 1, &m, vDSP_Length(buf.frameLength)); p = max(p, m) }
+        }
+        lock.lock(); peak = max(peak, p); frames += Int64(buf.frameLength); lock.unlock()
+    }
+    do { try engine.start() } catch { fail("микрофон: \(error.localizedDescription)") }
+    print("start \(Int(fmt.sampleRate))"); fflush(stdout)
+    let timer = DispatchSource.makeTimerSource(queue: .global())
+    timer.schedule(deadline: .now(), repeating: .milliseconds(50))
+    timer.setEventHandler {
+        lock.lock(); let p = peak; peak = 0; lock.unlock()
+        print("lvl \(String(format: "%.3f", p))"); fflush(stdout)
+    }
+    timer.resume()
+    // стоп — когда программа закрывает stdin
+    while FileHandle.standardInput.availableData.count > 0 {}
+    timer.cancel()
+    input.removeTap(onBus: 0)
+    engine.stop()
+    lock.lock(); let total = frames; lock.unlock()
+    print("done \(Double(total) / fmt.sampleRate)"); fflush(stdout)
+    exit(0)
+}
+
 // jcenc --transcribe <файл> --from <с> --dur <с> --locale ru-RU: речь в текст на этом Mac (без интернета).
 // stdout: JSON {"words":[{"w":"слово","t":начало,"d":длительность}...], "text":"…"}; время — от начала куска.
 if let src = opts["transcribe"] {
@@ -317,6 +366,10 @@ let fps = Double(fpsNum) / Double(fpsDen)
 
 try? FileManager.default.removeItem(at: outURL)
 let isProRes = codec.hasPrefix("prores")
+// --hdr hlg|pq: HEVC Main10 BT.2020 — HDR-исходники без обработки идут в файл как есть (10 бит),
+// всё остальное (SDR, титры, обработанные кадры) переводится в HDR системным преобразованием цвета
+let hdrMode: String? = (codec == "hevc" && (opts["hdr"] == "hlg" || opts["hdr"] == "pq")) ? opts["hdr"] : nil
+let hdrTF: CFString = hdrMode == "pq" ? kCVImageBufferTransferFunction_SMPTE_ST_2084_PQ : kCVImageBufferTransferFunction_ITU_R_2100_HLG
 // ProRes — монтажный формат для обмена с другими программами: MOV, звук PCM 24 бит без сжатия
 guard let writer = try? AVAssetWriter(outputURL: outURL, fileType: isProRes ? .mov : .mp4) else { fail("не удалось создать файл") }
 writer.shouldOptimizeForNetworkUse = true // moov в начале — быстрый старт в плеерах и браузерах
@@ -377,7 +430,7 @@ let spec: [CFString: Any] = isProRes ? [kVTVideoEncoderSpecification_EnableHardw
     kVTVideoEncoderSpecification_RequireHardwareAcceleratedVideoEncoder: true,
 ]
 let sourceAttrs: [CFString: Any] = [
-    kCVPixelBufferPixelFormatTypeKey: kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange,
+    kCVPixelBufferPixelFormatTypeKey: hdrMode != nil ? kCVPixelFormatType_420YpCbCr10BiPlanarVideoRange : kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange,
     kCVPixelBufferWidthKey: width,
     kCVPixelBufferHeightKey: height,
     kCVPixelBufferIOSurfacePropertiesKey: [:] as [String: Any],
@@ -391,16 +444,23 @@ guard st == noErr, let vt = session else { fail("аппаратный кодер
 func set(_ key: CFString, _ value: Any) -> Bool { VTSessionSetProperty(vt, key: key, value: value as CFTypeRef) == noErr }
 _ = set(kVTCompressionPropertyKey_RealTime, false)
 if !isProRes {
-    _ = set(kVTCompressionPropertyKey_ProfileLevel, codec == "h264" ? kVTProfileLevel_H264_High_AutoLevel : kVTProfileLevel_HEVC_Main_AutoLevel)
+    _ = set(kVTCompressionPropertyKey_ProfileLevel, codec == "h264" ? kVTProfileLevel_H264_High_AutoLevel : hdrMode != nil ? kVTProfileLevel_HEVC_Main10_AutoLevel : kVTProfileLevel_HEVC_Main_AutoLevel)
     _ = set(kVTCompressionPropertyKey_AllowFrameReordering, true) // B-кадры
 }
 _ = set(kVTCompressionPropertyKey_ExpectedFrameRate, fps)
 // интервал опорных кадров: у jurasCodec — 5 с (замер: тот же PSNR при файле на 19 % меньше, чем при 2 с);
 // склейки всё равно получают свой опорный кадр
 _ = set(kVTCompressionPropertyKey_MaxKeyFrameIntervalDuration, Double(opts["gop"] ?? "2") ?? 2.0)
-_ = set(kVTCompressionPropertyKey_ColorPrimaries, kCVImageBufferColorPrimaries_ITU_R_709_2)
-_ = set(kVTCompressionPropertyKey_TransferFunction, kCVImageBufferTransferFunction_ITU_R_709_2)
-_ = set(kVTCompressionPropertyKey_YCbCrMatrix, kCVImageBufferYCbCrMatrix_ITU_R_709_2)
+if hdrMode != nil {
+    _ = set(kVTCompressionPropertyKey_ColorPrimaries, kCVImageBufferColorPrimaries_ITU_R_2020)
+    _ = set(kVTCompressionPropertyKey_TransferFunction, hdrTF)
+    _ = set(kVTCompressionPropertyKey_YCbCrMatrix, kCVImageBufferYCbCrMatrix_ITU_R_2020)
+    if hdrMode == "pq" { _ = set(kVTCompressionPropertyKey_HDRMetadataInsertionMode, kVTHDRMetadataInsertionMode_Auto) }
+} else {
+    _ = set(kVTCompressionPropertyKey_ColorPrimaries, kCVImageBufferColorPrimaries_ITU_R_709_2)
+    _ = set(kVTCompressionPropertyKey_TransferFunction, kCVImageBufferTransferFunction_ITU_R_709_2)
+    _ = set(kVTCompressionPropertyKey_YCbCrMatrix, kCVImageBufferYCbCrMatrix_ITU_R_709_2)
+}
 if #available(macOS 12.0, *) { _ = set(kVTCompressionPropertyKey_PrioritizeEncodingSpeedOverQuality, opts["speed"] == "1") }
 // постоянное качество (как CRF) с потолком битрейта; если режим недоступен — средний битрейт
 let forceMode = opts["rate-mode"] ?? "quality"
@@ -501,7 +561,36 @@ func appendAudio(_ data: UnsafeRawBufferPointer, firstSample: Int) {
 }
 
 /** Закодировать кадр с номером index (флаг 1 — ключевой). */
-func encode(_ pb: CVPixelBuffer, index: Int, key: Bool) {
+/// HDR-вывод: кадр не в цвете файла (SDR BGRA, 8-битный YUV) переводится в BT.2020 HLG/PQ 10 бит.
+var hdrTransfer: VTPixelTransferSession?
+func toHDR(_ pb: CVPixelBuffer) -> CVPixelBuffer {
+    let tf = CVBufferCopyAttachment(pb, kCVImageBufferTransferFunctionKey, nil) as? String
+    if CVPixelBufferGetPixelFormatType(pb) == kCVPixelFormatType_420YpCbCr10BiPlanarVideoRange, tf == (hdrTF as String),
+       CVPixelBufferGetWidth(pb) == width, CVPixelBufferGetHeight(pb) == height { return pb }
+    if tf == nil {
+        // кадр программы — SDR BT.709 (sRGB-подобная гамма)
+        CVBufferSetAttachment(pb, kCVImageBufferColorPrimariesKey, kCVImageBufferColorPrimaries_ITU_R_709_2, .shouldPropagate)
+        CVBufferSetAttachment(pb, kCVImageBufferTransferFunctionKey, kCVImageBufferTransferFunction_ITU_R_709_2, .shouldPropagate)
+        CVBufferSetAttachment(pb, kCVImageBufferYCbCrMatrixKey, kCVImageBufferYCbCrMatrix_ITU_R_709_2, .shouldPropagate)
+    }
+    if hdrTransfer == nil {
+        VTPixelTransferSessionCreate(allocator: nil, pixelTransferSessionOut: &hdrTransfer)
+        VTSessionSetProperty(hdrTransfer!, key: kVTPixelTransferPropertyKey_DestinationColorPrimaries, value: kCVImageBufferColorPrimaries_ITU_R_2020)
+        VTSessionSetProperty(hdrTransfer!, key: kVTPixelTransferPropertyKey_DestinationTransferFunction, value: hdrTF)
+        VTSessionSetProperty(hdrTransfer!, key: kVTPixelTransferPropertyKey_DestinationYCbCrMatrix, value: kCVImageBufferYCbCrMatrix_ITU_R_2020)
+    }
+    guard let pool = VTCompressionSessionGetPixelBufferPool(vt) else { fail("нет пула кадров") }
+    var dst: CVPixelBuffer?
+    CVPixelBufferPoolCreatePixelBuffer(nil, pool, &dst)
+    guard let dst, VTPixelTransferSessionTransferImage(hdrTransfer!, from: pb, to: dst) == noErr else { fail("перевод кадра в HDR") }
+    CVBufferSetAttachment(dst, kCVImageBufferColorPrimariesKey, kCVImageBufferColorPrimaries_ITU_R_2020, .shouldPropagate)
+    CVBufferSetAttachment(dst, kCVImageBufferTransferFunctionKey, hdrTF, .shouldPropagate)
+    CVBufferSetAttachment(dst, kCVImageBufferYCbCrMatrixKey, kCVImageBufferYCbCrMatrix_ITU_R_2020, .shouldPropagate)
+    return dst
+}
+
+func encode(_ pb0: CVPixelBuffer, index: Int, key: Bool) {
+    let pb = hdrMode != nil ? toHDR(pb0) : pb0
     let pts = CMTime(value: CMTimeValue(Int64(index) * fpsDen), timescale: fpsNum)
     let dur = CMTime(value: CMTimeValue(fpsDen), timescale: fpsNum)
     let props: CFDictionary? = key ? [kVTEncodeFrameOptionKey_ForceKeyFrame: true] as CFDictionary : nil
@@ -615,8 +704,10 @@ final class SourceReader: FrameProvider {
     var cur: CMSampleBuffer?
     var next: CMSampleBuffer?
     var lastTs = -1.0
-    init(path: String, from: Double, toneMap: Bool = false) {
+    let mode: Int // 0 — как есть 8 бит, 1 — HDR→SDR, 2 — как есть 10 бит (HDR-вывод)
+    init(path: String, from: Double, toneMap: Bool = false, tenBit: Bool = false) {
         self.path = path
+        mode = toneMap ? 1 : tenBit ? 2 : 0
         let asset = AVURLAsset(url: URL(fileURLWithPath: path))
         let sem = DispatchSemaphore(value: 0)
         var track: AVAssetTrack?
@@ -628,7 +719,7 @@ final class SourceReader: FrameProvider {
         guard let track, let reader = try? AVAssetReader(asset: asset) else { fail("прямой путь: исходник не читается") }
         reader.timeRange = CMTimeRange(start: CMTime(seconds: max(0, from - 0.5), preferredTimescale: 600_000), duration: .positiveInfinity)
         let settings: [String: Any] = [
-            kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange,
+            kCVPixelBufferPixelFormatTypeKey as String: tenBit && !toneMap ? kCVPixelFormatType_420YpCbCr10BiPlanarVideoRange : kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange,
             kCVPixelBufferIOSurfacePropertiesKey as String: [:] as [String: Any],
         ]
         let out: AVAssetReaderOutput
@@ -964,6 +1055,7 @@ func composeFrame(_ img: CVPixelBuffer) -> CVPixelBuffer {
         let m = CVBufferCopyAttachment(img, kCVImageBufferYCbCrMatrixKey, nil) as? String
         let sd = m != nil && m != (kCVImageBufferYCbCrMatrix_ITU_R_709_2 as String)
         if sameSize && !sd { return img }
+        if hdrMode != nil { return img } // масштаб и цвет переведёт toHDR при кодировании
         if sd {
             VTSessionSetProperty(transferSession(), key: kVTPixelTransferPropertyKey_DestinationYCbCrMatrix, value: kCVImageBufferYCbCrMatrix_ITU_R_709_2)
             VTSessionSetProperty(transferSession(), key: kVTPixelTransferPropertyKey_DestinationColorPrimaries, value: kCVImageBufferColorPrimaries_ITU_R_709_2)
@@ -993,11 +1085,15 @@ func composeFrame(_ img: CVPixelBuffer) -> CVPixelBuffer {
 /// Читатель источника для роли (0/1): кусок, идущий подряд в том же файле, продолжает чтение без перемотки.
 func reader(_ role: Int, _ seg: Segment) -> FrameProvider {
     let step = (seg.rate ?? 1) / fps
+    // HDR-вывод: HDR-исходник без обработки и слоя читается как есть в 10 битах, иначе — переводится в SDR
+    let keepHDR = hdrMode != nil && seg.tm == true && !needsProcessing(seg) && overlay == nil && role == 0
+    let toneMap = (seg.tm ?? false) && !keepHDR
+    let mode = toneMap ? 1 : keepHDR ? 2 : 0
     // продолжаем чтение, если кусок идёт вперёд по тому же файлу недалеко (кривая скорости меняет шаг от кадра к кадру)
-    if let s = sources[role], s.path == seg.path,
+    if let s = sources[role], s.path == seg.path, (s as? SourceReader)?.mode ?? mode == mode,
        (s is ImageSource) || (s.lastTs >= 0 && seg.start > s.lastTs - step * 0.5 && seg.start - s.lastTs < 2.0) { return s }
     sources[role]?.close()
-    let r: FrameProvider = seg.img == true ? ImageSource(path: seg.path) : SourceReader(path: seg.path, from: seg.start, toneMap: seg.tm ?? false)
+    let r: FrameProvider = seg.img == true ? ImageSource(path: seg.path) : SourceReader(path: seg.path, from: seg.start, toneMap: toneMap, tenBit: keepHDR)
     sources[role] = r
     return r
 }

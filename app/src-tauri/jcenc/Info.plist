@@ -8,5 +8,7 @@
   <string>JurasCodec</string>
   <key>NSSpeechRecognitionUsageDescription</key>
   <string>JurasCodec распознаёт речь на этом Mac, чтобы сделать субтитры. Звук не отправляется в интернет.</string>
+  <key>NSMicrophoneUsageDescription</key>
+  <string>JurasCodec записывает голос с микрофона прямо на таймлайн.</string>
 </dict>
 </plist>

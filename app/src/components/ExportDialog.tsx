@@ -62,6 +62,9 @@ function ExportForm({ busy, setBusy }: { busy: boolean; setBusy: (b: boolean) =>
   const [range, setRange] = useState<'all' | 'sel' | 'regions'>(() => (useEditor.getState().timeSel ? 'sel' : 'all'))
   const regions = useEditor((s) => s.doc.regions)
   const [audio, setAudio] = useState(true)
+  const [hdr, setHdr] = useState(false)
+  const hasHdr = useEditor((s) => s.media.some((m) => m.hdr))
+  const hdrOk = preset === 'jurascodec' || preset === 'hevc'
   const [support, setSupport] = useState<Record<ExportPreset, boolean> | null>(null)
   const [progress, setProgress] = useState({ p: 0, frame: 0, total: 0, eta: '' })
   const abort = useRef<AbortController | null>(null)
@@ -99,6 +102,7 @@ function ExportForm({ busy, setBusy }: { busy: boolean; setBusy: (b: boolean) =>
       scale: k,
       range: r,
       audio,
+      hdr: hdr && hdrOk ? ('hlg' as const) : undefined,
       signal: abort.current.signal,
       onProgress: (p: number, frame: number, total: number) => {
         const el = (performance.now() - t0) / 1000
@@ -287,6 +291,14 @@ function ExportForm({ busy, setBusy }: { busy: boolean; setBusy: (b: boolean) =>
               </div>
             </Row>
 
+            {hdrOk && (
+              <Row label="HDR">
+                <label className="flex h-8 items-center gap-2" title="HEVC Main10, BT.2020 HLG. HDR-клипы без эффектов и титров идут в файл без потерь яркости; остальное переводится в HDR как обычная картинка">
+                  <input type="checkbox" className="accent-primary" checked={hdr} disabled={busy} onChange={(e) => setHdr(e.target.checked)} />
+                  10 бит HLG{hasHdr ? ' (в проекте есть HDR-видео)' : ''}
+                </label>
+              </Row>
+            )}
             <Row label="Звук">
               <label className="flex h-8 items-center gap-2">
                 <input type="checkbox" className="accent-primary" checked={audio} disabled={busy} onChange={(e) => setAudio(e.target.checked)} />

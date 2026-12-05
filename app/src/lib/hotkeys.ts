@@ -124,6 +124,7 @@ export const commands: Command[] = [
   { id: 'play.pause', label: 'Воспроизведение / пауза', group: 'Воспроизведение', keys: ['Enter', 'NumpadEnter'], run: () => player.togglePause() },
   { id: 'play.stop', label: 'Стоп', group: 'Воспроизведение', keys: ['Escape'], run: () => player.stop() },
   { id: 'play.fromStart', label: 'Воспроизвести с начала', group: 'Воспроизведение', keys: ['shift+Space'], run: () => player.playFromStart() },
+  { id: 'play.record', label: 'Запись голоса с микрофона', group: 'Воспроизведение', keys: ['mod+KeyR'], run: () => void import('@/lib/voice').then((m) => m.toggleRecording()) },
   { id: 'play.loop', label: 'Циклическое воспроизведение', group: 'Воспроизведение', keys: ['KeyQ'], run: () => useEditor.setState((s) => ({ loop: !s.loop })) },
   { id: 'play.j', label: 'Шаттл назад (J)', group: 'Воспроизведение', keys: ['KeyJ'], run: () => shuttle(-1) },
   { id: 'play.k', label: 'Шаттл стоп (K)', group: 'Воспроизведение', keys: ['KeyK'], run: () => shuttle(0) },
@@ -392,7 +393,6 @@ export const plannedShortcuts: { keys: string; label: string; group: string }[] 
   { keys: 'KeyD', label: 'Следующий инструмент редактирования', group: 'Правка' },
   { keys: 'alt+KeyS', label: 'Умное разрезание', group: 'События' },
   { keys: 'Equal', label: 'Повысить тон на полутон', group: 'События' },
-  { keys: 'mod+KeyR', label: 'Запись', group: 'Воспроизведение' },
   { keys: 'mod+alt+Digit5', label: 'Микшерный пульт', group: 'Окна' },
   { keys: 'alt+KeyG', label: 'Режим цветокоррекции', group: 'Окна' },
 ]

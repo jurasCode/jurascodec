@@ -93,6 +93,7 @@ pub fn run() {
         .manage(files::PendingOpen::default())
         .manage(files::QuitAllowed::default())
         .manage(encoder::Encoder::default())
+        .manage(encoder::Recorder::default())
         .invoke_handler(tauri::generate_handler![
             app_version,
             save_file,
@@ -115,6 +116,8 @@ pub fn run() {
             encoder::jc_peak,
             encoder::jc_stabilize,
             encoder::jc_transcribe,
+            encoder::jc_record_start,
+            encoder::jc_record_stop,
             encoder::remove_render_file,
             encoder::system_memory,
             files::locate_files,

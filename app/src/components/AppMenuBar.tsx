@@ -45,6 +45,22 @@ function Check({ flag, label, cmd }: { flag: Flag; label: string; cmd?: string }
 /** Параметры → Автосохранение в файл проекта: выкл / 1 / 5 / 10 / 15 минут. */
 const PROXY_MODES = { auto: 'Для видео больше 1080p', always: 'Для всех видео', never: 'Только вручную' } as const
 
+function GpuItem() {
+  const [on, setOn] = useState(() => getSetting('gpuPreview'))
+  return (
+    <MenubarCheckboxItem
+      checked={on}
+      onCheckedChange={(v) => {
+        setOn(v)
+        setSetting('gpuPreview', v)
+        void import('@/engine/player').then(({ player }) => player.requestRender())
+      }}
+    >
+      Эффекты превью на видеокарте
+    </MenubarCheckboxItem>
+  )
+}
+
 function ProxyMenu() {
   const [mode, setMode] = useState(() => getSetting('proxyMode'))
   return (
@@ -232,6 +248,7 @@ export function AppMenuBar() {
         <MenubarTrigger className="px-2 py-0.5 text-xs">Инструменты</MenubarTrigger>
         <MenubarContent>
           <Item cmd="play.toggle" />
+          <Item cmd="play.record" />
           <Item cmd="play.fromStart" />
           <Item cmd="play.loop" />
           <Item cmd="play.cache" />
@@ -279,6 +296,7 @@ export function AppMenuBar() {
           <MenubarSeparator />
           <AutosaveMenu />
           <ProxyMenu />
+          <GpuItem />
         </MenubarContent>
       </MenubarMenu>
 
