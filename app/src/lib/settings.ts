@@ -33,6 +33,8 @@ export interface Settings {
   gradePresets: { name: string; p: Record<string, number | string> }[]
   /** свои пресеты рендера */
   renderPresets: RenderPreset[]
+  /** ключи приложений для публикации (client id Google / client key TikTok; секреты — только в accounts.json) */
+  pubClients: { youtube?: string; tiktok?: string }
 }
 
 export interface RenderPreset {
@@ -53,6 +55,7 @@ const DEFAULTS: Settings = {
   gpuPreview: true,
   gradePresets: [],
   renderPresets: [],
+  pubClients: {},
 }
 
 let data: Settings = structuredClone(DEFAULTS)

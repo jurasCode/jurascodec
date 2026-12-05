@@ -82,6 +82,9 @@ pub fn jc_enc_start(state: tauri::State<'_, Encoder>, args: EncodeArgs) -> Resul
     if let Some(p) = slot.take() {
         p.abort();
     }
+    if let Some(dir) = std::path::Path::new(&args.out).parent() {
+        let _ = std::fs::create_dir_all(dir);
+    }
     let mut child = Command::new(jcenc_path()?)
         .args([
             "--out", &args.out,
@@ -503,4 +506,112 @@ pub async fn jc_record_stop(state: tauri::State<'_, Recorder>) -> Result<f64, St
     .await
     .map_err(|e| e.to_string())?;
     Ok(d)
+}
+
+// ---------------------------------------------------------------- Студия Shorts
+
+/// Где в кадре главное (лицо или объект) — для авто-кадрирования 9:16.
+#[tauri::command]
+pub async fn jc_track(path: String, from: f64, dur: f64) -> Result<String, String> {
+    let args = vec!["--track-in".into(), path, "--from".into(), from.to_string(), "--dur".into(), dur.to_string(), "--rate".into(), "6".into()];
+    let out = tauri::async_runtime::spawn_blocking(move || jcenc_bytes(args)).await.map_err(|e| e.to_string())??;
+    Ok(String::from_utf8_lossy(&out).to_string())
+}
+
+/// Картинка баннера на этом Mac (Image Playground).
+#[tauri::command]
+pub async fn jc_gen_image(prompt: String, style: String, out: String) -> Result<(), String> {
+    let args = vec!["--gen-image".into(), prompt, "--style".into(), style, "--out".into(), out];
+    tauri::async_runtime::spawn_blocking(move || jcenc_bytes(args)).await.map_err(|e| e.to_string())??;
+    Ok(())
+}
+
+/// Тексты баннера на этом Mac (Apple Foundation Models): JSON {title, subtitle, cta}.
+#[tauri::command]
+pub async fn jc_gen_text(about: String) -> Result<String, String> {
+    let args = vec!["--gen-text".into(), about];
+    let out = tauri::async_runtime::spawn_blocking(move || jcenc_bytes(args)).await.map_err(|e| e.to_string())??;
+    Ok(String::from_utf8_lossy(&out).to_string())
+}
+
+fn accounts_file(app: &tauri::AppHandle) -> Result<String, String> {
+    Ok(crate::files::data_file(app, "accounts.json")?.to_string_lossy().to_string())
+}
+
+/// Вход в YouTube или TikTok через браузер (ключ приложения — ваш, из Google Cloud / TikTok for Developers).
+#[tauri::command]
+pub async fn jc_oauth(app: tauri::AppHandle, provider: String, client_id: String, client_secret: String) -> Result<String, String> {
+    let store = accounts_file(&app)?;
+    let args = vec!["--oauth".into(), provider, "--client-id".into(), client_id, "--client-secret".into(), client_secret, "--store".into(), store];
+    let out = tauri::async_runtime::spawn_blocking(move || jcenc_bytes(args)).await.map_err(|e| e.to_string())??;
+    let s = String::from_utf8_lossy(&out).to_string();
+    Ok(s.lines().last().unwrap_or("").to_string())
+}
+
+/// Вошедшие аккаунты: {"youtube": "имя канала", "tiktok": "…"} (без ключей).
+#[tauri::command]
+pub fn jc_accounts(app: tauri::AppHandle) -> Result<serde_json::Value, String> {
+    let p = accounts_file(&app)?;
+    let v: serde_json::Value = std::fs::read_to_string(&p).ok().and_then(|s| serde_json::from_str(&s).ok()).unwrap_or(serde_json::json!({}));
+    let mut out = serde_json::Map::new();
+    if let Some(o) = v.as_object() {
+        for (k, a) in o {
+            out.insert(k.clone(), serde_json::json!({ "name": a.get("name").cloned().unwrap_or_default(), "client": a.get("client").cloned().unwrap_or_default() }));
+        }
+    }
+    Ok(serde_json::Value::Object(out))
+}
+
+#[tauri::command]
+pub fn jc_logout(app: tauri::AppHandle, provider: String) -> Result<(), String> {
+    let p = accounts_file(&app)?;
+    let mut v: serde_json::Value = std::fs::read_to_string(&p).ok().and_then(|s| serde_json::from_str(&s).ok()).unwrap_or(serde_json::json!({}));
+    if let Some(o) = v.as_object_mut() {
+        o.remove(&provider);
+    }
+    std::fs::write(&p, serde_json::to_string_pretty(&v).unwrap()).map_err(|e| e.to_string())
+}
+
+#[derive(Clone, serde::Serialize)]
+struct UploadProgress {
+    provider: String,
+    p: f64,
+}
+
+/// Загрузить ролик: YouTube (по ссылке) или TikTok (в черновики). Прогресс — событием «upload-progress».
+#[tauri::command]
+pub async fn jc_upload(app: tauri::AppHandle, provider: String, file: String, title: String, desc: String, tags: String, paid: bool) -> Result<String, String> {
+    use std::io::BufRead;
+    use tauri::Emitter;
+    let store = accounts_file(&app)?;
+    let exe = jcenc_path()?;
+    tauri::async_runtime::spawn_blocking(move || {
+        let mut child = Command::new(exe)
+            .args(["--upload", &provider, "--file", &file, "--store", &store, "--title", &title, "--desc", &desc, "--tags", &tags, "--privacy", "unlisted", "--paid", if paid { "1" } else { "0" }])
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .map_err(|e| e.to_string())?;
+        let out = std::io::BufReader::new(child.stdout.take().unwrap());
+        let mut last = String::new();
+        for l in out.lines().map_while(Result::ok) {
+            if let Some(p) = l.strip_prefix("progress ") {
+                let _ = app.emit("upload-progress", UploadProgress { provider: provider.clone(), p: p.trim().parse().unwrap_or(0.0) });
+            } else {
+                last = l;
+            }
+        }
+        let mut err = String::new();
+        if let Some(mut e) = child.stderr.take() {
+            let _ = e.read_to_string(&mut err);
+        }
+        let st = child.wait().map_err(|e| e.to_string())?;
+        if st.success() {
+            Ok(last)
+        } else {
+            Err(err.trim().trim_start_matches("jcenc: ").to_string())
+        }
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }

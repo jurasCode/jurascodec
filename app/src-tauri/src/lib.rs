@@ -69,6 +69,9 @@ fn save_file(request: tauri::ipc::Request<'_>) -> Result<(), String> {
     // атомарная запись: сначала во временный файл рядом, затем переименование —
     // сбой или нехватка места посреди записи не испортят существующий файл
     let target = std::path::Path::new(path.as_ref());
+    if let Some(dir) = target.parent() {
+        let _ = std::fs::create_dir_all(dir);
+    }
     let tmp = target.with_file_name(format!(
         ".{}.jc-tmp",
         target.file_name().map(|n| n.to_string_lossy()).unwrap_or_default()
@@ -119,6 +122,13 @@ pub fn run() {
             encoder::jc_transcribe,
             encoder::jc_record_start,
             encoder::jc_record_stop,
+            encoder::jc_track,
+            encoder::jc_gen_image,
+            encoder::jc_gen_text,
+            encoder::jc_oauth,
+            encoder::jc_accounts,
+            encoder::jc_logout,
+            encoder::jc_upload,
             encoder::remove_render_file,
             encoder::system_memory,
             files::locate_files,

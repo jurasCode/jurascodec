@@ -262,6 +262,28 @@ export interface ShortClip {
   zoom: number
   /** размытие фона, пикс. */
   blur: number
+  /** авто-кадр: центр главного (лицо/объект) по времени, t — от начала ролика, x — 0..1 по ширине кадра проекта */
+  track?: { t: number; x: number }[]
+  /** субтитры ролика: время от начала ролика (можно править текст) */
+  subs?: { start: number; end: number; text: string }[]
+  subStyle?: SubStyleId
+  /** рекламный баннер (стоп-кадр с картинкой и текстом) */
+  banner?: ShortBanner
+  /** публикация: заголовок, описание, теги */
+  pub?: { title: string; desc: string; tags: string }
+}
+
+export type SubStyleId = 'classic' | 'yellow' | 'box' | 'neon' | 'word'
+
+export interface ShortBanner {
+  at: number // момент ролика, с
+  dur: number // длительность, с
+  freeze: boolean // остановить кадр (ролик удлиняется на dur), иначе поверх идущего видео
+  title: string
+  subtitle: string
+  cta: string // призыв: «Ссылка в описании»
+  mediaId?: string // картинка (сгенерированная или из файла) в медиатеке
+  paid: boolean // пометка «Реклама» в кадре и платное размещение при загрузке
 }
 
 export interface ProjectSettings {

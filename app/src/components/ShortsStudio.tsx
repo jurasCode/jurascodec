@@ -1,16 +1,18 @@
-// Окно «Студия Shorts» (⌥V), этап 1: ролики-фрагменты таймлайна, вертикальное превью 9:16 с безопасными зонами
-// YouTube Shorts и TikTok, режимы кадра (заполнить / размытый фон / вписать), рендер 1080×1920 одного или всех роликов.
+// Окно «Студия Shorts» (⌥V): ролики-фрагменты таймлайна, вертикальное превью 9:16 с безопасными зонами
+// YouTube Shorts и TikTok, режимы кадра (заполнить / размытый фон / вписать), авто-кадр по лицу, субтитры
+// в шаблонах, подсказка фрагментов, рекламный баннер, рендер 1080×1920 и публикация в YouTube и TikTok.
 
 import { useEffect, useRef, useState } from 'react'
 import { create } from 'zustand'
 import { toast } from 'sonner'
-import { Clapperboard, Pause, Play, Plus, Trash2, X } from 'lucide-react'
+import { Clapperboard, Lightbulb, Loader2, Pause, Play, Plus, Trash2, X } from 'lucide-react'
 import { Slider } from '@/components/ui/slider'
 import { player } from '@/engine/player'
-import { coverScale, newShort, renderShort, shortFileName, SHORT_H, SHORT_W } from '@/lib/shorts'
+import { AutoFrame, BannerTab, PublishTab, SubsTab } from '@/components/StudioTabs'
+import { coverScale, focusAt, newShort, renderShort, shortFileName, shortLength, subGen, subItems, suggestFragments, SHORT_H, SHORT_W } from '@/lib/shorts'
 import { formatTimecode } from '@/lib/time'
 import { cn } from '@/lib/utils'
-import { commit, liveUpdate, projectEnd, setCursor, useEditor } from '@/store/editor'
+import { commit, liveUpdate, mediaById, projectEnd, setCursor, useEditor } from '@/store/editor'
 import type { ShortClip } from '@/store/types'
 
 export const useStudio = create<{ open: boolean; sel: string | null }>(() => ({ open: false, sel: null }))
@@ -44,6 +46,8 @@ function StudioInner() {
   const regions = useEditor((s) => s.doc.regions)
   const selId = useStudio((s) => s.sel)
   const [safe, setSafe] = useState(true)
+  const [tab, setTab] = useState<'frame' | 'subs' | 'banner' | 'pub'>('frame')
+  const [hint, setHint] = useState<number | null>(null)
   const [quality, setQuality] = useState<'medium' | 'high'>('high')
   const [busy, setBusy] = useState<{ name: string; p: number; i: number; n: number } | null>(null)
   const abort = useRef<AbortController | null>(null)
@@ -79,6 +83,21 @@ function StudioInner() {
   const addFromRegions = () => {
     if (!regions.length) return toast.info('В проекте нет регионов (R на таймлайне)')
     add(regions.map((r) => ({ start: r.start, end: r.end, name: r.label || undefined })))
+  }
+  const addSuggested = async () => {
+    setHint(0)
+    try {
+      const list = await suggestFragments(new AbortController().signal, setHint)
+      if (!list.length) toast.info('Подходящих фрагментов 20–60 с не нашлось')
+      else {
+        add(list.map((x, i) => ({ start: x.start, end: x.end, name: `Идея ${i + 1}` })))
+        toast.success(`Предложено роликов: ${list.length}`, { description: 'По речи и паузам: фрагменты 20–60 с, разрезы — в паузах' })
+      }
+    } catch (err) {
+      toast.error(`Подсказка: ${String(err)}`)
+    } finally {
+      setHint(null)
+    }
   }
   const addFromCursor = () => {
     const end = Math.min(projectEnd(), cursor + 30)
@@ -117,7 +136,7 @@ function StudioInner() {
         const dw = fitW * k
         const dh = fitH * k
         const maxShift = (dw - W) / 2
-        const x = (W - dw) / 2 - Math.max(-1, Math.min(1, c.focus)) * maxShift
+        const x = (W - dw) / 2 - focusAt(c, s.cursor - c.start, pw, ph) * maxShift
         g.drawImage(src, x, (H - dh) / 2, dw, dh)
       } else {
         if (c.mode === 'blur') {
@@ -135,6 +154,7 @@ function StudioInner() {
         const z = Math.max(1, c.zoom)
         g.drawImage(src, (W - fitW * z) / 2, (H - fitH * z) / 2, fitW * z, fitH * z)
       }
+      drawOverlays(g, c, s.cursor - c.start, W, H)
       if (safe) {
         // безопасные зоны: снизу — подпись и кнопки, справа — лайки и комментарии (Shorts и TikTok)
         g.fillStyle = 'rgba(255,60,60,0.18)'
@@ -211,6 +231,10 @@ function StudioInner() {
             <AddBtn onClick={addFromSel} title="Отрезок, выделенный на линейке таймлайна">Из выделения</AddBtn>
             <AddBtn onClick={addFromRegions} title="По ролику на каждый регион проекта">Из регионов</AddBtn>
             <AddBtn onClick={addFromCursor} title="30 секунд от курсора">30 с от курсора</AddBtn>
+            <button className="flex w-full items-center gap-1.5 rounded border border-primary/50 px-2 py-1 text-primary hover:bg-primary/10 disabled:opacity-50" disabled={hint !== null} title="Найти по звуку живые фрагменты 20–60 с с разрезами в паузах" onClick={addSuggested}>
+              {hint !== null ? <Loader2 className="size-3.5 animate-spin" /> : <Lightbulb className="size-3.5" />}
+              {hint !== null ? `Анализ звука… ${Math.round(hint * 100)}%` : 'Подсказать фрагменты'}
+            </button>
           </div>
           <div className="min-h-0 flex-1 overflow-y-auto">
             {shorts.map((x) => (
@@ -224,7 +248,7 @@ function StudioInner() {
               >
                 <div className="truncate font-medium">{x.name}</div>
                 <div className="font-tc text-[10px] text-muted-foreground">
-                  {formatTimecode(x.start, fps)} · {(x.end - x.start).toFixed(1)} с · {MODES.find((m) => m.id === x.mode)?.label}
+                  {formatTimecode(x.start, fps)} · {shortLength(x).toFixed(1)} с · {MODES.find((m) => m.id === x.mode)?.label}
                 </div>
               </button>
             ))}
@@ -278,6 +302,26 @@ function StudioInner() {
                 </div>
                 <div className="mt-1 text-[10px] text-muted-foreground">Поставьте курсор и нажмите — граница встанет туда</div>
               </Field>
+              <div className="flex gap-0.5 rounded-md bg-muted p-0.5">
+                {(
+                  [
+                    ['frame', 'Кадр'],
+                    ['subs', 'Субтитры'],
+                    ['banner', 'Баннер'],
+                    ['pub', 'Публикация'],
+                  ] as const
+                ).map(([id, label]) => (
+                  <button key={id} className={cn('flex-1 rounded px-1 py-1 text-[11px]', tab === id ? 'bg-background shadow-sm' : 'text-muted-foreground')} onClick={() => setTab(id)}>
+                    {label}
+                    {id === 'subs' && c.subs?.length ? ' •' : id === 'banner' && c.banner ? ' •' : ''}
+                  </button>
+                ))}
+              </div>
+              {tab === 'subs' && <SubsTab c={c} upd={upd} />}
+              {tab === 'banner' && <BannerTab c={c} upd={upd} />}
+              {tab === 'pub' && <PublishTab c={c} upd={upd} quality={quality} />}
+              {tab === 'frame' && (
+              <>
               <Field label="Кадр">
                 <div className="flex gap-0.5 rounded-md bg-muted p-0.5">
                   {MODES.map((m) => (
@@ -287,7 +331,8 @@ function StudioInner() {
                   ))}
                 </div>
               </Field>
-              {c.mode === 'fill' && (
+              {c.mode === 'fill' && <AutoFrame c={c} upd={upd} />}
+              {c.mode === 'fill' && !c.track?.length && (
                 <Field label={`Фокус: ${c.focus < -0.05 ? 'левее' : c.focus > 0.05 ? 'правее' : 'центр'}`}>
                   <Slider min={-1} max={1} step={0.01} value={[c.focus]} onValueChange={([v]) => upd({ focus: v }, null)} onValueCommit={() => upd({}, 'Студия: фокус')} />
                 </Field>
@@ -310,6 +355,8 @@ function StudioInner() {
               >
                 <Trash2 className="size-3.5" /> Удалить ролик
               </button>
+              </>
+              )}
             </>
           )}
           <div className="space-y-2 border-t pt-3">
@@ -363,4 +410,71 @@ function Field({ label, children }: { label: string; children: React.ReactNode }
       {children}
     </div>
   )
+}
+
+const imgCache = new Map<string, HTMLImageElement>()
+
+/** Превью субтитров и баннера поверх кадра (приближённо; в рендере — настоящие титры). */
+function drawOverlays(g: CanvasRenderingContext2D, c: ShortClip, t: number, W: number, H: number) {
+  const b = c.banner
+  const inBanner = !!b && t >= b.at && t < b.at + b.dur
+  const text = (str: string, gen: ReturnType<typeof subGen>) => {
+    const size = (gen.size ?? 0.04) * H
+    g.font = `${gen.bold ? '700' : '500'} ${size}px system-ui, -apple-system`
+    g.textAlign = (gen.align ?? 'center') as CanvasTextAlign
+    g.textBaseline = 'middle'
+    const lines = str.split('\n')
+    const x = (gen.x ?? 0.5) * W
+    lines.forEach((ln, i) => {
+      const y = (gen.y ?? 0.5) * H + (i - (lines.length - 1) / 2) * size * 1.15
+      if (gen.box) {
+        const w = g.measureText(ln).width
+        const x0 = g.textAlign === 'left' ? x : x - w / 2
+        g.fillStyle = gen.boxColor ?? '#000'
+        g.globalAlpha = 0.75
+        g.fillRect(x0 - size * 0.3, y - size * 0.62, w + size * 0.6, size * 1.24)
+        g.globalAlpha = 1
+      }
+      if (gen.outline) {
+        g.lineJoin = 'round'
+        g.lineWidth = gen.outline * size * 2
+        g.strokeStyle = gen.outlineColor ?? '#000'
+        g.strokeText(ln, x, y)
+      }
+      g.fillStyle = gen.color
+      g.fillText(ln, x, y)
+    })
+  }
+  if (inBanner && b) {
+    g.fillStyle = 'rgba(0,0,0,0.55)'
+    g.fillRect(0, 0, W, H)
+    const m = mediaById(b.mediaId ?? null)
+    const src = m?.kind === 'image' ? m.url : null
+    if (src) {
+      let im = imgCache.get(src)
+      if (!im) {
+        im = new Image()
+        im.src = src
+        imgCache.set(src, im)
+      }
+      if (im.complete && im.naturalWidth) {
+        const k = Math.min(W / im.naturalWidth, H / im.naturalHeight) * 0.62
+        const w = im.naturalWidth * k
+        const h = im.naturalHeight * k
+        g.drawImage(im, (W - w) / 2, (H - h) / 2 - 0.14 * H, w, h)
+      }
+    }
+    const ty = src ? 0.6 : 0.42
+    const base = { type: 'text' as const, color: '#fff', color2: '#000', text: '', bold: true, outline: 0.08, outlineColor: '#000' }
+    if (b.title) text(b.title, { ...base, size: 0.05, y: ty })
+    if (b.subtitle) text(b.subtitle, { ...base, size: 0.03, y: ty + 0.06, bold: false })
+    if (b.cta) text(b.cta, { ...base, size: 0.032, y: ty + 0.125, box: true, boxColor: '#e11d48', outline: 0 })
+    if (b.paid) text('Реклама', { ...base, size: 0.02, x: 0.07, y: 0.095, align: 'left', bold: false, box: true, boxColor: '#000', outline: 0 })
+    return
+  }
+  const sub = subItems(c).find((p) => t >= p.start && t < p.end)
+  if (sub) {
+    const gen = subGen(c.subStyle ?? 'classic', sub.text)
+    text(gen.text, gen)
+  }
 }

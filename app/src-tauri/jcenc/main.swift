@@ -18,6 +18,10 @@ import Foundation
 import VideoToolbox
 import Vision
 import Speech
+import ImagePlayground
+import FoundationModels
+import CryptoKit
+import AppKit
 
 func fail(_ msg: String) -> Never {
     FileHandle.standardError.write(("jcenc: " + msg + "\n").data(using: .utf8)!)
@@ -188,6 +192,317 @@ if let src = opts["stab-in"] {
     let json: [String: Any] = ["w": Double(size.width), "h": Double(size.height), "t": ts, "x": xs, "y": ys]
     FileHandle.standardOutput.write(try! JSONSerialization.data(withJSONObject: json))
     exit(0)
+}
+
+// ---------------------------------------------------------------- Студия Shorts
+// jcenc --track-in <файл> --from <с> --dur <с> [--rate 6]: где в кадре главное — лицо (крупнейшее) или,
+// если лиц нет, объект по карте внимания. stdout: JSON {"t":[…], "x":[0..1], "y":[0..1], "k":[0 лицо, 1 объект, 2 нет]}.
+if let src = opts["track-in"] {
+    let from = Double(opts["from"] ?? "0") ?? 0, dur = Double(opts["dur"] ?? "0") ?? 0
+    let rate = max(1, Double(opts["rate"] ?? "6") ?? 6)
+    let asset = AVURLAsset(url: URL(fileURLWithPath: src))
+    let sem = DispatchSemaphore(value: 0)
+    var track: AVAssetTrack?
+    var size = CGSize.zero
+    Task {
+        track = try? await asset.loadTracks(withMediaType: .video).first
+        size = (try? await track?.load(.naturalSize)) ?? .zero
+        sem.signal()
+    }
+    sem.wait()
+    guard let track, size.width > 0, let reader = try? AVAssetReader(asset: asset) else { fail("кадрирование: видео не читается") }
+    if dur > 0 { reader.timeRange = CMTimeRange(start: CMTime(seconds: from, preferredTimescale: 600_000), duration: CMTime(seconds: dur, preferredTimescale: 600_000)) }
+    let aw = 480, ah = max(2, Int(Double(aw) * Double(size.height) / Double(size.width)) & ~1)
+    let out = AVAssetReaderTrackOutput(track: track, outputSettings: [
+        kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA, kCVPixelBufferWidthKey as String: aw, kCVPixelBufferHeightKey as String: ah,
+    ])
+    out.alwaysCopiesSampleData = false
+    reader.add(out)
+    guard reader.startReading() else { fail("кадрирование: \(reader.error?.localizedDescription ?? "")") }
+    var ts: [Double] = [], xs: [Double] = [], ys: [Double] = [], ks: [Int] = []
+    var next = -1.0
+    while let smp = out.copyNextSampleBuffer() {
+        let t = CMSampleBufferGetPresentationTimeStamp(smp).seconds
+        if t < next { continue }
+        next = t + 1 / rate
+        guard let img = CMSampleBufferGetImageBuffer(smp) else { continue }
+        let h = VNImageRequestHandler(cvPixelBuffer: img)
+        let faces = VNDetectFaceRectanglesRequest()
+        try? h.perform([faces])
+        var cx = 0.5, cy = 0.5, kind = 2
+        if let f = (faces.results ?? []).max(by: { $0.boundingBox.width * $0.boundingBox.height < $1.boundingBox.width * $1.boundingBox.height }) {
+            cx = Double(f.boundingBox.midX); cy = 1 - Double(f.boundingBox.midY); kind = 0
+        } else {
+            let sal = VNGenerateAttentionBasedSaliencyImageRequest()
+            try? h.perform([sal])
+            if let o = (sal.results?.first as? VNSaliencyImageObservation)?.salientObjects, !o.isEmpty {
+                // центр всех заметных объектов, взвешенный по площади и уверенности
+                var sx = 0.0, sy = 0.0, sw = 0.0
+                for b in o { let w = Double(b.boundingBox.width * b.boundingBox.height) * Double(b.confidence) + 1e-6; sx += Double(b.boundingBox.midX) * w; sy += Double(b.boundingBox.midY) * w; sw += w }
+                cx = sx / sw; cy = 1 - sy / sw; kind = 1
+            }
+        }
+        ts.append(t); xs.append(cx); ys.append(cy); ks.append(kind)
+    }
+    FileHandle.standardOutput.write(try! JSONSerialization.data(withJSONObject: ["t": ts, "x": xs, "y": ys, "k": ks] as [String: Any]))
+    exit(0)
+}
+
+// jcenc --gen-image "<запрос>" --style animation|illustration|sketch --out <файл.png>: картинка на этом Mac (Image Playground).
+if let prompt = opts["gen-image"] {
+    let outPath = opt("out")
+    guard #available(macOS 15.4, *) else { fail("генерация картинок нужна macOS 15.4 или новее") }
+    let sem = DispatchSemaphore(value: 0)
+    var err: String?
+    Task {
+        do {
+            let creator = try await ImageCreator()
+            let want = opts["style"] ?? "illustration"
+            let style: ImagePlaygroundStyle = want == "animation" ? .animation : want == "sketch" ? .sketch : .illustration
+            let use = creator.availableStyles.contains(style) ? style : (creator.availableStyles.first ?? style)
+            var made: CGImage?
+            for try await img in creator.images(for: [.text(prompt)], style: use, limit: 1) { made = img.cgImage; break }
+            guard let made else { throw NSError(domain: "jc", code: 1, userInfo: [NSLocalizedDescriptionKey: "картинка не получилась"]) }
+            let rep = NSBitmapImageRep(cgImage: made)
+            try rep.representation(using: .png, properties: [:])!.write(to: URL(fileURLWithPath: outPath))
+        } catch { err = error.localizedDescription }
+        sem.signal()
+    }
+    sem.wait()
+    if let err { fail("Image Playground: \(err) (нужен Apple Intelligence в Системных настройках)") }
+    print("done"); exit(0)
+}
+
+// jcenc --gen-text "<о чём реклама>": заголовок, подзаголовок и призыв для баннера (Apple Foundation Models, на устройстве).
+// stdout: JSON {"title":…, "subtitle":…, "cta":…}
+if let about = opts["gen-text"] {
+    guard #available(macOS 26, *) else { fail("генерация текста нужна macOS 26 или новее") }
+    let sem = DispatchSemaphore(value: 0)
+    var out: String?
+    var err: String?
+    Task {
+        do {
+            guard case .available = SystemLanguageModel.default.availability else { throw NSError(domain: "jc", code: 1, userInfo: [NSLocalizedDescriptionKey: "языковая модель Apple недоступна (включите Apple Intelligence)"]) }
+            let session = LanguageModelSession(instructions: "Ты пишешь короткие рекламные баннеры для вертикальных видео на русском языке. Отвечай строго тремя строками без кавычек и пояснений: 1) заголовок до 5 слов, 2) подзаголовок до 10 слов, 3) призыв к действию до 3 слов.")
+            let r = try await session.respond(to: "Реклама: \(about)")
+            out = r.content
+        } catch { err = error.localizedDescription }
+        sem.signal()
+    }
+    sem.wait()
+    if let err { fail(err) }
+    let lines = (out ?? "").split(separator: "\n").map { $0.trimmingCharacters(in: .whitespaces).replacingOccurrences(of: #"^\d[\).:]\s*"#, with: "", options: .regularExpression).trimmingCharacters(in: CharacterSet(charactersIn: "\"«»*")) }.filter { !$0.isEmpty }
+    let json: [String: String] = ["title": lines.first ?? about, "subtitle": lines.count > 1 ? lines[1] : "", "cta": lines.count > 2 ? lines[2] : "Подробнее"]
+    FileHandle.standardOutput.write(try! JSONSerialization.data(withJSONObject: json))
+    exit(0)
+}
+
+// ---------------------------------------------------------------- публикация (YouTube, TikTok)
+// Учётные данные — в файле --store (папка программы, права 600): ключ приложения и токен обновления.
+
+func httpSync(_ req: URLRequest, body: Data? = nil) -> (Int, Data, [AnyHashable: Any]) {
+    let sem = DispatchSemaphore(value: 0)
+    var code = 0, data = Data(), headers: [AnyHashable: Any] = [:]
+    var r = req
+    if let body { r.httpBody = body }
+    URLSession.shared.dataTask(with: r) { d, resp, e in
+        if let h = resp as? HTTPURLResponse { code = h.statusCode; headers = h.allHeaderFields }
+        data = d ?? (e?.localizedDescription.data(using: .utf8) ?? Data())
+        sem.signal()
+    }.resume()
+    sem.wait()
+    return (code, data, headers)
+}
+func formBody(_ f: [String: String]) -> Data {
+    var cs = CharacterSet.alphanumerics; cs.insert(charactersIn: "-._~")
+    return f.map { "\($0.key)=\($0.value.addingPercentEncoding(withAllowedCharacters: cs) ?? "")" }.joined(separator: "&").data(using: .utf8)!
+}
+func jsonObj(_ d: Data) -> [String: Any] { (try? JSONSerialization.jsonObject(with: d)) as? [String: Any] ?? [:] }
+func loadStore(_ path: String) -> [String: [String: String]] {
+    guard let d = FileManager.default.contents(atPath: path), let o = try? JSONSerialization.jsonObject(with: d) as? [String: [String: String]] else { return [:] }
+    return o
+}
+func saveStore(_ path: String, _ s: [String: [String: String]]) {
+    let d = try! JSONSerialization.data(withJSONObject: s, options: .prettyPrinted)
+    FileManager.default.createFile(atPath: path, contents: d, attributes: [.posixPermissions: 0o600])
+}
+func b64url(_ d: Data) -> String { d.base64EncodedString().replacingOccurrences(of: "+", with: "-").replacingOccurrences(of: "/", with: "_").replacingOccurrences(of: "=", with: "") }
+func randomToken(_ n: Int) -> String { var b = [UInt8](repeating: 0, count: n); _ = SecRandomCopyBytes(kSecRandomDefault, n, &b); return b64url(Data(b)) }
+
+/// Ждать один запрос браузера на 127.0.0.1:port и вернуть параметры адреса (code, state, error).
+func waitRedirect(port: UInt16, timeout: Int = 300) -> [String: String] {
+    let fd = socket(AF_INET, SOCK_STREAM, 0)
+    var yes: Int32 = 1
+    setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &yes, socklen_t(MemoryLayout<Int32>.size))
+    var addr = sockaddr_in(sin_len: UInt8(MemoryLayout<sockaddr_in>.size), sin_family: sa_family_t(AF_INET), sin_port: port.bigEndian, sin_addr: in_addr(s_addr: inet_addr("127.0.0.1")), sin_zero: (0, 0, 0, 0, 0, 0, 0, 0))
+    let ok = withUnsafePointer(to: &addr) { $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { bind(fd, $0, socklen_t(MemoryLayout<sockaddr_in>.size)) } }
+    guard ok == 0, listen(fd, 4) == 0 else { fail("порт \(port) занят — закройте программу, которая его использует") }
+    var tv = timeval(tv_sec: timeout, tv_usec: 0)
+    setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, socklen_t(MemoryLayout<timeval>.size))
+    while true {
+        let c = accept(fd, nil, nil)
+        if c < 0 { close(fd); fail("вход не завершён за \(timeout / 60) мин") }
+        var buf = [UInt8](repeating: 0, count: 8192)
+        let n = read(c, &buf, buf.count)
+        let reqLine = String(decoding: buf.prefix(max(0, n)), as: UTF8.self).split(separator: "\r\n").first ?? ""
+        let path = reqLine.split(separator: " ").dropFirst().first.map(String.init) ?? ""
+        var q: [String: String] = [:]
+        if let comps = URLComponents(string: "http://x" + path) { for it in comps.queryItems ?? [] { q[it.name] = it.value ?? "" } }
+        let html = q["code"] != nil ? "<h2>Готово</h2><p>Вход выполнен. Вернитесь в JurasCodec — это окно можно закрыть.</p>" : "<h2>Вход не выполнен</h2><p>\(q["error_description"] ?? q["error"] ?? "")</p>"
+        let body = "<!doctype html><meta charset=utf-8><body style='font:16px -apple-system;padding:40px'>\(html)</body>"
+        let resp = "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: \(body.utf8.count)\r\nConnection: close\r\n\r\n" + body
+        _ = resp.withCString { write(c, $0, strlen($0)) }
+        close(c)
+        if q["code"] != nil || q["error"] != nil { close(fd); return q }
+    }
+}
+
+let YT_PORT: UInt16 = 53681, TT_PORT: UInt16 = 53682
+func redirectURI(_ provider: String) -> String { provider == "tiktok" ? "http://localhost:\(TT_PORT)/callback/" : "http://127.0.0.1:\(YT_PORT)" }
+
+// jcenc --oauth youtube|tiktok --client-id … --client-secret … --store <файл>: вход через браузер, токен — в файл.
+if let provider = opts["oauth"] {
+    let store = opt("store"), cid = opt("client-id"), secret = opts["client-secret"] ?? ""
+    let verifier = randomToken(48), state = randomToken(16)
+    let digest = Data(SHA256.hash(data: verifier.data(using: .utf8)!))
+    var authURL: URLComponents
+    if provider == "tiktok" {
+        authURL = URLComponents(string: "https://www.tiktok.com/v2/auth/authorize/")!
+        authURL.queryItems = [.init(name: "client_key", value: cid), .init(name: "scope", value: "user.info.basic,video.upload"), .init(name: "response_type", value: "code"),
+                              .init(name: "redirect_uri", value: redirectURI(provider)), .init(name: "state", value: state),
+                              // у TikTok для настольных программ — SHA-256 в шестнадцатеричном виде
+                              .init(name: "code_challenge", value: digest.map { String(format: "%02x", $0) }.joined()), .init(name: "code_challenge_method", value: "S256")]
+    } else {
+        authURL = URLComponents(string: "https://accounts.google.com/o/oauth2/v2/auth")!
+        authURL.queryItems = [.init(name: "client_id", value: cid), .init(name: "redirect_uri", value: redirectURI(provider)), .init(name: "response_type", value: "code"),
+                              .init(name: "scope", value: "https://www.googleapis.com/auth/youtube.upload https://www.googleapis.com/auth/youtube.readonly"),
+                              .init(name: "code_challenge", value: b64url(digest)), .init(name: "code_challenge_method", value: "S256"),
+                              .init(name: "access_type", value: "offline"), .init(name: "prompt", value: "consent"), .init(name: "state", value: state)]
+    }
+    NSWorkspace.shared.open(authURL.url!)
+    print("opened"); fflush(stdout)
+    let q = waitRedirect(port: provider == "tiktok" ? TT_PORT : YT_PORT)
+    guard q["state"] == state, let code = q["code"] else { fail("вход отменён: \(q["error_description"] ?? q["error"] ?? "неверный ответ")") }
+    var tok: URLRequest
+    var form: [String: String]
+    if provider == "tiktok" {
+        tok = URLRequest(url: URL(string: "https://open.tiktokapis.com/v2/oauth/token/")!)
+        form = ["client_key": cid, "client_secret": secret, "code": code, "grant_type": "authorization_code", "redirect_uri": redirectURI(provider), "code_verifier": verifier]
+    } else {
+        tok = URLRequest(url: URL(string: "https://oauth2.googleapis.com/token")!)
+        form = ["client_id": cid, "client_secret": secret, "code": code, "grant_type": "authorization_code", "redirect_uri": redirectURI(provider), "code_verifier": verifier]
+    }
+    tok.httpMethod = "POST"
+    tok.setValue("application/x-www-form-urlencoded", forHTTPHeaderField: "Content-Type")
+    let (st, data, _) = httpSync(tok, body: formBody(form))
+    let j = jsonObj(data)
+    guard st == 200, let refresh = j["refresh_token"] as? String else { fail("токен не получен (\(st)): \(String(decoding: data, as: UTF8.self).prefix(300))") }
+    var all = loadStore(store)
+    all[provider] = ["client": cid, "secret": secret, "refresh": refresh]
+    saveStore(store, all)
+    var name = ""
+    if provider == "youtube", let access = j["access_token"] as? String {
+        var r = URLRequest(url: URL(string: "https://www.googleapis.com/youtube/v3/channels?part=snippet&mine=true")!)
+        r.setValue("Bearer \(access)", forHTTPHeaderField: "Authorization")
+        let (_, d, _) = httpSync(r)
+        name = (((jsonObj(d)["items"] as? [[String: Any]])?.first?["snippet"] as? [String: Any])?["title"] as? String) ?? ""
+    }
+    if provider == "tiktok", let access = j["access_token"] as? String {
+        var r = URLRequest(url: URL(string: "https://open.tiktokapis.com/v2/user/info/?fields=display_name")!)
+        r.setValue("Bearer \(access)", forHTTPHeaderField: "Authorization")
+        let (_, d, _) = httpSync(r)
+        name = ((jsonObj(d)["data"] as? [String: Any])?["user"] as? [String: Any])?["display_name"] as? String ?? ""
+    }
+    all[provider]?["name"] = name
+    saveStore(store, all)
+    FileHandle.standardOutput.write(try! JSONSerialization.data(withJSONObject: ["ok": true, "name": name]))
+    exit(0)
+}
+
+/// Свежий токен доступа по токену обновления.
+func accessToken(_ provider: String, _ store: String) -> String {
+    var all = loadStore(store)
+    guard let a = all[provider], let refresh = a["refresh"] else { fail("сначала войдите в аккаунт \(provider == "tiktok" ? "TikTok" : "YouTube")") }
+    var r = URLRequest(url: URL(string: provider == "tiktok" ? "https://open.tiktokapis.com/v2/oauth/token/" : "https://oauth2.googleapis.com/token")!)
+    r.httpMethod = "POST"
+    r.setValue("application/x-www-form-urlencoded", forHTTPHeaderField: "Content-Type")
+    let form = provider == "tiktok"
+        ? ["client_key": a["client"] ?? "", "client_secret": a["secret"] ?? "", "grant_type": "refresh_token", "refresh_token": refresh]
+        : ["client_id": a["client"] ?? "", "client_secret": a["secret"] ?? "", "grant_type": "refresh_token", "refresh_token": refresh]
+    let (st, data, _) = httpSync(r, body: formBody(form))
+    let j = jsonObj(data)
+    guard st == 200, let access = j["access_token"] as? String else { fail("вход устарел — войдите в аккаунт заново (\(st))") }
+    // TikTok выдаёт новый токен обновления при каждом обновлении
+    if let nr = j["refresh_token"] as? String { all[provider]?["refresh"] = nr; saveStore(store, all) }
+    return access
+}
+
+// jcenc --upload youtube|tiktok --file <mp4> --store <файл> [--title … --desc … --tags a,b --privacy unlisted]
+// stdout: «progress 0.42»…, затем JSON {"id": …, "url": …}
+if let provider = opts["upload"] {
+    let store = opt("store"), path = opt("file")
+    guard let fh = FileHandle(forReadingAtPath: path), let size = (try? FileManager.default.attributesOfItem(atPath: path)[.size] as? Int) ?? nil, size > 0 else { fail("файл ролика не найден") }
+    let access = accessToken(provider, store)
+    func chunk(_ off: Int, _ len: Int) -> Data { try! fh.seek(toOffset: UInt64(off)); return fh.readData(ofLength: len) }
+    if provider == "youtube" {
+        var meta: [String: Any] = ["snippet": ["title": String((opts["title"] ?? "Shorts").prefix(100)), "description": opts["desc"] ?? "", "categoryId": "22",
+                                                "tags": (opts["tags"] ?? "").split(separator: ",").map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }],
+                                   "status": ["privacyStatus": opts["privacy"] ?? "unlisted", "selfDeclaredMadeForKids": false]]
+        if opts["paid"] == "1" { meta["paidProductPlacementDetails"] = ["hasPaidProductPlacement": true] }
+        var r = URLRequest(url: URL(string: "https://www.googleapis.com/upload/youtube/v3/videos?uploadType=resumable&part=snippet,status,paidProductPlacementDetails")!)
+        r.httpMethod = "POST"
+        r.setValue("Bearer \(access)", forHTTPHeaderField: "Authorization")
+        r.setValue("application/json; charset=UTF-8", forHTTPHeaderField: "Content-Type")
+        r.setValue(String(size), forHTTPHeaderField: "X-Upload-Content-Length")
+        r.setValue("video/mp4", forHTTPHeaderField: "X-Upload-Content-Type")
+        let (st, d, h) = httpSync(r, body: try! JSONSerialization.data(withJSONObject: meta))
+        guard st == 200, let loc = (h["Location"] ?? h["location"]) as? String, let up = URL(string: loc) else { fail("YouTube отказал (\(st)): \(String(decoding: d, as: UTF8.self).prefix(400))") }
+        let part = 8 * 1024 * 1024
+        var off = 0
+        var result: [String: Any] = [:]
+        while off < size {
+            let n = min(part, size - off)
+            var p = URLRequest(url: up)
+            p.httpMethod = "PUT"
+            p.setValue("Bearer \(access)", forHTTPHeaderField: "Authorization")
+            p.setValue("bytes \(off)-\(off + n - 1)/\(size)", forHTTPHeaderField: "Content-Range")
+            var tries = 0
+            var (st2, d2, _) = httpSync(p, body: chunk(off, n))
+            while (st2 >= 500 || st2 == 0) && tries < 4 { tries += 1; sleep(UInt32(2 * tries)); (st2, d2, _) = httpSync(p, body: chunk(off, n)) }
+            if st2 == 308 { off += n } else if st2 == 200 || st2 == 201 { off = size; result = jsonObj(d2) } else { fail("загрузка прервана (\(st2)): \(String(decoding: d2, as: UTF8.self).prefix(300))") }
+            print("progress \(String(format: "%.3f", Double(off) / Double(size)))"); fflush(stdout)
+        }
+        let id = result["id"] as? String ?? ""
+        FileHandle.standardOutput.write(try! JSONSerialization.data(withJSONObject: ["id": id, "url": "https://youtube.com/shorts/\(id)"]))
+        exit(0)
+    } else {
+        // TikTok: загрузка в черновики (входящие приложения), публикуете вы сами в приложении TikTok
+        let minChunk = 5 * 1024 * 1024, maxChunk = 64 * 1024 * 1024
+        let chunkSize = size <= maxChunk ? size : 10 * 1024 * 1024
+        let count = size <= maxChunk ? 1 : size / chunkSize
+        _ = minChunk
+        var r = URLRequest(url: URL(string: "https://open.tiktokapis.com/v2/post/publish/inbox/video/init/")!)
+        r.httpMethod = "POST"
+        r.setValue("Bearer \(access)", forHTTPHeaderField: "Authorization")
+        r.setValue("application/json; charset=UTF-8", forHTTPHeaderField: "Content-Type")
+        let body: [String: Any] = ["source_info": ["source": "FILE_UPLOAD", "video_size": size, "chunk_size": chunkSize, "total_chunk_count": count]]
+        let (st, d, _) = httpSync(r, body: try! JSONSerialization.data(withJSONObject: body))
+        let j = (jsonObj(d)["data"] as? [String: Any]) ?? [:]
+        guard st == 200, let upload = j["upload_url"] as? String, let up = URL(string: upload) else { fail("TikTok отказал (\(st)): \(String(decoding: d, as: UTF8.self).prefix(400))") }
+        for i in 0..<count {
+            let off = i * chunkSize
+            let n = i == count - 1 ? size - off : chunkSize
+            var p = URLRequest(url: up)
+            p.httpMethod = "PUT"
+            p.setValue("video/mp4", forHTTPHeaderField: "Content-Type")
+            p.setValue("bytes \(off)-\(off + n - 1)/\(size)", forHTTPHeaderField: "Content-Range")
+            let (st2, d2, _) = httpSync(p, body: chunk(off, n))
+            guard st2 == 201 || st2 == 206 || st2 == 200 else { fail("загрузка в TikTok прервана (\(st2)): \(String(decoding: d2, as: UTF8.self).prefix(300))") }
+            print("progress \(String(format: "%.3f", Double(off + n) / Double(size)))"); fflush(stdout)
+        }
+        FileHandle.standardOutput.write(try! JSONSerialization.data(withJSONObject: ["id": j["publish_id"] as? String ?? "", "url": ""]))
+        exit(0)
+    }
 }
 
 // ---------------------------------------------------------------- распознавание речи (субтитры)

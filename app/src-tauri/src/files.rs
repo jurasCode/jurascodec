@@ -84,7 +84,7 @@ pub fn locate_files(items: Vec<FileHint>) -> Vec<Option<String>> {
 }
 
 /// Папка данных программы: ~/Library/Application Support/app.jurascodec.editor
-fn data_file(app: &tauri::AppHandle, name: &str) -> Result<PathBuf, String> {
+pub(crate) fn data_file(app: &tauri::AppHandle, name: &str) -> Result<PathBuf, String> {
     use tauri::Manager;
     if name.contains('/') || name.contains("..") {
         return Err("недопустимое имя файла".into());

@@ -488,6 +488,20 @@ export async function runSelfTest(dir: string) {
         const restored = useEditor.getState().doc === before
         step(`Студия Shorts: ${p1[0]}×${p1[1]} (${r1.frames} кадров) и ${p2[0]}×${p2[1]} (${r2.frames}), за ${((performance.now() - ts) / 1000).toFixed(1)} с, проект возвращён: ${restored}`)
         if (p1[0] !== 1080 || p1[1] !== 1920 || p2[1] !== 1920 || r1.frames !== 60 || !restored) throw new Error('Студия Shorts рендерит неверно')
+        // этапы 2–5: авто-кадр, субтитры из речи ролика, баннер со стоп-кадром (ролик удлиняется), подсказка фрагментов
+        if (spk) pm2(spk, 0)
+        const end = Math.min(4, (await import('@/store/editor')).projectEnd())
+        const c3base = { ...sh.newShort(0, end, 3), name: 'Полный' }
+        const tt = performance.now()
+        const track = await sh.analyzeTrack(c3base)
+        const msT = performance.now() - tt
+        const tr = await sh.transcribeShort(c3base, new AbortController().signal).catch((e) => ({ phrases: [], text: String(e) }))
+        const c3 = { ...c3base, track, subs: tr.phrases, subStyle: 'yellow' as const, banner: { ...sh.newBanner(c3base), at: 1, dur: 1, title: 'Скидка 30%', subtitle: 'только сегодня', cta: 'Ссылка в описании', paid: true } }
+        const d3 = sh.shortDoc(useEditor.getState().doc, c3, 1280, 720)
+        const r3 = await sh.renderShort(c3, `${dir}/selftest-short3.mp4`, 'medium', () => {}, new AbortController().signal)
+        const fr = sh.pickFragments([...Array(300)].map((_, i) => (i % 100 < 8 ? 0.001 : 0.3)), 0.1, 30, 3)
+        step(`Студия Shorts 2–5: авто-кадр ${track.length} ключей за ${(msT / 1000).toFixed(1)} с, субтитры «${tr.text}» (${tr.phrases.length} фраз), событий в ролике ${d3.events.length}, кадров ${r3.frames} (ждём ${Math.round(sh.shortLength(c3) * 30)}), фрагменты ${JSON.stringify(fr.map((f) => [+f.start.toFixed(1), +f.end.toFixed(1)]))}`)
+        if (Math.abs(r3.frames - Math.round(sh.shortLength(c3) * 30)) > 1 || !d3.events.some((e) => e.rate === 1e-4) || (spk && !tr.phrases.length) || !fr.length) throw new Error('Студия Shorts 2–5 работает неверно')
       }
       // окно цветокоррекции: пресеты заменяют друг друга, а не накладываются
       {

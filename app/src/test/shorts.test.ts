@@ -1,0 +1,47 @@
+import { describe, expect, it } from 'vitest'
+import { focusFor, newShort, pickFragments, shortDoc, shortLength, smoothPath, subItems } from '@/lib/shorts'
+
+describe('Студия Shorts', () => {
+  it('авто-кадр: дрожание сглаживается, склейка — сразу', () => {
+    const pts = [...Array(30)].map((_, i) => ({ t: i / 6, x: 0.3 + (i % 2 ? 0.02 : -0.02) }))
+    pts.push(...[...Array(12)].map((_, i) => ({ t: 7 + i / 6, x: 0.8 })))
+    const k = smoothPath(pts)
+    const early = k.filter((p) => p.t < 4.9)
+    expect(Math.max(...early.map((p) => p.x)) - Math.min(...early.map((p) => p.x))).toBeLessThan(0.03)
+    expect(k[k.length - 1].x).toBeCloseTo(0.8, 2)
+  })
+  it('фокус по точке в кадре', () => {
+    expect(focusFor(0.5, 3, 1)).toBe(0)
+    expect(focusFor(1, 3, 1)).toBe(1)
+    expect(focusFor(0.6, 3, 1)).toBeCloseTo(0.3)
+  })
+  it('фрагменты режутся в паузах и не пересекаются', () => {
+    const env = [...Array(600)].map((_, i) => (i % 150 < 6 ? 0.001 : 0.2 + 0.1 * Math.sin(i)))
+    const fr = pickFragments(env, 0.1, 60, 5)
+    expect(fr.length).toBeGreaterThan(0)
+    for (const f of fr) {
+      expect(f.end - f.start).toBeGreaterThanOrEqual(20)
+      expect(f.end - f.start).toBeLessThanOrEqual(60)
+    }
+    for (let i = 1; i < fr.length; i++) expect(fr[i].start).toBeGreaterThanOrEqual(fr[i - 1].end)
+  })
+  it('стоп-кадр баннера удлиняет ролик, субтитры сдвигаются', () => {
+    const c = { ...newShort(10, 20, 1), subs: [{ start: 6, end: 7, text: 'после' }], banner: { at: 5, dur: 2, freeze: true, title: 'A', subtitle: '', cta: '', paid: false } }
+    expect(shortLength(c)).toBe(12)
+    const d = shortDoc({ tracks: [], events: [], markers: [], regions: [] }, c, 1920, 1080)
+    const sub = d.events.find((e) => e.trackId === '__ssub')!
+    expect(sub.start).toBe(8)
+    const vid = d.events.filter((e) => e.trackId === '__sv1')
+    expect(vid.map((e) => [e.start, e.length, e.offset])).toEqual([
+      [0, 5, 10],
+      [5, 2, 15],
+      [7, 5, 15],
+    ])
+  })
+  it('«Крупно по слову» делит фразу на слова', () => {
+    const c = { ...newShort(0, 5, 1), subStyle: 'word' as const, subs: [{ start: 0, end: 2, text: 'раз два,' }] }
+    const w = subItems(c)
+    expect(w.map((x) => x.text)).toEqual(['раз', 'два'])
+    expect(w[1].end).toBeCloseTo(2)
+  })
+})
