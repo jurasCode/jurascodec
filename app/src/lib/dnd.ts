@@ -21,6 +21,7 @@ export const FX_LIST: { type: FxType; label: string }[] = [
   { type: 'curves', label: 'Кривые' },
   { type: 'lut', label: 'LUT (.cube)' },
   { type: 'wheels', label: 'Цветовые колёса' },
+  { type: 'grade', label: 'Цветокоррекция (профи)' },
 ]
 
 export const FX_RANGE: Record<FxType, [number, number, number]> = {
@@ -37,6 +38,7 @@ export const FX_RANGE: Record<FxType, [number, number, number]> = {
   curves: [0, 1, 0.01],
   lut: [0, 1, 0.01],
   wheels: [0, 1, 0.01],
+  grade: [0, 1, 0.01],
 }
 
 /** Параметры составных эффектов: ключ, подпись, мин, макс, шаг, по умолчанию. Цвет — строка '#rrggbb'. */
@@ -82,7 +84,7 @@ export const fxParam = (f: { type: FxType; params?: Record<string, number | stri
   f.params?.[k] ?? FX_PARAMS[f.type]?.find((p) => p.k === k)?.def ?? 0
 
 /** Эффекты, которые считаются только попиксельно (нет аналога в CSS filter). */
-export const PIXEL_ONLY_FX: FxType[] = ['color', 'chromakey', 'curves', 'lut', 'wheels']
+export const PIXEL_ONLY_FX: FxType[] = ['color', 'chromakey', 'curves', 'lut', 'wheels', 'grade']
 
 export const fxLabel = (t: FxType) => FX_LIST.find((f) => f.type === t)?.label ?? t
 

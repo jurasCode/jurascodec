@@ -225,3 +225,21 @@ pub fn stills_dir(app: tauri::AppHandle, project_path: Option<String>) -> Result
     std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
     Ok(dir.to_string_lossy().to_string())
 }
+
+/// Таблица грейда (.cube) для кодировщика: пишется в кэш программы один раз на набор настроек.
+#[tauri::command]
+pub fn grade_cube(app: tauri::AppHandle, name: String, text: String) -> Result<String, String> {
+    use tauri::Manager;
+    if name.contains('/') || name.contains("..") {
+        return Err("недопустимое имя файла".into());
+    }
+    let dir = app.path().app_cache_dir().map_err(|e| e.to_string())?.join("grades");
+    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    let p = dir.join(&name);
+    if !p.is_file() {
+        let tmp = p.with_extension("tmp");
+        std::fs::write(&tmp, text).map_err(|e| e.to_string())?;
+        std::fs::rename(&tmp, &p).map_err(|e| e.to_string())?;
+    }
+    Ok(p.to_string_lossy().to_string())
+}

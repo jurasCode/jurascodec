@@ -29,6 +29,8 @@ export interface Settings {
   proxyMode: 'auto' | 'always' | 'never'
   /** эффекты превью на видеокарте (WebGL2) */
   gpuPreview: boolean
+  /** свои пресеты цветокоррекции */
+  gradePresets: { name: string; p: Record<string, number | string> }[]
   /** свои пресеты рендера */
   renderPresets: RenderPreset[]
 }
@@ -49,6 +51,7 @@ const DEFAULTS: Settings = {
   fileAutosaveMinutes: 5,
   proxyMode: 'auto',
   gpuPreview: true,
+  gradePresets: [],
   renderPresets: [],
 }
 

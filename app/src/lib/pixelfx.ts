@@ -5,6 +5,7 @@
 import type { Fx } from '@/store/types'
 import { fxParam } from '@/lib/dnd'
 import { curvesTables, lutFor, lutSample, parseCurves, wheelsTables, type Lut3D } from '@/lib/curves'
+import { applyGradeData, gradeVirtualPath } from '@/lib/grade'
 
 type M = number[] // 12 элементов: 3 строки × (r, g, b, смещение)
 
@@ -205,6 +206,9 @@ function applyTables(d: Uint8ClampedArray, t: Uint8Array[]) {
 
 /** Превью в окне: LUT берётся из заранее сведённой таблицы 64³ одним обращением (рендер считает точно). */
 let previewMode = false
+/** «До»: грейд временно не применяется (сравнение в окне цветокоррекции). */
+let gradeBypass = false
+export const setGradeBypass = (v: boolean) => (gradeBypass = v)
 export const setPreviewMode = (v: boolean) => (previewMode = v)
 const baked = new WeakMap<Lut3D, Uint8Array>()
 function bakedLut(l: Lut3D) {
@@ -277,6 +281,11 @@ export function applyFxPixels(canvas: HTMLCanvasElement | OffscreenCanvas, fx: F
     if (f.type === 'blur') {
       flush()
       blur(img, f.amount * scale)
+      continue
+    }
+    if (f.type === 'grade') {
+      flush()
+      if (!gradeBypass) applyGradeData(img.data, f, lutSample)
       continue
     }
     if (f.type === 'color' || f.type === 'chromakey' || f.type === 'curves' || f.type === 'lut' || f.type === 'wheels') {
@@ -357,6 +366,11 @@ export function nativeOps(fx: Fx[], scale: number): NativeOp[] | null {
       flush()
       const t = curvesTables(parseCurves(fxParam(f, 'pts')), Math.max(0, Math.min(1, f.amount)))
       out.push({ k: 'lut', r: [...t[0]], g: [...t[1]], b: [...t[2]] })
+      continue
+    }
+    if (f.type === 'grade') {
+      flush()
+      if (!gradeBypass) out.push({ k: 'lut3d', path: gradeVirtualPath(f), m: [1] })
       continue
     }
     if (f.type === 'lut') {

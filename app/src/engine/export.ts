@@ -25,6 +25,7 @@ import { nativeOps, type NativeOp } from '@/lib/pixelfx'
 import { fxListAt, hasFxKeys } from '@/lib/fxkeys'
 import { titleAnimProgress } from '@/lib/titles'
 import { ensureLut, missingLuts } from '@/lib/curves'
+import { gradeFilePath, prepareGradeFiles } from '@/lib/grade'
 import { effectiveFades, fadeProgress } from '@/lib/fades'
 import { flatDoc } from '@/lib/flatten'
 import { buildChain, chainLatency, effectTail, ensureWorklet } from '@/lib/audiofx'
@@ -615,8 +616,12 @@ export async function planDirect(start: number, total: number, fps: number, W: n
   const opsCache = new Map<string, NativeOp[] | null>()
   /** Операции эффектов события в момент t: без ключей — одни на всё событие, с ключами — свои в каждом кадре. */
   const opsOf = (e: TLEvent, t = e.start) => {
-    if (hasFxKeys(e.fx)) return nativeOps(fxListAt(e.fx, t - e.start), W / s.project.width)
-    if (!opsCache.has(e.id)) opsCache.set(e.id, e.fx.length ? nativeOps(e.fx, W / s.project.width) : [])
+    if (hasFxKeys(e.fx)) {
+      // анимированный грейд — своя таблица в каждом кадре: такой клип собирается в окне
+      if (e.fx.some((f) => f.type === 'grade')) return null
+      return gradeFiles(nativeOps(fxListAt(e.fx, t - e.start), W / s.project.width))
+    }
+    if (!opsCache.has(e.id)) opsCache.set(e.id, e.fx.length ? gradeFiles(nativeOps(e.fx, W / s.project.width)) : [])
     return opsCache.get(e.id)!
   }
   /** Как кадр исходника ложится в кадр проекта: та же цепочка, что у drawContent (движение дорожки, Pan/Crop, вписывание, обрезка). */
@@ -798,7 +803,22 @@ function segMessage(seg: DirectSeg, k: number, n: number, fps: number) {
 }
 
 /** Перед рендером: все LUT проекта на месте — иначе ролик молча вышел бы без цветокоррекции. */
+/** Таблицы грейда: виртуальный путь → файл .cube для кодировщика; нет файла — клип идёт обычным путём. */
+function gradeFiles(ops: NativeOp[] | null): NativeOp[] | null {
+  if (!ops) return ops
+  const out: NativeOp[] = []
+  for (const op of ops) {
+    if (op.k === 'lut3d' && op.path.startsWith('grade:')) {
+      const p = gradeFilePath(op.path)
+      if (!p) return null
+      out.push({ ...op, path: p })
+    } else out.push(op)
+  }
+  return out
+}
+
 async function checkLuts() {
+  await prepareGradeFiles(flatDoc(useEditor.getState().doc).events)
   const bad = await missingLuts(useEditor.getState().doc)
   if (bad.length) throw new Error(`не найдены файлы LUT: ${bad.map((p) => p.split('/').pop()).join(', ')} — выберите их заново в эффекте «LUT (.cube)»`)
 }

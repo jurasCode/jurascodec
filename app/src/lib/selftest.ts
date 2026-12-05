@@ -226,7 +226,8 @@ export async function runSelfTest(dir: string) {
       uev([title.id], (e) => ({ ...e, length: 6, fadeIn: 0.5 }), 'фейд')
       // обработка нижнего видео: цветокоррекция + яркость, наезд камеры (Pan/Crop), появление + обрезка + размытие
       const clips = useEditor.getState().doc.events.filter((e) => e.mediaId === sid && e.kind === 'video').sort((x, y) => x.start - y.start)
-      uev([clips[1].id], (e) => ({ ...e, fx: [{ id: 'c', type: 'color', amount: 1, params: { exposure: 0.4, temperature: 0.3, saturation: 1.4, contrast: 1.1 } }, { id: 'b', type: 'brightness', amount: 1.1 }] }), 'цвет')
+      const curves0 = JSON.stringify({ m: [[0, 0], [0.25, 0.21], [0.75, 0.8], [1, 1]] })
+      uev([clips[1].id], (e) => ({ ...e, fx: [{ id: 'c', type: 'color', amount: 1, params: { exposure: 0.4, temperature: 0.3, saturation: 1.4, contrast: 1.1 } }, { id: 'b', type: 'brightness', amount: 1.1 }, { id: 'gr', type: 'grade', amount: 0.9, params: { liftX: -0.42, liftY: -0.15, gainX: 0.25, gainY: 0.16, contrast: 1.1, vib: 0.15, matte: 0.03, pts: curves0 } }] as import('@/store/types').Fx[] }), 'цвет')
       uev([clips[2].id], (e) => ({ ...e, panCrop: [{ t: 0, x: 0, y: 0, scale: 1, rotation: 0 }, { t: 3, x: 0.1, y: -0.05, scale: 1.5, rotation: 3 }] }), 'наезд')
       uev([clips[3].id], (e) => ({ ...e, fadeIn: 1, level: 0.85, fx: [{ id: 'bl', type: 'blur', amount: 3 }], panCrop: [{ t: 0, x: 0, y: 0, scale: 1, rotation: 0, cropL: 0.1, cropR: 0.1 }] }), 'появление')
       // кроссфейд: второй клип заходит на первый на 0,5 с; видео «с телефона» (поворот 90° в файле) в конце

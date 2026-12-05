@@ -199,6 +199,7 @@ export function AppMenuBar() {
         <MenubarTrigger className="px-2 py-0.5 text-xs">Вид</MenubarTrigger>
         <MenubarContent>
           <Item cmd="win.trimmer" />
+          <Item cmd="win.color" />
           <Item cmd="win.explorer" />
           <Item cmd="win.media" />
           <Item cmd="win.notes" />

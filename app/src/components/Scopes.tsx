@@ -4,8 +4,8 @@ import { player } from '@/engine/player'
 import { cn } from '@/lib/utils'
 import { useEditor } from '@/store/editor'
 
-type Mode = 'waveform' | 'parade' | 'histogram' | 'vector'
-const MODES: { id: Mode; label: string }[] = [
+export type Mode = 'waveform' | 'parade' | 'histogram' | 'vector'
+export const MODES: { id: Mode; label: string }[] = [
   { id: 'waveform', label: 'Яркость' },
   { id: 'parade', label: 'RGB-парад' },
   { id: 'histogram', label: 'Гистограмма' },
@@ -63,7 +63,7 @@ export function ScopesPanel({ onClose }: { onClose: () => void }) {
   )
 }
 
-function draw(c: HTMLCanvasElement, mode: Mode, d: Uint8ClampedArray, sw: number, sh: number) {
+export function draw(c: HTMLCanvasElement, mode: Mode, d: Uint8ClampedArray, sw: number, sh: number) {
   const ctx = c.getContext('2d')!
   ctx.fillStyle = '#0b0c0e'
   ctx.fillRect(0, 0, W, H)

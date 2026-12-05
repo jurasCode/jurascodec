@@ -144,11 +144,14 @@ const lastCheck = new Map<string, number>()
 let onLoaded: (() => void) | null = null
 export const setLutLoadedHandler = (f: () => void) => (onLoaded = f)
 
+/** Зарегистрировать готовую таблицу под виртуальным путём (грейд из окна цветокоррекции). */
+export const registerLut = (path: string, l: Lut3D) => void luts.set(path, l)
+
 /** LUT по пути файла: загружается в фоне при первом обращении; null — ещё не готов или не читается. */
 export function lutFor(path: string): Lut3D | null {
   const v = luts.get(path)
   if (v && v !== 'loading' && v !== 'error') return v
-  if (!v) void ensureLut(path)
+  if (!v && !path.startsWith('grade:')) void ensureLut(path)
   return null
 }
 

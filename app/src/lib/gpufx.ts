@@ -139,8 +139,12 @@ function resize(c: Ctx, w: number, h: number) {
   c.h = h
 }
 
-function cubeTex(c: Ctx, l: Lut3D): WebGLTexture {
-  let t = cubes.get(l)
+// таблица грейда меняется при каждом движении ползунка — для неё одна текстура, перезаписываемая на месте
+let gradeTex: WebGLTexture | null = null
+let gradeTexLut: Lut3D | null = null
+function cubeTex(c: Ctx, l: Lut3D, temp = false): WebGLTexture {
+  if (temp && gradeTex && gradeTexLut === l) return gradeTex
+  let t = temp ? undefined : cubes.get(l)
   if (t) return t
   const { gl } = c
   // таблица → RGB8 n³ (значения LUT уже в своём диапазоне; входные — 0..1)
@@ -156,14 +160,15 @@ function cubeTex(c: Ctx, l: Lut3D): WebGLTexture {
         data[i + 1] = Math.round(Math.min(1, Math.max(0, o[1])) * 255)
         data[i + 2] = Math.round(Math.min(1, Math.max(0, o[2])) * 255)
       }
-  t = gl.createTexture()!
+  t = temp ? (gradeTex ??= gl.createTexture()!) : gl.createTexture()!
   gl.bindTexture(gl.TEXTURE_3D, t)
   gl.pixelStorei(gl.UNPACK_ALIGNMENT, 1)
   gl.texImage3D(gl.TEXTURE_3D, 0, gl.RGB8, n, n, n, 0, gl.RGB, gl.UNSIGNED_BYTE, data)
   for (const k of [gl.TEXTURE_WRAP_S, gl.TEXTURE_WRAP_T, gl.TEXTURE_WRAP_R]) gl.texParameteri(gl.TEXTURE_3D, k, gl.CLAMP_TO_EDGE)
   gl.texParameteri(gl.TEXTURE_3D, gl.TEXTURE_MIN_FILTER, gl.LINEAR)
   gl.texParameteri(gl.TEXTURE_3D, gl.TEXTURE_MAG_FILTER, gl.LINEAR)
-  cubes.set(l, t)
+  if (temp) gradeTexLut = l
+  else cubes.set(l, t)
   return t
 }
 
@@ -231,7 +236,7 @@ export function applyFxGpu(canvas: HTMLCanvasElement, fx: Fx[], scale: number): 
           prog: 'lut3d',
           set: (p) => {
             gl.activeTexture(gl.TEXTURE2)
-            gl.bindTexture(gl.TEXTURE_3D, cubeTex(c, l))
+            gl.bindTexture(gl.TEXTURE_3D, cubeTex(c, l, op.path.startsWith('grade:')))
             gl.uniform1i(gl.getUniformLocation(p, 'cube'), 2)
             gl.uniform1f(gl.getUniformLocation(p, 'n'), l.n)
             gl.uniform1f(gl.getUniformLocation(p, 'mixv'), op.m[0])

@@ -52,6 +52,17 @@ export function FxChain({ e }: { e: TLEvent }) {
               onValueCommit={() => endGesture('Параметр эффекта')}
             />
             {FX_PARAMS[f.type] && <FxParams e={e} f={f} f0={f0} local={local} eps={eps} />}
+            {f.type === 'grade' && (
+              <button
+                className="mt-1 w-full rounded border px-2 py-1 text-[11px] hover:bg-accent"
+                onClick={() => {
+                  useEditor.setState({ selectedIds: [e.id] })
+                  void import('@/components/ColorPage').then((m) => m.useColorPage.setState({ open: true }))
+                }}
+              >
+                Открыть окно цветокоррекции (⌥G)
+              </button>
+            )}
             <FxKeyBar e={e} f={f0} local={local} eps={eps} />
           </div>
         )

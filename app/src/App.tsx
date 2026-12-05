@@ -16,6 +16,7 @@ import { EventFxPanel } from "@/components/FxChain"
 import { HistoryPanel } from "@/components/HistoryPanel"
 import { MarkerDialog } from "@/components/MarkerDialog"
 import { SpeedPanel } from "@/components/SpeedPanel"
+import { ColorPage } from "@/components/ColorPage"
 import { AudioFxPanel } from "@/components/AudioFxPanel"
 import { ExportDialog } from "@/components/ExportDialog"
 import { EventPropsDialog } from "@/components/EventPropsDialog"
@@ -104,6 +105,7 @@ export default function App() {
       <HistoryPanel />
       <MarkerDialog />
       <SpeedPanel />
+      <ColorPage />
       <AudioFxPanel />
       <ExportDialog />
       <EventPropsDialog />

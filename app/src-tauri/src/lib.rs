@@ -102,6 +102,7 @@ pub fn run() {
             updates::install_update,
             updates::restart_app,
             files::read_text,
+            files::grade_cube,
             files::stat_paths,
             files::find_files,
             files::take_pending_open,
