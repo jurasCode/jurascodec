@@ -3,9 +3,9 @@
 
 import { useEffect, useRef, useState } from 'react'
 import { toast } from 'sonner'
-import { Captions, ChevronDown, Copy, ExternalLink, FolderOpen, ImagePlus, Loader2, LogIn, LogOut, Megaphone, RefreshCw, Sparkles, Trash2, Upload } from 'lucide-react'
+import { Bot, Captions, ChevronDown, Copy, ExternalLink, FolderOpen, ImagePlus, Loader2, LogIn, LogOut, Megaphone, Mic, RefreshCw, Sparkles, Trash2, Upload, Volume2 } from 'lucide-react'
 import { Slider } from '@/components/ui/slider'
-import { BANNER_LAYOUTS, analyzeTrack, genBannerImage, genBannerText, newBanner, subGen, SUB_STYLES, transcribeShort } from '@/lib/shorts'
+import { BANNER_LAYOUTS, GPT_VOICES, aiKeySet, aiKeyStatus, analyzeTrack, genAdImage, genAdText, genVoice, newBanner, subGen, SUB_STYLES, transcribeShort } from '@/lib/shorts'
 import { exportShorts, reveal, updShort, useStudio } from '@/lib/studio'
 import { getSetting, setSetting } from '@/lib/settings'
 import { drawTitle } from '@/lib/titles'
@@ -282,11 +282,69 @@ function LayoutPic({ id }: { id: BannerLayout }) {
   )
 }
 
+/** Подключение ChatGPT: ключ OpenAI хранится только на этом Mac. */
+function GptKey({ status, onChange }: { status: string | null | undefined; onChange: () => void }) {
+  const [key, setKey] = useState('')
+  const [edit, setEdit] = useState(false)
+  const save = async (k: string) => {
+    await aiKeySet(k)
+    setKey('')
+    setEdit(false)
+    onChange()
+    if (k) toast.success('ChatGPT подключён')
+  }
+  const openKeys = () => void import('@tauri-apps/api/core').then(({ invoke }) => invoke('open_url', { url: 'https://platform.openai.com/api-keys' }))
+  if (status && !edit)
+    return (
+      <div className="flex items-center gap-2 rounded-xl bg-emerald-500/10 px-3 py-2 text-[12px]">
+        <Bot className="size-4 text-emerald-400" />
+        <span className="flex-1">
+          ChatGPT подключён <span className="text-zinc-500">· ключ …{status}</span>
+        </span>
+        <button className="text-zinc-400 hover:text-white" onClick={() => setEdit(true)}>
+          сменить
+        </button>
+      </div>
+    )
+  return (
+    <div className="space-y-2 rounded-xl bg-white/5 p-3">
+      <div className="flex items-center gap-2 font-medium">
+        <Bot className="size-4 text-emerald-400" /> Подключить ChatGPT
+      </div>
+      <div className="text-[11px] leading-snug text-zinc-400">
+        Картинки, тексты и живая озвучка от ChatGPT. Нужен ключ OpenAI API (платно, центы за рекламу).{' '}
+        <button className="text-cyan-400 underline" onClick={openKeys}>
+          Получить ключ
+        </button>
+        . Без ключа — Apple Intelligence и голос Mac.
+      </div>
+      <input className={input} type="password" placeholder="sk-…" value={key} onChange={(e) => setKey(e.target.value)} onKeyDown={(e) => e.key === 'Enter' && key.trim() && void save(key)} />
+      <div className="grid grid-cols-2 gap-1.5">
+        <button className={ghost} disabled={!key.trim()} onClick={() => save(key)}>
+          Сохранить
+        </button>
+        {status ? (
+          <button className={cn(ghost, 'text-rose-400')} onClick={() => save('')}>
+            Отключить
+          </button>
+        ) : (
+          <span />
+        )}
+      </div>
+    </div>
+  )
+}
+
+const audioCache = new Map<string, HTMLAudioElement>()
+
 export function AdPanel({ c, upd }: { c: ShortClip; upd: Upd }) {
   const b = c.banner
   const cursor = useEditor((s) => s.cursor)
   const [about, setAbout] = useState('')
   const [busy, setBusy] = useState<string | null>(null)
+  const [gpt, setGpt] = useState<string | null | undefined>(undefined)
+  const refresh = () => void aiKeyStatus().then(setGpt).catch(() => setGpt(null))
+  useEffect(refresh, [])
   if (!b)
     return (
       <div className="space-y-4">
@@ -294,7 +352,7 @@ export function AdPanel({ c, upd }: { c: ShortClip; upd: Upd }) {
         <div className="space-y-3 rounded-2xl bg-white/5 p-5 text-center">
           <Megaphone className="mx-auto size-10 text-fuchsia-400" />
           <div className="text-[14px] font-medium">Рекламная вставка</div>
-          <div className="text-[12px] text-zinc-400">Видео встанет на паузу, поверх — картинка, заголовок и кнопка. Опишите, что рекламируете, — тексты и картинку придумает этот Mac.</div>
+          <div className="text-[12px] text-zinc-400">Видео встаёт на паузу, поверх — картинка, заголовок и кнопка, диктор озвучивает рекламу. Опишите, что рекламируете, — остальное сделает ChatGPT.</div>
           <button
             className={hero}
             onClick={() => {
@@ -307,33 +365,63 @@ export function AdPanel({ c, upd }: { c: ShortClip; upd: Upd }) {
         </div>
       </div>
     )
-  const set = (patch: Partial<ShortBanner>, label: string | null) => upd({ banner: { ...b, ...patch } }, label)
+  const cur = () => (useEditor.getState().doc.shorts ?? []).find((x) => x.id === c.id)?.banner ?? b
+  const set = (patch: Partial<ShortBanner>, label: string | null) => updShort(c.id, { banner: { ...cur(), ...patch } }, label)
   const layout = b.layout ?? 'card'
-  const useImage = async (path: string) => {
+  const engine: 'openai' | 'mac' = b.voice?.engine ?? (gpt ? 'openai' : 'mac')
+  const importOne = async (path: string) => {
     const { importPaths } = await import('@/engine/media')
     const [id] = await importPaths([path])
-    if (id) set({ mediaId: id }, 'Студия: картинка рекламы')
+    return id
   }
+  /** Озвучить текст и подогнать длительность рекламы под голос. */
+  const speak = async (text: string, eng = engine) => {
+    if (!text.trim()) return
+    setBusy('Озвучиваю…')
+    try {
+      const v = await genVoice(text, eng, eng === 'openai' ? (getSetting('gptVoice') ?? 'nova') : undefined)
+      const id = await importOne(v.path)
+      set({ voice: { text, engine: eng, mediaId: id }, dur: Math.max(2, Math.ceil((v.dur + 0.6) * 2) / 2) }, 'Студия: озвучка рекламы')
+    } catch (err) {
+      toast.error(`Озвучка: ${String(err)}`)
+    } finally {
+      setBusy(null)
+    }
+  }
+  /** Сделать рекламу целиком: тексты, картинка, озвучка. */
   const magic = async () => {
     const what = about.trim()
     if (!what) return toast.info('Напишите в двух словах, что рекламируете')
-    setBusy('Придумываю тексты…')
-    let patch: Partial<ShortBanner> = {}
+    setBusy('Пишу тексты…')
+    let voice = ''
     try {
-      const r = await genBannerText(what)
-      patch = { title: r.title, subtitle: r.subtitle, cta: r.cta || b.cta }
-      set(patch, 'Студия: тексты рекламы')
+      const r = await genAdText(what)
+      voice = r.voice
+      set({ title: r.title, subtitle: r.subtitle, cta: r.cta || b.cta }, 'Студия: тексты рекламы')
     } catch (err) {
-      toast.error(String(err), { description: 'Тексты можно написать вручную ниже' })
+      toast.error(String(err), { description: gpt ? undefined : 'Подключите ChatGPT или напишите тексты вручную' })
     }
-    setBusy('Рисую картинку…')
+    if (layout !== 'bar') {
+      setBusy(gpt ? 'ChatGPT рисует картинку… (до минуты)' : 'Рисую картинку…')
+      try {
+        const id = await importOne(await genAdImage(what))
+        if (id) set({ mediaId: id }, 'Студия: картинка рекламы')
+      } catch (err) {
+        toast.error(String(err), { description: 'Картинку можно выбрать из файла' })
+      }
+    }
+    setBusy(null)
+    await speak(voice || [cur().title, cur().subtitle, cur().cta].filter(Boolean).join('. '))
+  }
+  const newImage = async () => {
+    const what = about.trim() || b.title
+    if (!what) return toast.info('Опишите, что рекламируете')
+    setBusy(gpt ? 'ChatGPT рисует картинку… (до минуты)' : 'Рисую картинку…')
     try {
-      const path = await genBannerImage(what, 'illustration')
-      const { importPaths } = await import('@/engine/media')
-      const [id] = await importPaths([path])
-      if (id) updShort(c.id, { banner: { ...b, ...patch, mediaId: id } }, 'Студия: картинка рекламы')
+      const id = await importOne(await genAdImage(what))
+      if (id) set({ mediaId: id }, 'Студия: картинка рекламы')
     } catch (err) {
-      toast.error(String(err), { description: 'Картинку можно выбрать из файла' })
+      toast.error(String(err))
     } finally {
       setBusy(null)
     }
@@ -341,12 +429,33 @@ export function AdPanel({ c, upd }: { c: ShortClip; upd: Upd }) {
   const pickImage = async () => {
     const { open } = await import('@tauri-apps/plugin-dialog')
     const f = await open({ title: 'Картинка для рекламы', filters: [{ name: 'Изображения', extensions: ['png', 'jpg', 'jpeg', 'heic', 'webp'] }] })
-    if (typeof f === 'string') await useImage(f)
+    if (typeof f === 'string') {
+      const id = await importOne(f)
+      if (id) set({ mediaId: id }, 'Студия: картинка рекламы')
+    }
+  }
+  const listen = () => {
+    const m = mediaById(b.voice?.mediaId ?? null)
+    if (!m?.url) return
+    let a = audioCache.get(m.url)
+    if (!a) audioCache.set(m.url, (a = new Audio(m.url)))
+    a.currentTime = 0
+    void a.play()
   }
   const img = mediaById(b.mediaId ?? null)
+  const vm = mediaById(b.voice?.mediaId ?? null)
   return (
     <div className="space-y-5">
       <PanelTitle>Реклама</PanelTitle>
+      {gpt !== undefined && <GptKey status={gpt} onChange={refresh} />}
+      <Section title="Что рекламируем">
+        <input className={input} placeholder="Например: курс монтажа со скидкой 30%" value={about} onChange={(e) => setAbout(e.target.value)} onKeyDown={(e) => e.key === 'Enter' && void magic()} />
+        <button className={hero} disabled={!!busy} onClick={magic}>
+          {busy ? <Loader2 className="size-4 animate-spin" /> : <Sparkles className="size-4" />}
+          {busy ?? 'Сделать рекламу'}
+        </button>
+        <div className="text-[11px] text-zinc-500">Тексты, картинка и озвучка — одной кнопкой. Видео встаёт на паузу, пока идёт реклама.</div>
+      </Section>
       <Section title="Макет">
         <div className="grid grid-cols-3 gap-2">
           {BANNER_LAYOUTS.map((l) => (
@@ -354,7 +463,7 @@ export function AdPanel({ c, upd }: { c: ShortClip; upd: Upd }) {
               key={l.id}
               title={l.hint}
               className={cn('space-y-1.5 rounded-xl p-2 ring-2', layout === l.id ? 'bg-white/10 ring-fuchsia-400' : 'bg-white/5 ring-transparent hover:bg-white/10')}
-              onClick={() => set({ layout: l.id, freeze: l.id !== 'bar' }, 'Студия: макет рекламы')}
+              onClick={() => set({ layout: l.id }, 'Студия: макет рекламы')}
             >
               <LayoutPic id={l.id} />
               <div className="text-[12px]">{l.label}</div>
@@ -362,43 +471,61 @@ export function AdPanel({ c, upd }: { c: ShortClip; upd: Upd }) {
           ))}
         </div>
       </Section>
-      <Section title="Что рекламируем">
-        <input className={input} placeholder="Например: курс монтажа со скидкой 30%" value={about} onChange={(e) => setAbout(e.target.value)} onKeyDown={(e) => e.key === 'Enter' && void magic()} />
-        <button className={hero} disabled={!!busy} onClick={magic}>
-          {busy ? <Loader2 className="size-4 animate-spin" /> : <Sparkles className="size-4" />}
-          {busy ?? 'Придумать тексты и картинку'}
-        </button>
-      </Section>
       <Section title="Тексты">
         <input className={input} placeholder="Заголовок" value={b.title} onChange={(e) => set({ title: e.target.value }, null)} onBlur={() => set({}, 'Студия: заголовок рекламы')} />
         <input className={input} placeholder="Подзаголовок (необязательно)" value={b.subtitle} onChange={(e) => set({ subtitle: e.target.value }, null)} onBlur={() => set({}, 'Студия: подзаголовок рекламы')} />
         <input className={input} placeholder="Кнопка: «Ссылка в описании»" value={b.cta} onChange={(e) => set({ cta: e.target.value }, null)} onBlur={() => set({}, 'Студия: кнопка рекламы')} />
       </Section>
-      {layout !== 'bar' && (
-      <Section title="Картинка">
-        <div className="flex items-center gap-2">
-          <div className="flex size-14 shrink-0 items-center justify-center overflow-hidden rounded-lg bg-white/5">
-            {img?.url ? <img src={img.thumbs[0]?.src ?? img.url} className="size-full object-cover" /> : <ImagePlus className="size-5 text-zinc-500" />}
-          </div>
-          <div className="grid flex-1 grid-cols-2 gap-1.5">
-            <button className={ghost} onClick={pickImage}>
-              Из файла
-            </button>
-            <button className={ghost} disabled={!img} onClick={() => set({ mediaId: undefined }, 'Студия: без картинки')}>
-              Убрать
-            </button>
-          </div>
+      <Section title={`Озвучка${vm ? ` · ${vm.duration.toFixed(1)} с` : ''}`}>
+        <textarea
+          rows={3}
+          className={cn(input, 'h-auto resize-none py-2')}
+          placeholder="Текст диктора: «Хотите монтировать как профи? …»"
+          value={b.voice?.text ?? ''}
+          onChange={(e) => set({ voice: { ...b.voice, text: e.target.value } }, null)}
+          onBlur={() => set({}, 'Студия: текст озвучки')}
+        />
+        <Chips
+          items={[
+            { id: 'openai' as const, label: 'Голос ChatGPT' },
+            { id: 'mac' as const, label: 'Голос Mac' },
+          ]}
+          value={engine}
+          onChange={(v) => (v === 'openai' && !gpt ? toast.info('Сначала подключите ChatGPT') : set({ voice: { text: b.voice?.text ?? '', ...b.voice, engine: v } }, 'Студия: голос'))}
+        />
+        {engine === 'openai' && <GptVoicePick />}
+        <div className="grid grid-cols-2 gap-1.5">
+          <button className={ghost} disabled={!!busy || !b.voice?.text?.trim()} onClick={() => speak(b.voice?.text ?? '')}>
+            <Mic className="size-3.5" /> {vm ? 'Переозвучить' : 'Озвучить'}
+          </button>
+          <button className={ghost} disabled={!vm} onClick={listen}>
+            <Volume2 className="size-3.5" /> Слушать
+          </button>
         </div>
       </Section>
+      {layout !== 'bar' && (
+        <Section title="Картинка">
+          <div className="flex items-center gap-2">
+            <div className="flex size-16 shrink-0 items-center justify-center overflow-hidden rounded-lg bg-white/5">
+              {img?.url ? <img src={img.thumbs[0]?.src ?? img.url} className="size-full object-cover" /> : <ImagePlus className="size-5 text-zinc-500" />}
+            </div>
+            <div className="grid flex-1 grid-cols-2 gap-1.5">
+              <button className={cn(ghost, 'col-span-2')} disabled={!!busy} onClick={newImage}>
+                <Sparkles className="size-3.5" /> {gpt ? 'Нарисовать в ChatGPT' : 'Нарисовать на Mac'}
+              </button>
+              <button className={ghost} onClick={pickImage}>
+                Из файла
+              </button>
+              <button className={ghost} disabled={!img} onClick={() => set({ mediaId: undefined }, 'Студия: без картинки')}>
+                Убрать
+              </button>
+            </div>
+          </div>
+        </Section>
       )}
-      <Section title="Длительность">
-        <Chips
-          items={[2, 3, 5, 8].map((v) => ({ id: v, label: `${v} с` }))}
-          value={b.dur}
-          onChange={(v) => set({ dur: v }, 'Студия: длительность рекламы')}
-        />
+      <Section title={`Длительность: ${b.dur.toFixed(1)} с${vm ? ' (под озвучку)' : ''}`}>
+        <Chips items={[2, 3, 5, 8].map((v) => ({ id: v, label: `${v} с` }))} value={b.dur} onChange={(v) => set({ dur: v }, 'Студия: длительность рекламы')} />
       </Section>
-      {layout !== 'bar' && <Toggle on={b.freeze} onChange={(v) => set({ freeze: v }, 'Студия: пауза видео')} label="Пауза видео" hint="Ролик останавливается, пока идёт реклама" />}
       <Toggle on={b.paid} onChange={(v) => set({ paid: v }, 'Студия: пометка «Реклама»')} label="Пометка «Реклама»" hint="В кадре и при загрузке на YouTube" />
       <div className="grid grid-cols-2 gap-2">
         <button className={ghost} title="Реклама начнётся с текущего места" onClick={() => cursor >= c.start && cursor < c.end && set({ at: cursor - c.start }, 'Студия: место рекламы')}>
@@ -410,6 +537,26 @@ export function AdPanel({ c, upd }: { c: ShortClip; upd: Upd }) {
       </div>
       <div className="text-[11px] text-zinc-500">Место рекламы можно перетащить на полосе под превью.</div>
     </div>
+  )
+}
+
+function GptVoicePick() {
+  const [v, setV] = useState(getSetting('gptVoice') ?? 'nova')
+  return (
+    <select
+      className={cn(input, 'px-2')}
+      value={v}
+      onChange={(e) => {
+        setV(e.target.value)
+        setSetting('gptVoice', e.target.value)
+      }}
+    >
+      {GPT_VOICES.map((x) => (
+        <option key={x.id} value={x.id}>
+          {x.label}
+        </option>
+      ))}
+    </select>
   )
 }
 

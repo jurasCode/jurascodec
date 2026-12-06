@@ -283,7 +283,7 @@ if let about = opts["gen-text"] {
     Task {
         do {
             guard case .available = SystemLanguageModel.default.availability else { throw NSError(domain: "jc", code: 1, userInfo: [NSLocalizedDescriptionKey: "языковая модель Apple недоступна (включите Apple Intelligence)"]) }
-            let session = LanguageModelSession(instructions: "Ты пишешь короткие рекламные баннеры для вертикальных видео на русском языке. Отвечай строго тремя строками без кавычек и пояснений: 1) заголовок до 5 слов, 2) подзаголовок до 10 слов, 3) призыв к действию до 3 слов.")
+            let session = LanguageModelSession(instructions: "Ты пишешь короткие рекламные баннеры для вертикальных видео на русском языке. Отвечай строго четырьмя строками без кавычек и пояснений: 1) заголовок до 5 слов, 2) подзаголовок до 10 слов, 3) призыв к действию до 3 слов, 4) текст диктора на 6–9 секунд, живо и разговорно.")
             let r = try await session.respond(to: "Реклама: \(about)")
             out = r.content
         } catch { err = error.localizedDescription }
@@ -292,7 +292,7 @@ if let about = opts["gen-text"] {
     sem.wait()
     if let err { fail(err) }
     let lines = (out ?? "").split(separator: "\n").map { $0.trimmingCharacters(in: .whitespaces).replacingOccurrences(of: #"^\d[\).:]\s*"#, with: "", options: .regularExpression).trimmingCharacters(in: CharacterSet(charactersIn: "\"«»*")) }.filter { !$0.isEmpty }
-    let json: [String: String] = ["title": lines.first ?? about, "subtitle": lines.count > 1 ? lines[1] : "", "cta": lines.count > 2 ? lines[2] : "Подробнее"]
+    let json: [String: String] = ["title": lines.first ?? about, "subtitle": lines.count > 1 ? lines[1] : "", "cta": lines.count > 2 ? lines[2] : "Подробнее", "voice": lines.count > 3 ? lines[3...].joined(separator: " ") : ""]
     FileHandle.standardOutput.write(try! JSONSerialization.data(withJSONObject: json))
     exit(0)
 }
@@ -504,6 +504,107 @@ if let provider = opts["upload"] {
         exit(0)
     }
 }
+
+// ---------------------------------------------------------------- ChatGPT (OpenAI) и озвучка рекламы
+// Ключ OpenAI — только в переменной окружения OPENAI_API_KEY (его кладёт программа из файла с правами 600).
+
+func openAI(_ path: String, _ body: [String: Any]) -> Data {
+    guard let key = ProcessInfo.processInfo.environment["OPENAI_API_KEY"], !key.isEmpty else { fail("нет ключа ChatGPT (OpenAI) — введите его в Студии") }
+    var r = URLRequest(url: URL(string: "https://api.openai.com/v1/" + path)!)
+    r.httpMethod = "POST"
+    r.timeoutInterval = 180
+    r.setValue("Bearer \(key)", forHTTPHeaderField: "Authorization")
+    r.setValue("application/json", forHTTPHeaderField: "Content-Type")
+    let (code, data, _) = httpSync(r, body: try! JSONSerialization.data(withJSONObject: body))
+    if code != 200 {
+        let msg = ((jsonObj(data)["error"] as? [String: Any])?["message"] as? String) ?? String(data: data, encoding: .utf8) ?? ""
+        fail(code == 401 ? "ChatGPT: неверный ключ" : code == 429 ? "ChatGPT: лимит или нет денег на счёте OpenAI (\(msg))" : "ChatGPT \(code): \(msg)")
+    }
+    return data
+}
+
+// jcenc --ai-text "<о чём реклама>" [--model gpt-4.1-mini]: ChatGPT пишет баннер и текст озвучки.
+// stdout: JSON {"title", "subtitle", "cta", "voice"}
+if let about = opts["ai-text"] {
+    let sys = """
+    Ты креативный копирайтер коротких рекламных вставок в вертикальных видео (Shorts, TikTok) на русском языке. \
+    Верни JSON с полями: title — цепкий заголовок до 5 слов; subtitle — выгода до 9 слов; cta — призыв до 3 слов; \
+    voice — текст для диктора на 6–9 секунд (15–25 слов), живо и разговорно, без хэштегов и эмодзи.
+    """
+    let d = openAI("chat/completions", [
+        "model": opts["model"] ?? "gpt-4.1-mini",
+        "response_format": ["type": "json_object"],
+        "messages": [["role": "system", "content": sys], ["role": "user", "content": "Реклама: \(about)"]],
+    ])
+    let content = (((jsonObj(d)["choices"] as? [[String: Any]])?.first?["message"] as? [String: Any])?["content"] as? String) ?? "{}"
+    let o = jsonObj(content.data(using: .utf8)!)
+    let out: [String: String] = ["title": o["title"] as? String ?? about, "subtitle": o["subtitle"] as? String ?? "", "cta": o["cta"] as? String ?? "Подробнее", "voice": o["voice"] as? String ?? ""]
+    FileHandle.standardOutput.write(try! JSONSerialization.data(withJSONObject: out))
+    exit(0)
+}
+
+// jcenc --ai-image "<что рекламируем>" --out <файл.png> [--model gpt-image-1]: картинка ChatGPT, вертикальная 2:3.
+if let about = opts["ai-image"] {
+    let outPath = opt("out")
+    let prompt = "Яркая рекламная картинка для вертикального видео: \(about). Современный стиль, сочные цвета, один понятный главный объект по центру, чистый фон. Без текста, букв и логотипов."
+    let d = openAI("images/generations", ["model": opts["model"] ?? "gpt-image-1", "prompt": prompt, "size": "1024x1536", "n": 1])
+    guard let item = (jsonObj(d)["data"] as? [[String: Any]])?.first else { fail("ChatGPT не вернул картинку") }
+    var png: Data?
+    if let b64 = item["b64_json"] as? String { png = Data(base64Encoded: b64) }
+    else if let u = item["url"] as? String, let url = URL(string: u) { png = httpSync(URLRequest(url: url)).1 }
+    guard let png, (try? png.write(to: URL(fileURLWithPath: outPath))) != nil else { fail("картинку не удалось сохранить") }
+    print("done"); exit(0)
+}
+
+// jcenc --tts "<текст>" --out <файл.wav> [--engine openai|mac] [--voice …]: озвучка. stdout: «done <секунд>».
+// openai — голос ChatGPT (gpt-4o-mini-tts), mac — лучший русский голос системы (без интернета).
+if let text = opts["tts"] {
+    let outURL = URL(fileURLWithPath: opt("out"))
+    try? FileManager.default.removeItem(at: outURL)
+    if opts["engine"] == "openai" {
+        let d = openAI("audio/speech", [
+            "model": opts["model"] ?? "gpt-4o-mini-tts",
+            "voice": opts["voice"] ?? "nova",
+            "input": text,
+            "instructions": "Говори по-русски живо и уверенно, как ведущий короткого рекламного ролика. Без пауз в начале.",
+            "response_format": "wav",
+        ])
+        do { try d.write(to: outURL) } catch { fail("озвучку не удалось сохранить: \(error.localizedDescription)") }
+    } else {
+        let synth = AVSpeechSynthesizer()
+        let u = AVSpeechUtterance(string: text)
+        let ru = AVSpeechSynthesisVoice.speechVoices().filter { $0.language.hasPrefix("ru") }
+        if let name = opts["voice"], let v = ru.first(where: { $0.name == name || $0.identifier == name }) { u.voice = v }
+        else { u.voice = ru.max(by: { $0.quality.rawValue < $1.quality.rawValue }) ?? AVSpeechSynthesisVoice(language: "ru-RU") }
+        u.rate = AVSpeechUtteranceDefaultSpeechRate * 1.05
+        var file: AVAudioFile?
+        var done = false
+        var werr: String?
+        synth.write(u) { buf in
+            guard let pcm = buf as? AVAudioPCMBuffer else { return }
+            if pcm.frameLength == 0 { done = true; return }
+            do {
+                if file == nil { file = try AVAudioFile(forWriting: outURL, settings: pcm.format.settings, commonFormat: pcm.format.commonFormat, interleaved: pcm.format.isInterleaved) }
+                try file!.write(from: pcm)
+            } catch { werr = error.localizedDescription; done = true }
+        }
+        let until = Date().addingTimeInterval(60)
+        while !done && Date() < until { RunLoop.main.run(until: Date().addingTimeInterval(0.05)) }
+        file = nil
+        if let werr { fail("озвучка: \(werr)") }
+    }
+    guard let f = try? AVAudioFile(forReading: outURL) else { fail("озвучка не получилась (нет русского голоса? Системные настройки → Универсальный доступ → Устная речь)") }
+    print("done \(Double(f.length) / f.processingFormat.sampleRate)")
+    exit(0)
+}
+
+// jcenc --voices: русские голоса системы. stdout: JSON [{"id","name","quality"}]
+if opts["voices"] != nil || CommandLine.arguments.contains("--voices") {
+    let ru = AVSpeechSynthesisVoice.speechVoices().filter { $0.language.hasPrefix("ru") }.sorted { $0.quality.rawValue > $1.quality.rawValue }
+    FileHandle.standardOutput.write(try! JSONSerialization.data(withJSONObject: ru.map { ["id": $0.identifier, "name": $0.name, "quality": $0.quality.rawValue] }))
+    exit(0)
+}
+
 
 // ---------------------------------------------------------------- распознавание речи (субтитры)
 // jcenc --record <файл.wav>: запись с микрофона по умолчанию до закрытия stdin. stdout: «start <частота>»,

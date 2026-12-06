@@ -496,12 +496,18 @@ export async function runSelfTest(dir: string) {
         const track = await sh.analyzeTrack(c3base)
         const msT = performance.now() - tt
         const tr = await sh.transcribeShort(c3base, new AbortController().signal).catch((e) => ({ phrases: [], text: String(e) }))
-        const c3 = { ...c3base, track, subs: tr.phrases, subStyle: 'pill' as const, banner: { ...sh.newBanner(c3base), at: 1, dur: 1, title: 'Скидка 30%', subtitle: 'только сегодня', cta: 'Ссылка в описании', paid: true } }
+        // озвучка рекламы голосом Mac (без интернета): файл в медиатеке, длительность рекламы — под голос
+        const vo = await sh.genVoice('Скидка тридцать процентов, ссылка в описании.', 'mac')
+        const [voId] = await importPaths([vo.path])
+        for (let i = 0; i < 100 && mediaById(voId)?.status !== 'ready'; i++) await new Promise((r) => setTimeout(r, 50))
+        const c3 = { ...c3base, track, subs: tr.phrases, subStyle: 'pill' as const, banner: { ...sh.newBanner(c3base), at: 1, dur: Math.ceil(vo.dur + 0.6), title: 'Скидка 30%', subtitle: 'только сегодня', cta: 'Ссылка в описании', paid: true, voice: { text: '…', engine: 'mac' as const, mediaId: voId } } }
+        step(`озвучка рекламы: ${vo.dur.toFixed(2)} с, в медиатеке ${mediaById(voId)?.status}`)
+        if (!(vo.dur > 1) || !sh.shortDoc(useEditor.getState().doc, c3, 1280, 720).events.some((e) => e.mediaId === voId)) throw new Error('озвучка рекламы не попала в ролик')
         const d3 = sh.shortDoc(useEditor.getState().doc, c3, 1280, 720)
         const r3 = await sh.renderShort(c3, `${dir}/selftest-short3.mp4`, 'medium', () => {}, new AbortController().signal)
-        const c4 = { ...c3, id: 'c4', subStyle: 'yellow' as const, banner: { ...c3.banner, layout: 'bar' as const, freeze: false } }
+        const c4 = { ...c3, id: 'c4', subStyle: 'yellow' as const, banner: { ...c3.banner, layout: 'bar' as const, freeze: false, voice: undefined } }
         const r4 = await sh.renderShort(c4, `${dir}/selftest-short4.mp4`, 'medium', () => {}, new AbortController().signal)
-        if (r4.frames !== Math.round(end * 30)) throw new Error(`плашка рекламы: кадров ${r4.frames}`)
+        if (r4.frames !== Math.round(sh.shortLength(c4) * 30)) throw new Error(`плашка рекламы: кадров ${r4.frames}, пауза видео не сработала`)
         const fr = sh.pickFragments([...Array(300)].map((_, i) => (i % 100 < 8 ? 0.001 : 0.3)), 0.1, 30, 3)
         step(`Студия Shorts 2–5: авто-кадр ${track.length} ключей за ${(msT / 1000).toFixed(1)} с, субтитры «${tr.text}» (${tr.phrases.length} фраз), событий в ролике ${d3.events.length}, кадров ${r3.frames} (ждём ${Math.round(sh.shortLength(c3) * 30)}), фрагменты ${JSON.stringify(fr.map((f) => [+f.start.toFixed(1), +f.end.toFixed(1)]))}`)
         if (Math.abs(r3.frames - Math.round(sh.shortLength(c3) * 30)) > 1 || !d3.events.some((e) => e.rate === 1e-4) || (spk && !tr.phrases.length) || !fr.length) throw new Error('Студия Shorts 2–5 работает неверно')

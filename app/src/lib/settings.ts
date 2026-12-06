@@ -35,6 +35,8 @@ export interface Settings {
   renderPresets: RenderPreset[]
   /** ключи приложений для публикации (client id Google / client key TikTok; секреты — только в accounts.json) */
   pubClients: { youtube?: string; tiktok?: string }
+  /** голос ChatGPT для озвучки рекламы */
+  gptVoice?: string
 }
 
 export interface RenderPreset {

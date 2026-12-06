@@ -1,7 +1,7 @@
 import type { Generator, TitleStyle } from '@/store/types'
 
 /** Значения титра по умолчанию: белый текст по центру, тень, без обводки. */
-export const TITLE_DEFAULTS: Required<TitleStyle> = {
+export const TITLE_DEFAULTS: Required<Omit<TitleStyle, 'hlScale' | 'weight' | 'glow' | 'boxRadius' | 'lineHeight'>> = {
   font: 'system',
   size: 0.11,
   x: 0.5,
@@ -28,6 +28,7 @@ export const TITLE_ANIMS: { id: NonNullable<TitleStyle['anim']>; label: string }
   { id: 'slide', label: 'Выезд снизу' },
   { id: 'zoom', label: 'Увеличение' },
   { id: 'type', label: 'Печатная машинка' },
+  { id: 'pop', label: 'Выпрыгивание' },
 ]
 
 /** Прогресс анимации титра 0..1 в момент local события длиной len (1 — титр полностью виден). */
@@ -91,105 +92,125 @@ export function karaokeAt(st: TitleStyle, local: number) {
   return { i, pop: since < 0.12 ? 1 - since / 0.12 : 0 }
 }
 
+const easeOutBack = (p: number) => 1 + 2.2 * Math.pow(p - 1, 3) + 1.2 * Math.pow(p - 1, 2)
+
 /** Нарисовать титр (генератор «Текст»): общий код превью, рендера и Студии Shorts. */
 export function drawTitle(ctx: CanvasRenderingContext2D, g: Generator, W: number, H: number, local: number, len = Infinity) {
   const st = { ...TITLE_DEFAULTS, ...g }
   const size = Math.max(4, Math.round(H * st.size))
+  const x = W * st.x
+  const yc = H * st.y
   // анимация появления/исчезновения
   const ap = titleAnimProgress(st, local, len)
   const ease = 1 - Math.pow(1 - ap, 3)
   ctx.save()
   if (st.anim === 'fade' || st.anim === 'slide' || st.anim === 'zoom') ctx.globalAlpha *= ease
+  if (st.anim === 'pop') ctx.globalAlpha *= Math.min(1, ap * 3)
   if (st.anim === 'slide') ctx.translate(0, (1 - ease) * size * 1.2)
-  if (st.anim === 'zoom') {
-    const z = 0.8 + 0.2 * ease
-    ctx.translate(W * st.x, H * st.y)
+  if (st.anim === 'zoom' || st.anim === 'pop') {
+    const z = st.anim === 'pop' ? 0.55 + 0.45 * easeOutBack(ap) : 0.8 + 0.2 * ease
+    ctx.translate(x, yc)
     ctx.scale(z, z)
-    ctx.translate(-W * st.x, -H * st.y)
+    ctx.translate(-x, -yc)
   }
-  ctx.font = `${st.italic ? 'italic ' : ''}${st.bold ? 700 : 500} ${size}px ${fontStack(st.font)}`
-  ctx.textAlign = st.align
+  const weight = g.weight ?? (st.bold ? 700 : 500)
+  ctx.font = `${st.italic ? 'italic ' : ''}${weight} ${size}px ${fontStack(st.font)}`
+  ctx.textAlign = 'left'
   ctx.textBaseline = 'middle'
   ctx.lineJoin = 'round'
+  ctx.miterLimit = 2
   const lines = g.text.split('\n')
-  const lh = size * 1.2
-  const x = W * st.x
-  const y0 = H * st.y - ((lines.length - 1) * lh) / 2
-  if (st.box) {
-    // подложка по самой широкой строке
-    const wMax = Math.max(...lines.map((l) => ctx.measureText(l).width))
-    const pad = size * 0.35
-    const left = st.align === 'left' ? x : st.align === 'right' ? x - wMax : x - wMax / 2
-    ctx.fillStyle = st.boxColor
-    ctx.fillRect(left - pad, y0 - lh / 2 - pad / 2, wMax + pad * 2, lh * lines.length + pad)
-  }
-  if (st.shadow) {
-    ctx.shadowColor = 'rgba(0,0,0,0.65)'
-    ctx.shadowBlur = size / 5
-    ctx.shadowOffsetY = size / 18
-  }
-  const stroke = (t: string, x: number, y: number) => {
-    if (st.outline > 0) {
-      ctx.strokeStyle = st.outlineColor
-      ctx.lineWidth = size * st.outline * 2
-      ctx.strokeText(t, x, y)
-    }
-  }
-  if (st.words.length) {
-    // караоке: строка рисуется по словам, текущее слово — цветом или на плашке, с лёгким подскоком
-    const k = karaokeAt(st, local)
-    // у плашки слова — запас между словами, чтобы плашка не наезжала на соседей
-    const space = ctx.measureText(' ').width + (st.hlBox ? size * 0.3 : 0)
-    let wi = 0
-    ctx.textAlign = 'left'
-    lines.forEach((line, li) => {
-      const ws = line.split(' ').filter(Boolean)
-      const widths = ws.map((w) => ctx.measureText(w).width)
-      const total = widths.reduce((a, b) => a + b, 0) + space * Math.max(0, ws.length - 1)
-      let cx = st.align === 'left' ? x : st.align === 'right' ? x - total : x - total / 2
-      const y = y0 + li * lh
-      ws.forEach((w, j) => {
-        const cur = wi === k.i
-        ctx.save()
-        if (cur && k.pop > 0) {
-          const z = 1 + 0.14 * k.pop
-          ctx.translate(cx + widths[j] / 2, y)
-          ctx.scale(z, z)
-          ctx.translate(-(cx + widths[j] / 2), -y)
-        }
-        if (cur && st.hlBox) {
-          const px = size * 0.18
-          const r = size * 0.22
-          ctx.save()
-          ctx.shadowColor = 'transparent'
-          ctx.fillStyle = st.hlColor
-          ctx.beginPath()
-          ctx.roundRect(cx - px, y - size * 0.62, widths[j] + px * 2, size * 1.22, r)
-          ctx.fill()
-          ctx.restore()
-        } else stroke(w, cx, y)
-        ctx.fillStyle = cur && !st.hlBox ? st.hlColor : g.color
-        ctx.fillText(w, cx, y)
-        ctx.restore()
-        cx += widths[j] + space
-        wi++
-      })
+  const lh = size * (g.lineHeight ?? 1.2)
+  const y0 = yc - ((lines.length - 1) * lh) / 2
+  const k = st.words.length ? karaokeAt(st, local) : { i: -1, pop: 0 }
+  const hlScale = g.hlScale ?? 1
+  // раскладка: строки → слова (у плашки слова — запас между словами, чтобы плашка не наезжала на соседей)
+  const space = ctx.measureText(' ').width + (st.hlBox ? size * 0.3 : 0)
+  let wi = 0
+  const rows = lines.map((line, li) => {
+    const ws = st.words.length ? line.split(' ').filter(Boolean) : [line]
+    const widths = ws.map((w) => ctx.measureText(w).width)
+    const total = widths.reduce((a, b) => a + b, 0) + space * Math.max(0, ws.length - 1)
+    let cx = st.align === 'left' ? x : st.align === 'right' ? x - total : x - total / 2
+    const y = y0 + li * lh
+    const items = ws.map((w, j) => {
+      const it = { w, x: cx, wd: widths[j], i: wi++ }
+      cx += widths[j] + space
+      return it
     })
-    ctx.restore()
-    return
+    return { y, total, left: items[0]?.x ?? x, items }
+  })
+  if (st.box) {
+    ctx.fillStyle = st.boxColor
+    const pad = size * 0.35
+    if (g.boxRadius !== undefined) {
+      // подложка по каждой строке, со скруглением
+      for (const r of rows) {
+        ctx.beginPath()
+        ctx.roundRect(r.left - pad, r.y - lh / 2 - pad * 0.15, r.total + pad * 2, lh + pad * 0.3, size * g.boxRadius)
+        ctx.fill()
+      }
+    } else {
+      // подложка по самой широкой строке
+      const wMax = Math.max(...rows.map((r) => r.total))
+      const left = st.align === 'left' ? x : st.align === 'right' ? x - wMax : x - wMax / 2
+      ctx.fillRect(left - pad, y0 - lh / 2 - pad / 2, wMax + pad * 2, lh * lines.length + pad)
+    }
   }
   // печатная машинка: видна часть символов
   let budget = st.anim === 'type' ? Math.floor(lines.join('').length * ap) : Infinity
-  lines.forEach((full, i) => {
-    const line = full.slice(0, Math.max(0, budget))
-    budget -= full.length
-    const y = y0 + i * lh
-    if (st.outline > 0) {
-      stroke(line, x, y)
+  const shadow = (on: boolean) => {
+    if (!on) {
       ctx.shadowColor = 'transparent'
+      return
     }
-    ctx.fillStyle = g.color
-    ctx.fillText(line, x, y)
-  })
+    if (g.glow) {
+      ctx.shadowColor = g.glow
+      ctx.shadowBlur = size * 0.45
+      ctx.shadowOffsetY = 0
+    } else if (st.shadow) {
+      ctx.shadowColor = 'rgba(0,0,0,0.55)'
+      ctx.shadowBlur = size / 8
+      ctx.shadowOffsetY = size / 14
+    }
+  }
+  for (const r of rows) {
+    for (const it of r.items) {
+      const text = it.w.slice(0, Math.max(0, budget))
+      budget -= it.w.length
+      if (!text) continue
+      const cur = it.i === k.i
+      ctx.save()
+      const z = cur ? hlScale + 0.14 * k.pop : 1
+      if (z !== 1) {
+        ctx.translate(it.x + it.wd / 2, r.y)
+        ctx.scale(z, z)
+        ctx.translate(-(it.x + it.wd / 2), -r.y)
+      }
+      if (cur && st.hlBox) {
+        const px = size * 0.2
+        ctx.fillStyle = st.hlColor
+        ctx.beginPath()
+        ctx.roundRect(it.x - px, r.y - size * 0.6, it.wd + px * 2, size * 1.2, size * 0.24)
+        ctx.fill()
+      } else if (st.outline > 0) {
+        // обводка снизу с тенью, заливка сверху — чисто, без двойной тени
+        shadow(true)
+        ctx.strokeStyle = st.outlineColor
+        ctx.lineWidth = size * st.outline * 2
+        ctx.strokeText(text, it.x, r.y)
+      }
+      shadow(st.outline <= 0 && !(cur && st.hlBox))
+      if (g.glow) {
+        shadow(true)
+        ctx.fillStyle = cur && !st.hlBox && st.words.length ? st.hlColor : g.color
+        ctx.fillText(text, it.x, r.y)
+        shadow(false)
+      }
+      ctx.fillStyle = cur && !st.hlBox && st.words.length ? st.hlColor : g.color
+      ctx.fillText(text, it.x, r.y)
+      ctx.restore()
+    }
+  }
   ctx.restore()
 }

@@ -615,3 +615,79 @@ pub async fn jc_upload(app: tauri::AppHandle, provider: String, file: String, ti
     .await
     .map_err(|e| e.to_string())?
 }
+
+// ---------------------------------------------------------------- ChatGPT и озвучка рекламы
+
+fn openai_key(app: &tauri::AppHandle) -> Option<String> {
+    let p = crate::files::data_file(app, "openai.json").ok()?;
+    let v: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(p).ok()?).ok()?;
+    v.get("key").and_then(|k| k.as_str()).map(|s| s.to_string()).filter(|s| !s.is_empty())
+}
+
+/// jcenc с ключом OpenAI в окружении (не в аргументах — их видно в списке процессов).
+fn jcenc_ai(key: Option<String>, args: Vec<String>) -> Result<Vec<u8>, String> {
+    let mut cmd = Command::new(jcenc_path()?);
+    cmd.args(&args);
+    if let Some(k) = key {
+        cmd.env("OPENAI_API_KEY", k);
+    }
+    let out = cmd.output().map_err(|e| e.to_string())?;
+    if !out.status.success() {
+        return Err(String::from_utf8_lossy(&out.stderr).trim().trim_start_matches("jcenc: ").to_string());
+    }
+    Ok(out.stdout)
+}
+
+/// Сохранить ключ ChatGPT (OpenAI) в папке программы (права 600); пустой — удалить.
+#[tauri::command]
+pub fn ai_key_set(app: tauri::AppHandle, key: String) -> Result<(), String> {
+    let p = crate::files::data_file(&app, "openai.json")?;
+    let key = key.trim().to_string();
+    if key.is_empty() {
+        let _ = std::fs::remove_file(&p);
+        return Ok(());
+    }
+    std::fs::write(&p, serde_json::json!({ "key": key }).to_string()).map_err(|e| e.to_string())?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o600));
+    }
+    Ok(())
+}
+
+/// Есть ли ключ ChatGPT: последние 4 символа или null.
+#[tauri::command]
+pub fn ai_key_status(app: tauri::AppHandle) -> Option<String> {
+    openai_key(&app).map(|k| k.chars().rev().take(4).collect::<Vec<_>>().into_iter().rev().collect())
+}
+
+/// Тексты рекламы от ChatGPT: JSON {title, subtitle, cta, voice}.
+#[tauri::command]
+pub async fn jc_ai_text(app: tauri::AppHandle, about: String) -> Result<String, String> {
+    let key = openai_key(&app);
+    let out = tauri::async_runtime::spawn_blocking(move || jcenc_ai(key, vec!["--ai-text".into(), about])).await.map_err(|e| e.to_string())??;
+    Ok(String::from_utf8_lossy(&out).to_string())
+}
+
+/// Картинка рекламы от ChatGPT → PNG out.
+#[tauri::command]
+pub async fn jc_ai_image(app: tauri::AppHandle, about: String, out: String) -> Result<(), String> {
+    let key = openai_key(&app);
+    tauri::async_runtime::spawn_blocking(move || jcenc_ai(key, vec!["--ai-image".into(), about, "--out".into(), out])).await.map_err(|e| e.to_string())??;
+    Ok(())
+}
+
+/// Озвучка: engine openai (голос ChatGPT) или mac (системный голос). Возвращает длительность, с.
+#[tauri::command]
+pub async fn jc_tts(app: tauri::AppHandle, text: String, out: String, engine: String, voice: Option<String>) -> Result<f64, String> {
+    let key = openai_key(&app);
+    let mut args = vec!["--tts".into(), text, "--out".into(), out, "--engine".into(), engine];
+    if let Some(v) = voice.filter(|v| !v.is_empty()) {
+        args.push("--voice".into());
+        args.push(v);
+    }
+    let out = tauri::async_runtime::spawn_blocking(move || jcenc_ai(key, args)).await.map_err(|e| e.to_string())??;
+    let s = String::from_utf8_lossy(&out);
+    s.lines().last().and_then(|l| l.strip_prefix("done ")).and_then(|v| v.trim().parse().ok()).ok_or_else(|| "озвучка не получилась".to_string())
+}

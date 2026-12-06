@@ -30,7 +30,7 @@ export type GeneratorType = 'solid' | 'gradient' | 'text' | 'checker' | 'bars' |
 
 /** Параметры титра (генератор «Текст»). Все поля необязательны — значения по умолчанию в TITLE_DEFAULTS. */
 export interface TitleStyle {
-  anim?: 'none' | 'fade' | 'slide' | 'zoom' | 'type' // анимация появления: проявление, выезд снизу, увеличение, печатная машинка
+  anim?: 'none' | 'fade' | 'slide' | 'zoom' | 'type' | 'pop' // анимация появления: проявление, выезд снизу, увеличение, печатная машинка, выпрыгивание
   animDur?: number // длительность анимации, с
   animOut?: boolean // та же анимация в обратную сторону в конце
   font?: string // семейство шрифта
@@ -49,6 +49,11 @@ export interface TitleStyle {
   words?: number[]
   hlColor?: string // цвет текущего слова (или его плашки)
   hlBox?: boolean // текущее слово на цветной плашке
+  hlScale?: number // текущее слово крупнее (1 — как все)
+  weight?: number // насыщенность шрифта 100…900 (вместо bold)
+  glow?: string // свечение текста этим цветом (неон)
+  boxRadius?: number // подложка по каждой строке со скруглением (в долях кегля)
+  lineHeight?: number // межстрочный интервал в кеглях (1,2 по умолчанию)
 }
 
 export interface Generator extends TitleStyle {
@@ -301,6 +306,7 @@ export interface ShortBanner {
   mediaId?: string // картинка (сгенерированная или из файла) в медиатеке
   paid: boolean // пометка «Реклама» в кадре и платное размещение при загрузке
   layout?: BannerLayout // макет: карточка по центру, плашка снизу, картинка на весь экран
+  voice?: { text: string; mediaId?: string; engine?: 'openai' | 'mac' } // озвучка рекламы (файл в медиатеке)
 }
 
 export interface ProjectSettings {

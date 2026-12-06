@@ -57,3 +57,18 @@ describe('Студия Shorts', () => {
     expect(wordTimes({ ...p, text: 'один два' }).length).toBe(2)
   })
 })
+
+describe('вложенный клип со скоростью', () => {
+  it('стоп-кадр (скорость ≈ 0) держит кадр всю длину события', async () => {
+    const { mapNested } = await import('@/lib/flatten')
+    const { makeEvent } = await import('@/store/editor')
+    const tr = { id: 't', kind: 'video' as const, name: '', mute: false, solo: false, level: 1, pan: 0, color: '', height: 60 }
+    const inner = { tracks: [tr], events: [makeEvent({ trackId: 't', kind: 'video', start: 0, length: 3, mediaId: 'm' })] }
+    const E = { ...makeEvent({ trackId: 'o', kind: 'video', start: 5, length: 4 }), nestId: 'n', offset: 1, rate: 1e-4 }
+    const [ev] = mapNested(E, tr, inner).events
+    expect(ev.start).toBe(5)
+    expect(ev.length).toBe(4)
+    expect(ev.offset).toBeCloseTo(1)
+    expect(ev.rate).toBeCloseTo(1e-4)
+  })
+})

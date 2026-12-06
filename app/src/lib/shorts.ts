@@ -72,16 +72,23 @@ export function newShort(start: number, end: number, n: number): ShortClip {
 
 const track = (id: string, kind: 'video' | 'audio', name: string): Track => ({ id, kind, name, mute: false, solo: false, level: 1, pan: 0, color: '#333', height: 60 })
 
+/** Реклама ролика: всегда со стоп-кадром (видео на паузе, пока идёт реклама и её озвучка). */
+export function bannerOf(c: ShortClip): ShortBanner | null {
+  const b = c.banner
+  if (!b || b.dur <= 0) return null
+  return { ...b, freeze: true, at: clamp(b.at, 0, c.end - c.start) }
+}
+
 /** Длительность готового ролика (стоп-кадр баннера удлиняет его). */
 export function shortLength(c: ShortClip) {
-  const b = c.banner
-  return c.end - c.start + (b?.freeze ? b.dur : 0)
+  const b = bannerOf(c)
+  return c.end - c.start + (b ? b.dur : 0)
 }
 
 /** Время ролика (без стоп-кадра) → время готового файла. */
 function timeMap(c: ShortClip) {
-  const b = c.banner
-  if (!b?.freeze) return (t: number) => t
+  const b = bannerOf(c)
+  if (!b) return (t: number) => t
   return (t: number) => (t < b.at ? t : t + b.dur)
 }
 
@@ -113,24 +120,56 @@ export function wordTimes(p: ShortSub): number[] {
   })
 }
 
-/** Генератор текста субтитра в шаблоне (над безопасной зоной снизу). words — начала слов от начала события. */
-export function subGen(style: SubStyleId, text: string, words?: number[], look?: { y: number; size: number }): Generator {
+/** Текст для экрана: без запятых и точек на концах слов (?! остаются), в верхнем регистре при upper; число слов не меняется. */
+export function cleanSub(text: string, upper: boolean) {
+  const ws = splitWords(text).map((w) => w.replace(/[,.;:…]+$/, '') || w)
+  return ws.map((w) => (upper ? w.toUpperCase() : w)).join(' ')
+}
+
+/** Перенос по словам: строки не длиннее max символов, не больше 3 строк, ровнее по длине. */
+export function wrapWords(text: string, max: number) {
+  const ws = splitWords(text)
+  const total = text.length
+  const n = Math.min(3, Math.max(1, Math.ceil(total / max)))
+  const target = total / n
+  const lines: string[] = []
+  let cur = ''
+  for (const w of ws) {
+    const next = cur ? `${cur} ${w}` : w
+    if (cur && lines.length < n - 1 && (next.length > max || next.length > target * 1.15)) {
+      lines.push(cur)
+      cur = w
+    } else cur = next
+  }
+  if (cur) lines.push(cur)
+  return lines.join('\n')
+}
+
+const WORD_COLORS = ['#ffffff', '#ffe14d', '#4ade80']
+
+/**
+ * Генератор текста субтитра в шаблоне (над безопасной зоной снизу). words — начала слов от начала события,
+ * idx — номер слова в ролике (у «По слову» цвета чередуются).
+ */
+export function subGen(style: SubStyleId, text: string, words?: number[], look?: { y: number; size: number }, idx = 0): Generator {
   const k = look?.size ?? 1
   const y = look?.y ?? 0.68
-  const base: Generator = { type: 'text', color: '#ffffff', color2: '#000000', text, size: 0.04 * k, x: 0.5, y, align: 'center', bold: true, outline: 0.13, outlineColor: '#000000', shadow: true, font: 'system' }
+  const base: Generator = { type: 'text', color: '#ffffff', color2: '#000000', text, size: 0.046 * k, x: 0.5, y, align: 'center', bold: true, weight: 900, outline: 0.16, outlineColor: '#000000', shadow: true, font: 'system', lineHeight: 1.12, anim: 'pop', animDur: 0.18 }
+  const big = (t: string, max: number) => wrapWords(cleanSub(t, true), max)
   switch (style) {
     case 'yellow':
-      return { ...base, words, hlColor: '#ffe11a' }
+      return { ...base, text: big(text, 13), words, hlColor: '#ffe14d', hlScale: 1.1 }
     case 'pill':
-      return { ...base, text: text.toUpperCase(), words, hlColor: '#16c75e', hlBox: true, outline: 0.11 }
+      return { ...base, text: big(text, 12), words, hlColor: '#16c75e', hlBox: true, hlScale: 1.05, outline: 0.14 }
     case 'word':
-      return { ...base, text: text.toUpperCase().replace(/[,.;:!?…]+$/, ''), size: 0.068 * k, outline: 0.14, words: [0], hlColor: '#ffffff' }
+      return { ...base, text: cleanSub(text, true), color: WORD_COLORS[idx % WORD_COLORS.length], size: 0.078 * k, outline: 0.15, animDur: 0.16 }
     case 'neon':
-      return { ...base, color: '#9cf6ff', outline: 0.1, outlineColor: '#0a4bff', words, hlColor: '#ffffff' }
+      return { ...base, text: big(text, 13), color: '#e8feff', glow: '#00e5ff', outline: 0.05, outlineColor: '#00a3c4', shadow: false, weight: 800, words, hlColor: '#ff5ce1', hlScale: 1.08 }
     case 'box':
-      return { ...base, outline: 0, shadow: false, box: true, boxColor: 'rgba(0,0,0,0.72)', bold: false, size: 0.034 * k }
+      return { ...base, text: wrapWords(cleanSub(text, false), 22), weight: 600, size: 0.036 * k, outline: 0, shadow: false, box: true, boxColor: 'rgba(0,0,0,0.68)', boxRadius: 0.28, lineHeight: 1.35, anim: 'fade', animDur: 0.12 }
     default:
-      return base
+      // классика: обычный регистр, плотная обводка, мягкое появление
+      return { ...base, text: wrapWords(cleanSub(text, false), 20), weight: 700, size: 0.04 * k, outline: 0.11, anim: 'fade', animDur: 0.12 }
   }
 }
 
@@ -209,17 +248,20 @@ function bannerEvents(b: ShortBanner): TLEvent[] {
  */
 export function overlayEvents(c: ShortClip, freeze = true): { tracks: Track[]; events: TLEvent[] } {
   const len = c.end - c.start
-  const b0 = c.banner && c.banner.dur > 0 ? { ...c.banner, at: clamp(c.banner.at, 0, len) } : null
+  void len
+  const b0 = bannerOf(c)
   const b = b0 && !freeze ? { ...b0, freeze: false } : b0
   const tl = freeze ? timeMap(c) : (t: number) => t
   const events: TLEvent[] = b ? bannerEvents(b) : []
   const style = c.subStyle ?? DEFAULT_SUB_STYLE
+  let idx = 0
   const sub = (st: number, en: number, p: { text: string; words?: number[] }, shift: number) => {
     if (en - st < 0.05) return
     const words = p.words?.map((w) => Math.max(0, w + shift - st))
-    events.push(makeEvent({ trackId: T.subs, kind: 'video', start: st, length: en - st, name: p.text.slice(0, 40), gen: subGen(style, p.text, words, c.subLook) }))
+    events.push(makeEvent({ trackId: T.subs, kind: 'video', start: st, length: en - st, name: p.text.slice(0, 40), gen: subGen(style, p.text, words, c.subLook, idx) }))
   }
   for (const p of subItems(c)) {
+    idx++
     // пока идёт реклама, субтитры прячутся
     if (!b || p.end <= b.at || (!b.freeze && p.start >= b.at + b.dur)) sub(p.start, p.end, p, 0)
     else if (b.freeze) {
@@ -248,7 +290,7 @@ export function shortDoc(doc: Doc, c: ShortClip, projW: number, projH: number): 
     // фон и стоп-кадр — только видео, без звука (иначе звук задвоится или растянется)
     [bg]: { id: bg, name: 'фон', tracks: doc.tracks.filter((t) => t.kind === 'video'), events: doc.events.filter((e) => e.kind === 'video') },
   }
-  const b = c.banner && c.banner.dur > 0 ? { ...c.banner, at: clamp(c.banner.at, 0, len) } : null
+  const b = bannerOf(c)
   const tl = timeMap(c)
   // куски ролика: до баннера, стоп-кадр, после (без стоп-кадра — один кусок)
   const segs: { at: number; len: number; from: number; freeze: boolean }[] = []
@@ -288,6 +330,12 @@ export function shortDoc(doc: Doc, c: ShortClip, projW: number, projH: number): 
   }
   const ov = overlayEvents(c)
   events.push(...ov.events)
+  // озвучка рекламы — на своей звуковой дорожке, пока видео стоит
+  const vm = b?.voice?.mediaId ? mediaById(b.voice.mediaId) : null
+  if (b && vm) {
+    tracks.push(track('__sva', 'audio', 'Озвучка'))
+    events.push(makeEvent({ trackId: '__sva', kind: 'audio', start: b.at + 0.15, length: Math.min(vm.duration || b.dur, b.dur - 0.15), mediaId: vm.id, name: 'озвучка' }))
+  }
   return { tracks: [...ov.tracks, ...tracks], events, markers: [], regions: [], nests, buses: doc.buses }
 }
 
@@ -502,18 +550,57 @@ export function pickFragments(env: number[], dt: number, end: number, count = 5)
   return out.sort((p, q) => p.start - q.start)
 }
 
-// ---------------------------------------------------------------- этап 5: генерация баннера на Mac
+// ---------------------------------------------------------------- генерация рекламы: ChatGPT или этот Mac
 
-/** Тексты баннера по описанию (Apple Intelligence на этом Mac). */
-export async function genBannerText(about: string): Promise<{ title: string; subtitle: string; cta: string }> {
+/** Ключ ChatGPT сохранён? Возвращает последние 4 символа ключа или null. */
+export async function aiKeyStatus(): Promise<string | null> {
   const { invoke } = await import('@tauri-apps/api/core')
-  return JSON.parse(await invoke<string>('jc_gen_text', { about }))
+  return invoke<string | null>('ai_key_status')
 }
 
-/** Картинка баннера (Image Playground на этом Mac) → PNG в кэше, путь. */
-export async function genBannerImage(prompt: string, style: string) {
+export async function aiKeySet(key: string) {
+  const { invoke } = await import('@tauri-apps/api/core')
+  await invoke('ai_key_set', { key })
+}
+
+export interface AdText {
+  title: string
+  subtitle: string
+  cta: string
+  voice: string
+}
+
+/** Тексты рекламы и озвучки: ChatGPT, если есть ключ, иначе Apple Intelligence на этом Mac. */
+export async function genAdText(about: string): Promise<AdText> {
+  const { invoke } = await import('@tauri-apps/api/core')
+  const gpt = !!(await aiKeyStatus())
+  const r = JSON.parse(await invoke<string>(gpt ? 'jc_ai_text' : 'jc_gen_text', { about })) as Partial<AdText>
+  return { title: r.title ?? about, subtitle: r.subtitle ?? '', cta: r.cta ?? 'Подробнее', voice: r.voice ?? '' }
+}
+
+/** Картинка рекламы → PNG в кэше: ChatGPT (gpt-image), если есть ключ, иначе Image Playground. */
+export async function genAdImage(about: string) {
   const { invoke } = await import('@tauri-apps/api/core')
   const out = await tempPath(`banner-${uid()}.png`)
-  await invoke('jc_gen_image', { prompt, style, out })
+  if (await aiKeyStatus()) await invoke('jc_ai_image', { about, out })
+  else await invoke('jc_gen_image', { prompt: about, style: 'illustration', out })
   return out
 }
+
+/** Озвучка текста → WAV в кэше; engine openai — голос ChatGPT, mac — системный русский голос. */
+export async function genVoice(text: string, engine: 'openai' | 'mac', voice?: string) {
+  const { invoke } = await import('@tauri-apps/api/core')
+  const out = await tempPath(`voice-${uid()}.wav`)
+  const dur = await invoke<number>('jc_tts', { text, out, engine, voice: voice ?? null })
+  return { path: out, dur }
+}
+
+/** Голоса ChatGPT для озвучки. */
+export const GPT_VOICES: { id: string; label: string }[] = [
+  { id: 'nova', label: 'Нова (женский, бодрый)' },
+  { id: 'shimmer', label: 'Шиммер (женский, мягкий)' },
+  { id: 'coral', label: 'Корал (женский, тёплый)' },
+  { id: 'onyx', label: 'Оникс (мужской, низкий)' },
+  { id: 'echo', label: 'Эхо (мужской)' },
+  { id: 'ash', label: 'Эш (мужской, энергичный)' },
+]

@@ -65,10 +65,12 @@ export function mapNested(E: TLEvent, tr: Track, inner: Pick<Doc, 'tracks' | 'ev
     motion: nt.kind === 'video' ? (nt.motion ?? tr.motion) : nt.motion,
   }))
   const end = E.start + E.length
+  // скорость вложенного клипа: время внутри идёт в R раз быстрее (R ≈ 0 — стоп-кадр)
+  const R = Math.max(1e-6, rateOf(E))
   const events: TLEvent[] = []
   for (const ne of inner.events) {
-    const vs = E.start + ne.start - E.offset
-    const ve = vs + ne.length
+    const vs = E.start + (ne.start - E.offset) / R
+    const ve = vs + ne.length / R
     const a = Math.max(vs, E.start)
     const b = Math.min(ve, end)
     if (b - a <= 1e-6) continue
@@ -79,7 +81,8 @@ export function mapNested(E: TLEvent, tr: Track, inner: Pick<Doc, 'tracks' | 'ev
       trackId: ids(ne.trackId),
       start: a,
       length: b - a,
-      offset: ne.offset + cut * rateOf(ne),
+      offset: ne.offset + cut * R * rateOf(ne),
+      ...(R !== 1 ? { rate: rateOf(ne) * R } : {}),
       level: ne.level * E.level,
       mute: ne.mute || E.mute,
       fx: ne.kind === 'video' ? [...ne.fx, ...E.fx] : ne.fx,
