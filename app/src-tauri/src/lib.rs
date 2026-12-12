@@ -143,6 +143,7 @@ pub fn run() {
             encoder::clear_proxy_cache,
             encoder::jc_probe,
             encoder::jc_audio,
+            encoder::jc_audio_batch,
             encoder::jc_peaks,
             encoder::jc_peak,
             encoder::jc_stabilize,

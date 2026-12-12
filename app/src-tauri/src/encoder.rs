@@ -402,6 +402,40 @@ pub async fn jc_audio(path: String, from: f64, dur: f64, rate: u32) -> Result<ta
     Ok(tauri::ipc::Response::new(bytes))
 }
 
+#[derive(serde::Deserialize, serde::Serialize)]
+pub struct AudioSlice {
+    path: String,
+    from: f64,
+    dur: f64,
+    rate: u32,
+}
+
+/// Пакетное декодирование кусков звука в одном процессе jcenc (кэширует открытые файлы при сотнях нарезок).
+#[tauri::command]
+pub async fn jc_audio_batch(items: Vec<AudioSlice>) -> Result<tauri::ipc::Response, String> {
+    let json = serde_json::to_vec(&items).map_err(|e| e.to_string())?;
+    let bytes = tauri::async_runtime::spawn_blocking(move || -> Result<Vec<u8>, String> {
+        let mut child = Command::new(jcenc_path()?)
+            .arg("--audio-batch")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .map_err(|e| e.to_string())?;
+        if let Some(mut stdin) = child.stdin.take() {
+            stdin.write_all(&json).map_err(|e| e.to_string())?;
+        }
+        let out = child.wait_with_output().map_err(|e| e.to_string())?;
+        if !out.status.success() {
+            return Err(String::from_utf8_lossy(&out.stderr).trim().to_string());
+        }
+        Ok(out.stdout)
+    })
+    .await
+    .map_err(|e| e.to_string())??;
+    Ok(tauri::ipc::Response::new(bytes))
+}
+
 /// Волна звука: пиковые уровни float32, rate точек в секунду (для файлов любого размера).
 #[tauri::command]
 pub async fn jc_peaks(path: String, rate: u32) -> Result<tauri::ipc::Response, String> {

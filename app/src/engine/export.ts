@@ -222,13 +222,9 @@ function prerollSeconds(rawDoc: Doc = useEditor.getState().doc) {
   return Math.max(2, ...doc.tracks.filter((t) => t.kind === 'audio').map((t) => effectTail(t.afx) + 0.5), ...(doc.buses ?? []).map((b) => effectTail(b.afx) + 0.5))
 }
 
-/** Кусок звука файла через нативный декодер: PCM стерео нужной частоты. null — звука нет или файл не читается. */
-async function nativeAudio(ctx: BaseAudioContext, path: string, from: number, dur: number, rate: number): Promise<AudioBuffer | null> {
-  const { invoke } = await import('@tauri-apps/api/core')
-  const raw = await invoke<ArrayBuffer>('jc_audio', { path, from: Math.max(0, from), dur, rate }).catch(() => null)
-  if (!raw || raw.byteLength < 8) return null
-  const pcm = new Float32Array(raw)
+function pcmToBuffer(ctx: BaseAudioContext, pcm: Float32Array, rate: number): AudioBuffer | null {
   const n = Math.floor(pcm.length / 2)
+  if (n <= 0) return null
   const buf = ctx.createBuffer(2, n, rate)
   const L = buf.getChannelData(0)
   const R = buf.getChannelData(1)
@@ -237,6 +233,41 @@ async function nativeAudio(ctx: BaseAudioContext, path: string, from: number, du
     R[i] = pcm[2 * i + 1]
   }
   return buf
+}
+
+/** Кусок звука файла через нативный декодер: PCM стерео нужной частоты. null — звука нет или файл не читается. */
+async function nativeAudio(ctx: BaseAudioContext, path: string, from: number, dur: number, rate: number): Promise<AudioBuffer | null> {
+  const { invoke } = await import('@tauri-apps/api/core')
+  const raw = await invoke<ArrayBuffer>('jc_audio', { path, from: Math.max(0, from), dur, rate }).catch(() => null)
+  if (!raw || raw.byteLength < 8) return null
+  return pcmToBuffer(ctx, new Float32Array(raw), rate)
+}
+
+/** Пакетное декодирование всех кусков окна одним вызовом jcenc (при сотнях нарезок в разы быстрее). */
+async function nativeAudioBatch(
+  ctx: BaseAudioContext,
+  items: { path: string; from: number; dur: number; rate: number }[],
+): Promise<(AudioBuffer | null)[] | null> {
+  if (!items.length) return []
+  const { invoke } = await import('@tauri-apps/api/core')
+  const raw = await invoke<ArrayBuffer>('jc_audio_batch', { items }).catch(() => null)
+  if (!raw) return null
+  const view = new DataView(raw)
+  const out: (AudioBuffer | null)[] = []
+  let off = 0
+  for (const it of items) {
+    if (off + 4 > raw.byteLength) return null
+    const len = view.getUint32(off, true)
+    off += 4
+    if (off + len > raw.byteLength) return null
+    if (len >= 8) {
+      // копируем, если смещение не кратно 4 (после 4-байтового заголовка всегда кратно, если len кратен 4)
+      const pcm = off % 4 === 0 && len % 4 === 0 ? new Float32Array(raw, off, len / 4) : new Float32Array(raw.slice(off, off + len))
+      out.push(pcmToBuffer(ctx, pcm, it.rate))
+    } else out.push(null)
+    off += len
+  }
+  return out
 }
 
 export async function mixAudio(start: number, end: number, sampleRate: number, signal: AbortSignal, rawDoc?: Doc): Promise<AudioBuffer | null> {
@@ -257,6 +288,29 @@ export async function mixAudio(start: number, end: number, sampleRate: number, s
   const cache = new Map<string, AudioBuffer | null>()
   let any = false
   const busNodes = new Map<string, AudioNode>()
+
+  // собираем все нужные куски файлов с диска и декодируем их одним пакетным вызовом jcenc
+  const diskReq: { id: string; path: string; from: number; dur: number; rate: number }[] = []
+  for (const tr of doc.tracks) {
+    if (tr.kind !== 'audio' || tr.mute || (solo && !tr.solo)) continue
+    for (const e of doc.events) {
+      if (e.trackId !== tr.id || e.mute) continue
+      const a = Math.max(e.start, start)
+      const b = Math.min(e.start + e.length, end)
+      if (b <= a) continue
+      const m = mediaById(e.mediaId)
+      if (!m?.url || !m.path) continue
+      const s0 = srcTime(e, a - e.start)
+      const s1 = srcTime(e, b - e.start)
+      diskReq.push({ id: e.id, path: m.path, from: Math.max(0, Math.min(s0, s1)), dur: Math.abs(s1 - s0) + 0.05, rate: sampleRate })
+    }
+  }
+  const diskBufs = new Map<string, AudioBuffer | null>()
+  if (diskReq.length > 1) {
+    if (signal.aborted) throw new DOMException('Отменено', 'AbortError')
+    const batch = await nativeAudioBatch(ctx, diskReq)
+    if (batch) diskReq.forEach((r, i) => diskBufs.set(r.id, batch[i]))
+  }
 
   for (const tr of doc.tracks) {
     if (tr.kind !== 'audio' || tr.mute || (solo && !tr.solo)) continue
@@ -303,8 +357,8 @@ export async function mixAudio(start: number, end: number, sampleRate: number, s
       let buf: AudioBuffer | null
       let bufOffset = from
       if (m.path) {
-        // файл с диска: декодируется только нужный кусок, нативно — без загрузки всего файла в память
-        buf = await nativeAudio(ctx, m.path, from, dur + 0.05, sampleRate)
+        // файл с диска: уже декодирован пакетно выше, иначе — одиночный вызов нативного декодера
+        buf = diskBufs.has(e.id) ? (diskBufs.get(e.id) ?? null) : await nativeAudio(ctx, m.path, from, dur + 0.05, sampleRate)
         bufOffset = 0
       } else {
         if (!cache.has(m.id)) {
