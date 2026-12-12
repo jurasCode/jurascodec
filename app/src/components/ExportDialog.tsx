@@ -29,6 +29,8 @@ const CARDS: Record<ExportPreset, { title: string; sub: string }> = {
 }
 
 
+const nowMs = () => performance.now()
+
 function Row({ label, children }: { label: string; children: React.ReactNode }) {
   return (
     <>
@@ -95,7 +97,7 @@ function ExportForm({ busy, setBusy }: { busy: boolean; setBusy: (b: boolean) =>
     if (dur <= 0) return toast.error('Нечего рендерить: таймлайн пуст')
     setBusy(true)
     abort.current = new AbortController()
-    const t0 = performance.now()
+    const t0 = nowMs()
     const opts = {
       preset,
       quality,
@@ -105,7 +107,7 @@ function ExportForm({ busy, setBusy }: { busy: boolean; setBusy: (b: boolean) =>
       hdr: hdr && hdrOk ? ('hlg' as const) : undefined,
       signal: abort.current.signal,
       onProgress: (p: number, frame: number, total: number) => {
-        const el = (performance.now() - t0) / 1000
+        const el = (nowMs() - t0) / 1000
         const eta = p > 0.02 ? Math.max(0, el / p - el) : NaN
         setProgress({ p, frame, total, eta: Number.isFinite(eta) ? `${Math.ceil(eta)} с` : '…' })
       },
@@ -131,7 +133,7 @@ function ExportForm({ busy, setBusy }: { busy: boolean; setBusy: (b: boolean) =>
           else await exportProject(o, file)
           done += part
         }
-        const secs = ((performance.now() - t0) / 1000).toFixed(1)
+        const secs = ((nowMs() - t0) / 1000).toFixed(1)
         notifyRendered(`Регионы: ${regionList.length} файлов за ${secs} с`, dir)
         useEditor.setState({ renderOpen: false })
         return
@@ -142,11 +144,11 @@ function ExportForm({ busy, setBusy }: { busy: boolean; setBusy: (b: boolean) =>
       if (!path) return
       if (PRESETS[preset].native) {
         const res = await exportJurasCodec(opts, path)
-        const secs = (performance.now() - t0) / 1000
+        const secs = (nowMs() - t0) / 1000
         notifyRendered(`${CARDS[preset].title}: готово за ${secs.toFixed(1)} с — ${(res.bytes / 1048576).toFixed(1)} МБ, ${(res.frames / secs).toFixed(0)} кадр/с`, path)
       } else {
         const bytes = await exportProject(opts, path)
-        const secs = ((performance.now() - t0) / 1000).toFixed(1)
+        const secs = ((nowMs() - t0) / 1000).toFixed(1)
         notifyRendered(`Готово за ${secs} с — ${(bytes / 1048576).toFixed(1)} МБ`, path)
       }
       useEditor.setState({ renderOpen: false })

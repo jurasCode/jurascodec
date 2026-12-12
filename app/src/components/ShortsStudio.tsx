@@ -13,8 +13,6 @@ import { cn } from '@/lib/utils'
 import { mediaById, projectEnd, rateOf, setCursor, useEditor } from '@/store/editor'
 import type { ShortClip, TLEvent } from '@/store/types'
 
-export { useStudio, toggleStudio } from '@/lib/studio'
-
 const NO_SHORTS: ShortClip[] = []
 
 const TOOLS: { id: StudioTool; label: string; icon: typeof Crop }[] = [
@@ -31,17 +29,13 @@ export function ShortsStudio() {
 }
 
 function StudioInner() {
-  const shortsLive = useEditor((s) => s.doc.shorts ?? NO_SHORTS)
+  const shorts = useEditor((s) => s.doc.shorts ?? NO_SHORTS)
   const { sel: selId, tool, busy } = useStudio()
   const timeSel = useEditor((s) => s.timeSel)
   const regions = useEditor((s) => s.doc.regions)
   const [addOpen, setAddOpen] = useState(false)
   const [expOpen, setExpOpen] = useState(false)
   const [hint, setHint] = useState<number | null>(null)
-  // во время экспорта документ проекта временно подменён — список роликов берётся из снимка
-  const keep = useRef(shortsLive)
-  if (!busy || !busy.what.startsWith('Экспорт')) keep.current = shortsLive
-  const shorts = keep.current
   const c = shorts.find((x) => x.id === selId) ?? shorts[0] ?? null
 
   useEffect(() => {
@@ -539,10 +533,10 @@ function Transport({ c }: { c: ShortClip }) {
 function Strip({ c }: { c: ShortClip }) {
   const cursor = useEditor((s) => s.cursor)
   const ref = useRef<HTMLDivElement>(null)
-  const [view, setView] = useState(() => span(c))
+  const [view, setView] = useState(() => span(c.start, c.end))
   const drag = useRef<{ kind: 'start' | 'end' | 'ad' | 'seek'; x0: number; v0: number } | null>(null)
   useEffect(() => {
-    if (!drag.current) setView(span(c))
+    if (!drag.current) setView(span(c.start, c.end))
   }, [c.id, c.start, c.end])
   const toT = (clientX: number) => {
     const r = ref.current!.getBoundingClientRect()
@@ -572,7 +566,7 @@ function Strip({ c }: { c: ShortClip }) {
     drag.current = null
     if (d.kind !== 'seek') {
       updShort(c.id, {}, d.kind === 'ad' ? 'Студия: место рекламы' : 'Студия: границы ролика')
-      setView(span(c))
+      setView(span(c.start, c.end))
     }
   }
   const b = c.banner
@@ -617,7 +611,7 @@ function Strip({ c }: { c: ShortClip }) {
 }
 
 /** Видимый кусок проекта на полосе: ролик и по 15 % его длины по бокам. */
-function span(c: ShortClip) {
-  const pad = Math.max(2, (c.end - c.start) * 0.15)
-  return { a: Math.max(0, c.start - pad), b: Math.min(projectEnd(), c.end + pad) }
+function span(start: number, end: number) {
+  const pad = Math.max(2, (end - start) * 0.15)
+  return { a: Math.max(0, start - pad), b: Math.min(projectEnd(), end + pad) }
 }

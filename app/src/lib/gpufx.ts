@@ -60,6 +60,7 @@ interface Ctx {
   canvas: HTMLCanvasElement
   gl: WebGL2RenderingContext
   progs: Record<string, WebGLProgram>
+  locs: Record<string, Record<string, WebGLUniformLocation | null>>
   tex: WebGLTexture[] // 0 — исходный слой, 1/2 — промежуточные
   fbo: WebGLFramebuffer[]
   tab: WebGLTexture
@@ -69,7 +70,11 @@ interface Ctx {
 
 let ctx: Ctx | null = null
 let broken = false
-const cubes = new WeakMap<Lut3D, WebGLTexture>()
+// ограниченные LRU-кэши 3D LUT и грейдов с освобождением GPU-текстур (без утечек VRAM и без пересчёта на кроссфейде)
+const MAX_CUBES = 16
+const MAX_GRADES = 8
+const cubes = new Map<Lut3D, WebGLTexture>()
+const gradeCubes = new Map<Lut3D, WebGLTexture>()
 
 function compile(gl: WebGL2RenderingContext, fs: string): WebGLProgram {
   const mk = (type: number, src: string) => {
@@ -105,7 +110,20 @@ function init(): Ctx | null {
     const gl = canvas.getContext('webgl2', { premultipliedAlpha: false, alpha: true, antialias: false, depth: false, preserveDrawingBuffer: true })
     if (!gl) throw new Error('нет WebGL2')
     const progs: Record<string, WebGLProgram> = {}
-    for (const [k, fs] of Object.entries(FS)) progs[k] = compile(gl, fs)
+    const locs: Record<string, Record<string, WebGLUniformLocation | null>> = {}
+    const uniformNames: Record<string, string[]> = {
+      copy: ['src'],
+      matrix: ['src', 'm', 'off'],
+      lut: ['src', 'tab'],
+      lut3d: ['src', 'cube', 'n', 'mixv'],
+      chroma: ['src', 'key', 'k'],
+      box: ['src', 'dir', 'r'],
+    }
+    for (const [k, fs] of Object.entries(FS)) {
+      const p = compile(gl, fs)
+      progs[k] = p
+      locs[k] = Object.fromEntries((uniformNames[k] ?? []).map((u) => [u, gl.getUniformLocation(p, u)]))
+    }
     const vb = gl.createBuffer()
     gl.bindBuffer(gl.ARRAY_BUFFER, vb)
     gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1, -1, 1, -1, -1, 1, 1, 1]), gl.STATIC_DRAW)
@@ -114,7 +132,7 @@ function init(): Ctx | null {
     const tex = [tex2d(gl, gl.NEAREST), tex2d(gl, gl.NEAREST), tex2d(gl, gl.NEAREST)]
     const fbo = [null, gl.createFramebuffer()!, gl.createFramebuffer()!] as WebGLFramebuffer[]
     const tab = tex2d(gl, gl.NEAREST)
-    ctx = { canvas, gl, progs, tex, fbo, tab, w: 0, h: 0 }
+    ctx = { canvas, gl, progs, locs, tex, fbo, tab, w: 0, h: 0 }
   } catch (e) {
     console.warn('GPU-превью недоступно:', e)
     broken = true
@@ -139,13 +157,15 @@ function resize(c: Ctx, w: number, h: number) {
   c.h = h
 }
 
-// таблица грейда меняется при каждом движении ползунка — для неё одна текстура, перезаписываемая на месте
-let gradeTex: WebGLTexture | null = null
-let gradeTexLut: Lut3D | null = null
 function cubeTex(c: Ctx, l: Lut3D, temp = false): WebGLTexture {
-  if (temp && gradeTex && gradeTexLut === l) return gradeTex
-  let t = temp ? undefined : cubes.get(l)
-  if (t) return t
+  const pool = temp ? gradeCubes : cubes
+  const limit = temp ? MAX_GRADES : MAX_CUBES
+  const hit = pool.get(l)
+  if (hit) {
+    pool.delete(l)
+    pool.set(l, hit)
+    return hit
+  }
   const { gl } = c
   // таблица → RGB8 n³ (значения LUT уже в своём диапазоне; входные — 0..1)
   const n = l.n
@@ -160,15 +180,21 @@ function cubeTex(c: Ctx, l: Lut3D, temp = false): WebGLTexture {
         data[i + 1] = Math.round(Math.min(1, Math.max(0, o[1])) * 255)
         data[i + 2] = Math.round(Math.min(1, Math.max(0, o[2])) * 255)
       }
-  t = temp ? (gradeTex ??= gl.createTexture()!) : gl.createTexture()!
+  let t: WebGLTexture
+  if (pool.size >= limit) {
+    const oldest = pool.keys().next().value!
+    t = pool.get(oldest)!
+    pool.delete(oldest)
+  } else {
+    t = gl.createTexture()!
+  }
   gl.bindTexture(gl.TEXTURE_3D, t)
   gl.pixelStorei(gl.UNPACK_ALIGNMENT, 1)
   gl.texImage3D(gl.TEXTURE_3D, 0, gl.RGB8, n, n, n, 0, gl.RGB, gl.UNSIGNED_BYTE, data)
   for (const k of [gl.TEXTURE_WRAP_S, gl.TEXTURE_WRAP_T, gl.TEXTURE_WRAP_R]) gl.texParameteri(gl.TEXTURE_3D, k, gl.CLAMP_TO_EDGE)
   gl.texParameteri(gl.TEXTURE_3D, gl.TEXTURE_MIN_FILTER, gl.LINEAR)
   gl.texParameteri(gl.TEXTURE_3D, gl.TEXTURE_MAG_FILTER, gl.LINEAR)
-  if (temp) gradeTexLut = l
-  else cubes.set(l, t)
+  pool.set(l, t)
   return t
 }
 
@@ -200,16 +226,16 @@ export function applyFxGpu(canvas: HTMLCanvasElement, fx: Fx[], scale: number): 
     gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA8, gl.RGBA, gl.UNSIGNED_BYTE, canvas)
     gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, false)
     // проходы: каждый читает cur и пишет в следующий буфер; последний — в сам canvas WebGL
-    const passes: { prog: string; set: (p: WebGLProgram) => void }[] = []
+    const passes: { prog: string; set: (loc: Record<string, WebGLUniformLocation | null>) => void }[] = []
     for (const op of ops) {
       if (op.k === 'matrix') {
         const m = op.m
         passes.push({
           prog: 'matrix',
-          set: (p) => {
+          set: (loc) => {
             // mat3 в GLSL — по столбцам
-            gl.uniformMatrix3fv(gl.getUniformLocation(p, 'm'), false, [m[0], m[4], m[8], m[1], m[5], m[9], m[2], m[6], m[10]])
-            gl.uniform3f(gl.getUniformLocation(p, 'off'), m[3], m[7], m[11])
+            gl.uniformMatrix3fv(loc.m, false, [m[0], m[4], m[8], m[1], m[5], m[9], m[2], m[6], m[10]])
+            gl.uniform3f(loc.off, m[3], m[7], m[11])
           },
         })
       } else if (op.k === 'lut') {
@@ -222,11 +248,11 @@ export function applyFxGpu(canvas: HTMLCanvasElement, fx: Fx[], scale: number): 
         }
         passes.push({
           prog: 'lut',
-          set: (p) => {
+          set: (loc) => {
             gl.activeTexture(gl.TEXTURE1)
             gl.bindTexture(gl.TEXTURE_2D, c.tab)
             gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA8, 256, 1, 0, gl.RGBA, gl.UNSIGNED_BYTE, data)
-            gl.uniform1i(gl.getUniformLocation(p, 'tab'), 1)
+            gl.uniform1i(loc.tab, 1)
             gl.activeTexture(gl.TEXTURE0)
           },
         })
@@ -234,12 +260,12 @@ export function applyFxGpu(canvas: HTMLCanvasElement, fx: Fx[], scale: number): 
         const l = lutFor(op.path)!
         passes.push({
           prog: 'lut3d',
-          set: (p) => {
+          set: (loc) => {
             gl.activeTexture(gl.TEXTURE2)
             gl.bindTexture(gl.TEXTURE_3D, cubeTex(c, l, op.path.startsWith('grade:')))
-            gl.uniform1i(gl.getUniformLocation(p, 'cube'), 2)
-            gl.uniform1f(gl.getUniformLocation(p, 'n'), l.n)
-            gl.uniform1f(gl.getUniformLocation(p, 'mixv'), op.m[0])
+            gl.uniform1i(loc.cube, 2)
+            gl.uniform1f(loc.n, l.n)
+            gl.uniform1f(loc.mixv, op.m[0])
             gl.activeTexture(gl.TEXTURE0)
           },
         })
@@ -247,9 +273,9 @@ export function applyFxGpu(canvas: HTMLCanvasElement, fx: Fx[], scale: number): 
         const m = op.m
         passes.push({
           prog: 'chroma',
-          set: (p) => {
-            gl.uniform3f(gl.getUniformLocation(p, 'key'), m[0], m[1], m[2])
-            gl.uniform4f(gl.getUniformLocation(p, 'k'), m[3], m[4], m[5], Math.max(0, Math.min(1, m[6])))
+          set: (loc) => {
+            gl.uniform3f(loc.key, m[0], m[1], m[2])
+            gl.uniform4f(loc.k, m[3], m[4], m[5], Math.max(0, Math.min(1, m[6])))
           },
         })
       } else if (op.k === 'blur') {
@@ -261,9 +287,9 @@ export function applyFxGpu(canvas: HTMLCanvasElement, fx: Fx[], scale: number): 
           ])
             passes.push({
               prog: 'box',
-              set: (p) => {
-                gl.uniform2f(gl.getUniformLocation(p, 'dir'), d[0], d[1])
-                gl.uniform1i(gl.getUniformLocation(p, 'r'), r)
+              set: (loc) => {
+                gl.uniform2f(loc.dir, d[0], d[1])
+                gl.uniform1i(loc.r, r)
               },
             })
       }
@@ -274,11 +300,12 @@ export function applyFxGpu(canvas: HTMLCanvasElement, fx: Fx[], scale: number): 
       const dst = last ? -1 : cur === 1 ? 2 : 1
       gl.bindFramebuffer(gl.FRAMEBUFFER, last ? null : c.fbo[dst])
       const p = c.progs[ps.prog]
+      const loc = c.locs[ps.prog]
       gl.useProgram(p)
       gl.activeTexture(gl.TEXTURE0)
       gl.bindTexture(gl.TEXTURE_2D, c.tex[cur])
-      gl.uniform1i(gl.getUniformLocation(p, 'src'), 0)
-      ps.set(p)
+      gl.uniform1i(loc.src, 0)
+      ps.set(loc)
       gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4)
       cur = dst
     })

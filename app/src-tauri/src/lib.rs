@@ -27,6 +27,30 @@ const VIEW_ITEMS: &[(&str, &str, &str)] = &[
     ("help.shortcuts", "Горячие клавиши", "F1"),
 ];
 
+/// Проверка пути записи/удаления: только абсолютный путь в пользовательских папках или /tmp, без системных каталогов и файлов секретов.
+pub(crate) fn check_write_path(path: &str) -> Result<(), String> {
+    let p = std::path::Path::new(path);
+    if !p.is_absolute() || path.contains("/../") || path.ends_with("/..") {
+        return Err("недопустимый путь файла".into());
+    }
+    if let Some(name) = p.file_name().and_then(|n| n.to_str()) {
+        if name == "openai.json" || name == "accounts.json" {
+            return Err("запись в служебный файл запрещена".into());
+        }
+    }
+    let ok_prefix = std::env::var("HOME")
+        .map(|h| path.starts_with(&format!("{h}/")))
+        .unwrap_or(false)
+        || path.starts_with("/Volumes/")
+        || path.starts_with("/tmp/")
+        || path.starts_with("/private/tmp/")
+        || path.starts_with("/private/var/folders/");
+    if !ok_prefix {
+        return Err("запись за пределы пользовательских папок запрещена".into());
+    }
+    Ok(())
+}
+
 /// Потоковая запись: кусок байт в файл по смещению (x-path, x-offset; x-offset «0» с x-truncate — новый файл).
 /// Рендер VP9 и WAV пишет файл частями, не держа его целиком в памяти.
 #[tauri::command]
@@ -40,6 +64,7 @@ fn file_write_at(request: tauri::ipc::Request<'_>) -> Result<(), String> {
         .decode_utf8()
         .map_err(|e| e.to_string())?
         .to_string();
+    check_write_path(&path)?;
     let offset: u64 = h("x-offset").and_then(|v| v.parse().ok()).unwrap_or(0);
     let mut f = std::fs::OpenOptions::new()
         .create(true)
@@ -66,6 +91,7 @@ fn save_file(request: tauri::ipc::Request<'_>) -> Result<(), String> {
     let path = percent_encoding::percent_decode_str(raw)
         .decode_utf8()
         .map_err(|e| e.to_string())?;
+    check_write_path(path.as_ref())?;
     // атомарная запись: сначала во временный файл рядом, затем переименование —
     // сбой или нехватка места посреди записи не испортят существующий файл
     let target = std::path::Path::new(path.as_ref());
@@ -205,22 +231,25 @@ pub fn run() {
 
             if let Some(w) = app.get_webview_window("main") {
                 let _ = w.set_title("JurasCodec");
-                // JC_SELFTEST=/папка — самопроверка рендера, JC_UPDATETEST=/папка — обновлений (app/src/lib/selftest.ts)
-                let test = std::env::var("JC_SELFTEST")
-                    .map(|d| format!("selftest={d}"))
-                    .or_else(|_| std::env::var("JC_UPDATETEST").map(|d| format!("updatetest={d}")))
-                    .or_else(|_| std::env::var("JC_MEDIATEST").map(|d| format!("mediatest={d}")))
-                    .or_else(|_| std::env::var("JC_CODECTEST").map(|d| format!("codectest={d}")));
-                if let Ok(hash) = test {
-                    let js = format!(
-                        "location.hash = {}; location.reload()",
-                        serde_json::to_string(&hash).unwrap_or_default()
-                    );
-                    let w2 = w.clone();
-                    std::thread::spawn(move || {
-                        std::thread::sleep(std::time::Duration::from_secs(3));
-                        let _ = w2.eval(&js);
-                    });
+                // JC_SELFTEST=/папка — самопроверка рендера, JC_UPDATETEST=/папка — обновлений (только в отладочной сборке)
+                #[cfg(debug_assertions)]
+                {
+                    let test = std::env::var("JC_SELFTEST")
+                        .map(|d| format!("selftest={d}"))
+                        .or_else(|_| std::env::var("JC_UPDATETEST").map(|d| format!("updatetest={d}")))
+                        .or_else(|_| std::env::var("JC_MEDIATEST").map(|d| format!("mediatest={d}")))
+                        .or_else(|_| std::env::var("JC_CODECTEST").map(|d| format!("codectest={d}")));
+                    if let Ok(hash) = test {
+                        let js = format!(
+                            "location.hash = {}; location.reload()",
+                            serde_json::to_string(&hash).unwrap_or_default()
+                        );
+                        let w2 = w.clone();
+                        std::thread::spawn(move || {
+                            std::thread::sleep(std::time::Duration::from_secs(3));
+                            let _ = w2.eval(&js);
+                        });
+                    }
                 }
             }
             Ok(())

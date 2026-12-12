@@ -138,18 +138,13 @@ export async function loadAutosave() {
 }
 
 /** Автосохранение несохранённой работы в файл программы (на случай сбоя). */
-/** Документ временно подменён (рендер ролика Студии Shorts) — автосохранения пропускаются. */
-let docLocked = false
-export const setDocLocked = (v: boolean) => (docLocked = v)
-
 export function startAutosave() {
   let timer = 0
   useEditor.subscribe((s, prev) => {
     if (s.doc === prev.doc && s.project === prev.project && s.notes === prev.notes && s.media === prev.media) return
-    if (s.startOpen || docLocked) return
+    if (s.startOpen) return
     clearTimeout(timer)
     timer = window.setTimeout(() => {
-      if (docLocked) return
       autosaveText = JSON.stringify({ ...serialize(), path: useEditor.getState().projectPath })
       void writeAppFile(AUTOSAVE_FILE, autosaveText).catch(() => {})
     }, 1500)
@@ -191,7 +186,7 @@ export function startFileAutosave() {
   window.setInterval(() => {
     const min = getSetting('fileAutosaveMinutes')
     const s = useEditor.getState()
-    if (!min || !s.dirty || !s.projectPath || s.startOpen || s.playing || s.gestureStart || docLocked) return
+    if (!min || !s.dirty || !s.projectPath || s.startOpen || s.playing || s.gestureStart) return
     if (Date.now() - last < min * 60_000) return
     last = Date.now()
     void saveProject(false, { auto: true })

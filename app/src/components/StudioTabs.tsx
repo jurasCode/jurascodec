@@ -625,7 +625,10 @@ export function PublishPanel({ c, upd }: { c: ShortClip; upd: Upd }) {
 function ApiUpload({ c, title, desc, tags }: { c: ShortClip; title: string; desc: string; tags: string }) {
   const [open, setOpen] = useState(false)
   const [acc, setAcc] = useState<Record<string, { name: string }>>({})
-  const [keys, setKeys] = useState<Record<string, { id: string; secret: string }>>({})
+  const [keys, setKeys] = useState<Record<string, { id: string; secret: string }>>(() => {
+    const ids = getSetting('pubClients')
+    return { youtube: { id: ids.youtube ?? '', secret: '' }, tiktok: { id: ids.tiktok ?? '', secret: '' } }
+  })
   const [state, setState] = useState<string | null>(null)
   const refresh = async () => {
     const { invoke } = await import('@tauri-apps/api/core')
@@ -633,12 +636,14 @@ function ApiUpload({ c, title, desc, tags }: { c: ShortClip; title: string; desc
   }
   useEffect(() => {
     if (!open) return
-    void refresh()
-    const ids = getSetting('pubClients')
-    setKeys({ youtube: { id: ids.youtube ?? '', secret: '' }, tiktok: { id: ids.tiktok ?? '', secret: '' } })
+    let alive = true
+    void import('@tauri-apps/api/core').then(({ invoke }) => invoke<Record<string, { name: string }>>('jc_accounts')).then((a) => alive && setAcc(a))
     let un: (() => void) | undefined
     void import('@tauri-apps/api/event').then(({ listen }) => listen<{ p: number }>('upload-progress', (e) => setState(`Загрузка — ${Math.round(e.payload.p * 100)}%`)).then((f) => (un = f)))
-    return () => un?.()
+    return () => {
+      alive = false
+      un?.()
+    }
   }, [open])
   const login = async (p: Provider) => {
     const k = keys[p]

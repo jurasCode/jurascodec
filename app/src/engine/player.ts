@@ -10,14 +10,14 @@ import { getSetting } from "@/lib/settings"
 import { PIXEL_ONLY_FX } from "@/lib/dnd"
 import { cellRect, flatDoc, type FlatEvent } from "@/lib/flatten"
 import { cachedFrame } from "@/lib/previewCache"
-import { buildChain, chainKey, ensureWorklet } from "@/lib/audiofx"
+import { buildChain, chainKey, chainLatency, ensureWorklet } from "@/lib/audiofx"
 import { compositeOp } from "@/lib/blend"
 import { setLutLoadedHandler } from "@/lib/curves"
 import { fxListAt } from "@/lib/fxkeys"
 import { imageObjectUrl } from "@/engine/media"
 import { rateOf, mediaById, projectEnd, setCursor, speedAt, srcTime, useEditor } from '@/store/editor'
 import { drawTitle } from '@/lib/titles'
-import type { Bus, Fx, Generator, Motion, TLEvent, Track } from '@/store/types'
+import type { Bus, Doc, Fx, Generator, Motion, ProjectSettings, TLEvent, Track } from '@/store/types'
 
 interface Slot {
   el: HTMLVideoElement | HTMLAudioElement
@@ -71,6 +71,9 @@ export interface RenderOpts {
   transparent?: boolean
   /** События, которые не рисовать (видео снизу, которое кодировщик берёт прямо из файла). */
   skip?: Set<string>
+  /** Явный документ и настройки проекта (например, экспорт Shorts без подмены основного проекта). */
+  doc?: Doc
+  project?: ProjectSettings
 }
 
 function applyMotion(ctx: CanvasRenderingContext2D, m: Motion, W: number, H: number) {
@@ -98,6 +101,10 @@ class Player {
 
   constructor() {
     useEditor.subscribe((s, prev) => {
+      if (s.media !== prev.media) {
+        const ids = new Set(s.media.map((m) => m.id))
+        for (const id of this.images.keys()) if (!ids.has(id)) this.images.delete(id)
+      }
       if (s.playing) return
       if (s.cursor !== prev.cursor || s.doc !== prev.doc || s.multicamMode !== prev.multicamMode || s.useProxies !== prev.useProxies || s.media !== prev.media) this.sync(s.cursor, false)
       if (
@@ -156,11 +163,11 @@ class Player {
     if (this.master) this.master.gain.value = s.masterMute ? 0 : s.masterLevel
   }
 
-  /** Шины дорожек: вход → эффекты дорожки → мастер. Перестраиваются при изменении эффектов. */
-  private buses = new Map<string, { input: GainNode; key: string; output: AudioNode }>()
+  /** Шины дорожек: вход → эффекты дорожки → выравнивание задержки → шина/мастер. Перестраиваются при изменении эффектов. */
+  private buses = new Map<string, { input: GainNode; key: string; output: AudioNode; dispose: () => void }>()
 
   /** Шины микшера: вход → эффекты шины → уровень → мастер. */
-  private mixBuses = new Map<string, { input: GainNode; key: string; output: AudioNode; gain: GainNode }>()
+  private mixBuses = new Map<string, { input: GainNode; key: string; output: AudioNode; gain: GainNode; dispose: () => void }>()
 
   private mixBus(b: Bus): GainNode | null {
     if (!this.audio || !this.master) return null
@@ -176,18 +183,19 @@ class Player {
     chain.output.connect(gain).connect(this.master)
     if (m) {
       m.input.disconnect()
-      m.input.connect(chain.input)
+      m.dispose()
       m.gain.disconnect()
-      this.mixBuses.set(b.id, { input: m.input, key, output: chain.output, gain })
+      m.input.connect(chain.input)
+      this.mixBuses.set(b.id, { input: m.input, key, output: chain.output, gain, dispose: chain.dispose })
       return m.input
     }
     const input = this.audio.createGain()
     input.connect(chain.input)
-    this.mixBuses.set(b.id, { input, key, output: chain.output, gain })
+    this.mixBuses.set(b.id, { input, key, output: chain.output, gain, dispose: chain.dispose })
     return input
   }
 
-  private bus(tr: Track, buses: Bus[] | undefined): GainNode | null {
+  private bus(tr: Track, buses: Bus[] | undefined, maxLat = 0): GainNode | null {
     if (!this.audio || !this.master) return null
     const trackId = tr.id
     const fx = tr.afx
@@ -195,22 +203,34 @@ class Player {
     const target = tr.busId ? buses?.find((b) => b.id === tr.busId) : undefined
     const out = target ? this.mixBus(target) : this.master
     if (!out) return null
-    const key = chainKey(fx) + '|' + (target?.id ?? '')
-    let b = this.buses.get(trackId)
+    const lag = Math.max(0, maxLat - (chainLatency(fx) + chainLatency(target?.afx)))
+    const key = `${chainKey(fx)}|${target?.id ?? ''}|${lag}`
+    const b = this.buses.get(trackId)
     if (b && b.key === key) return b.input
     const chain = buildChain(this.audio, fx)
-    chain.output.connect(out)
+    let tail: AudioNode = chain.output
+    if (lag > 0) {
+      const d = this.audio.createDelay(1)
+      d.delayTime.value = lag / this.audio.sampleRate
+      chain.output.connect(d)
+      tail = d
+    }
+    tail.connect(out)
+    const dispose = () => {
+      chain.dispose()
+      if (tail !== chain.output) tail.disconnect()
+    }
     if (b) {
-      // старая цепочка: вход переподключается к новой, хвост отключается от мастера
+      // старая цепочка: останавливаем worklet-узлы и переподключаем вход к новой
       b.input.disconnect()
+      b.dispose()
       b.input.connect(chain.input)
-      b.output.disconnect()
-      this.buses.set(trackId, { input: b.input, key, output: chain.output })
+      this.buses.set(trackId, { input: b.input, key, output: tail, dispose })
       return b.input
     }
     const input = this.audio.createGain()
     input.connect(chain.input)
-    this.buses.set(trackId, { input, key, output: chain.output })
+    this.buses.set(trackId, { input, key, output: tail, dispose })
     return input
   }
 
@@ -306,6 +326,8 @@ class Player {
     const alive = new Set<string>()
     const tracks = new Map(doc.tracks.map((tr) => [tr.id, tr]))
     const audioSolo = doc.tracks.some((tr) => tr.kind === 'audio' && tr.solo)
+    const busOf = (tr: Track) => (tr.busId ? doc.buses?.find((x) => x.id === tr.busId) : undefined)
+    const maxLat = Math.max(0, ...doc.tracks.filter((tr) => tr.kind === 'audio').map((tr) => chainLatency(tr.afx) + chainLatency(busOf(tr)?.afx)))
     const rate = Math.abs(s.playRate)
     const fps = s.project.fps
     // кадр есть в кэше превью — видео не декодируем (звук идёт как обычно)
@@ -343,8 +365,8 @@ class Player {
         // обратный звук в превью не воспроизводится (в готовом файле он есть)
         slot.gain.gain.value = audible && !e.reverse ? tr.level * envAt(tr.levelEnv, t, 1) * e.level * Math.sin((p * Math.PI) / 2) : 0
         slot.pan.pan.value = Math.max(-1, Math.min(1, envAt(tr.panEnv, t, tr.pan)))
-        // звук события идёт через шину своей дорожки (эффекты дорожки)
-        const input = this.bus(tr, doc.buses)
+        // звук события идёт через шину своей дорожки (эффекты дорожки + выравнивание задержки шумоподавления)
+        const input = this.bus(tr, doc.buses, maxLat)
         if (input && slot.bus !== tr.id) {
           slot.pan.disconnect()
           slot.pan.connect(input)
@@ -476,7 +498,8 @@ class Player {
     const canvas = target ?? this.canvas
     if (!canvas) return
     const s = useEditor.getState()
-    const { width: W0, height: H0 } = s.project
+    const proj = opts.project ?? s.project
+    const { width: W0, height: H0 } = proj
     let scale = 1
     if (!target) {
       if (s.previewSize === 'half') scale = 0.5
@@ -515,7 +538,7 @@ class Player {
       return
     }
     // сетка ракурсов мультикамеры — только в окне предпросмотра
-    const doc = flatDoc(s.doc, s.multicamMode && !target)
+    const doc = flatDoc(opts.doc ?? s.doc, s.multicamMode && !target)
     const videoTracks = doc.tracks.filter((tr) => tr.kind === 'video')
     const solo = videoTracks.some((tr) => tr.solo)
     // снизу вверх: верхняя дорожка — передний план

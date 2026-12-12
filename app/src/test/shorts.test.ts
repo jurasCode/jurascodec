@@ -64,11 +64,40 @@ describe('вложенный клип со скоростью', () => {
     const { makeEvent } = await import('@/store/editor')
     const tr = { id: 't', kind: 'video' as const, name: '', mute: false, solo: false, level: 1, pan: 0, color: '', height: 60 }
     const inner = { tracks: [tr], events: [makeEvent({ trackId: 't', kind: 'video', start: 0, length: 3, mediaId: 'm' })] }
-    const E = { ...makeEvent({ trackId: 'o', kind: 'video', start: 5, length: 4 }), nestId: 'n', offset: 1, rate: 1e-4 }
+    const E = { ...makeEvent({ trackId: 'o', kind: 'video', start: 5, length: 4 }), nestId: 'n', offset: 1, rate: 1e-6 }
     const [ev] = mapNested(E, tr, inner).events
     expect(ev.start).toBe(5)
     expect(ev.length).toBe(4)
     expect(ev.offset).toBeCloseTo(1)
-    expect(ev.rate).toBeCloseTo(1e-4)
+    expect(ev.rate).toBeCloseTo(1e-6)
+  })
+
+  it('Студия Shorts сохраняет вертикальное заполнение 9:16 и авто-кадр на стабилизированном клипе с Pan/Crop', async () => {
+    const { flatDoc } = await import('@/lib/flatten')
+    const { motionAt } = await import('@/lib/automation')
+    const { makeEvent } = await import('@/store/editor')
+    const tr = { id: 'v1', kind: 'video' as const, name: 'V1', mute: false, solo: false, level: 1, pan: 0, color: '#fff', height: 60 }
+    // клип на основном таймлайне со стабилизацией (Pan/Crop: масштаб 1,05 и сдвиг по X)
+    const clip = makeEvent({
+      trackId: 'v1',
+      kind: 'video',
+      start: 0,
+      length: 10,
+      mediaId: 'm1',
+      panCrop: [
+        { t: 0, x: 0.02, y: -0.01, scale: 1.05, rotation: 0 },
+        { t: 10, x: -0.02, y: 0.01, scale: 1.05, rotation: 0 },
+      ],
+    })
+    const base = { tracks: [tr], events: [clip], markers: [], regions: [] }
+    const short = { ...newShort(2, 8, 1), mode: 'fill' as const, focus: 0.5 }
+    const flat = flatDoc(shortDoc(base, short, 1920, 1080))
+    const ev = flat.events.find((e) => e.mediaId === 'm1')!
+    expect(ev.panCrop?.length).toBeGreaterThanOrEqual(2)
+    // масштаб 16:9 → 9:16 ≈ 3,16 × стабилизация 1,05 ≈ 3,32 (раньше сбрасывался обратно в 1,05)
+    const m0 = motionAt(ev.panCrop, 0)
+    expect(m0.scale).toBeGreaterThan(3.2)
+    // сдвиг фокуса Shorts (отрицательный при focus > 0) тоже сохранён
+    expect(m0.x).toBeLessThan(-0.4)
   })
 })

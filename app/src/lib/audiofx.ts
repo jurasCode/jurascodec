@@ -110,9 +110,10 @@ function gate(ctx: BaseAudioContext, input: AudioNode, output: AudioNode, f: Aud
   input.connect(vca).connect(output)
 }
 
-/** Построить цепочку эффектов. Возвращает вход и выход (без эффектов — один и тот же узел). */
-export function buildChain(ctx: BaseAudioContext, fx: AudioFx[] | undefined): { input: GainNode; output: AudioNode } {
+/** Построить цепочку эффектов. Возвращает вход, выход и функцию освобождения (останавливает AudioWorklet). */
+export function buildChain(ctx: BaseAudioContext, fx: AudioFx[] | undefined): { input: GainNode; output: AudioNode; dispose: () => void } {
   const input = ctx.createGain()
+  const worklets: AudioWorkletNode[] = []
   let last: AudioNode = input
   for (const f of fx ?? []) {
     if (f.bypass) continue
@@ -156,6 +157,7 @@ export function buildChain(ctx: BaseAudioContext, fx: AudioFx[] | undefined): { 
           channelCountMode: 'explicit',
           processorOptions: { reduction: p('reduction'), sensitivity: p('sensitivity') },
         })
+        worklets.push(node)
         last.connect(node)
         last = node
         break
@@ -222,7 +224,18 @@ export function buildChain(ctx: BaseAudioContext, fx: AudioFx[] | undefined): { 
       }
     }
   }
-  return { input, output: last }
+  return {
+    input,
+    output: last,
+    dispose: () => {
+      for (const w of worklets) {
+        w.port.postMessage('stop')
+        w.disconnect()
+      }
+      input.disconnect()
+      last.disconnect()
+    },
+  }
 }
 
 /** Ключ цепочки: перестраивать узлы только при изменении эффектов. */

@@ -329,26 +329,38 @@ func saveStore(_ path: String, _ s: [String: [String: String]]) {
 func b64url(_ d: Data) -> String { d.base64EncodedString().replacingOccurrences(of: "+", with: "-").replacingOccurrences(of: "/", with: "_").replacingOccurrences(of: "=", with: "") }
 func randomToken(_ n: Int) -> String { var b = [UInt8](repeating: 0, count: n); _ = SecRandomCopyBytes(kSecRandomDefault, n, &b); return b64url(Data(b)) }
 
+func escapeHTML(_ s: String) -> String {
+    s.replacingOccurrences(of: "&", with: "&amp;")
+        .replacingOccurrences(of: "<", with: "&lt;")
+        .replacingOccurrences(of: ">", with: "&gt;")
+        .replacingOccurrences(of: "\"", with: "&quot;")
+        .replacingOccurrences(of: "'", with: "&#39;")
+}
+
 /// Ждать один запрос браузера на 127.0.0.1:port и вернуть параметры адреса (code, state, error).
 func waitRedirect(port: UInt16, timeout: Int = 300) -> [String: String] {
     let fd = socket(AF_INET, SOCK_STREAM, 0)
+    guard fd >= 0 else { fail("не удалось открыть сокет для входа") }
     var yes: Int32 = 1
     setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &yes, socklen_t(MemoryLayout<Int32>.size))
     var addr = sockaddr_in(sin_len: UInt8(MemoryLayout<sockaddr_in>.size), sin_family: sa_family_t(AF_INET), sin_port: port.bigEndian, sin_addr: in_addr(s_addr: inet_addr("127.0.0.1")), sin_zero: (0, 0, 0, 0, 0, 0, 0, 0))
     let ok = withUnsafePointer(to: &addr) { $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { bind(fd, $0, socklen_t(MemoryLayout<sockaddr_in>.size)) } }
-    guard ok == 0, listen(fd, 4) == 0 else { fail("порт \(port) занят — закройте программу, которая его использует") }
+    guard ok == 0, listen(fd, 4) == 0 else { close(fd); fail("порт \(port) занят — закройте программу, которая его использует") }
     var tv = timeval(tv_sec: timeout, tv_usec: 0)
     setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, socklen_t(MemoryLayout<timeval>.size))
     while true {
         let c = accept(fd, nil, nil)
         if c < 0 { close(fd); fail("вход не завершён за \(timeout / 60) мин") }
+        var ctv = timeval(tv_sec: 10, tv_usec: 0)
+        setsockopt(c, SOL_SOCKET, SO_RCVTIMEO, &ctv, socklen_t(MemoryLayout<timeval>.size))
         var buf = [UInt8](repeating: 0, count: 8192)
         let n = read(c, &buf, buf.count)
         let reqLine = String(decoding: buf.prefix(max(0, n)), as: UTF8.self).split(separator: "\r\n").first ?? ""
         let path = reqLine.split(separator: " ").dropFirst().first.map(String.init) ?? ""
         var q: [String: String] = [:]
         if let comps = URLComponents(string: "http://x" + path) { for it in comps.queryItems ?? [] { q[it.name] = it.value ?? "" } }
-        let html = q["code"] != nil ? "<h2>Готово</h2><p>Вход выполнен. Вернитесь в JurasCodec — это окно можно закрыть.</p>" : "<h2>Вход не выполнен</h2><p>\(q["error_description"] ?? q["error"] ?? "")</p>"
+        let errMsg = escapeHTML(q["error_description"] ?? q["error"] ?? "")
+        let html = q["code"] != nil ? "<h2>Готово</h2><p>Вход выполнен. Вернитесь в JurasCodec — это окно можно закрыть.</p>" : "<h2>Вход не выполнен</h2><p>\(errMsg)</p>"
         let body = "<!doctype html><meta charset=utf-8><body style='font:16px -apple-system;padding:40px'>\(html)</body>"
         let resp = "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: \(body.utf8.count)\r\nConnection: close\r\n\r\n" + body
         _ = resp.withCString { write(c, $0, strlen($0)) }
@@ -360,9 +372,9 @@ func waitRedirect(port: UInt16, timeout: Int = 300) -> [String: String] {
 let YT_PORT: UInt16 = 53681, TT_PORT: UInt16 = 53682
 func redirectURI(_ provider: String) -> String { provider == "tiktok" ? "http://localhost:\(TT_PORT)/callback/" : "http://127.0.0.1:\(YT_PORT)" }
 
-// jcenc --oauth youtube|tiktok --client-id … --client-secret … --store <файл>: вход через браузер, токен — в файл.
+// jcenc --oauth youtube|tiktok --client-id … --store <файл>: вход через браузер, токен — в файл (секрет — через JC_OAUTH_SECRET).
 if let provider = opts["oauth"] {
-    let store = opt("store"), cid = opt("client-id"), secret = opts["client-secret"] ?? ""
+    let store = opt("store"), cid = opt("client-id"), secret = ProcessInfo.processInfo.environment["JC_OAUTH_SECRET"] ?? opts["client-secret"] ?? ""
     let verifier = randomToken(48), state = randomToken(16)
     let digest = Data(SHA256.hash(data: verifier.data(using: .utf8)!))
     var authURL: URLComponents
@@ -496,7 +508,9 @@ if let provider = opts["upload"] {
             p.httpMethod = "PUT"
             p.setValue("video/mp4", forHTTPHeaderField: "Content-Type")
             p.setValue("bytes \(off)-\(off + n - 1)/\(size)", forHTTPHeaderField: "Content-Range")
-            let (st2, d2, _) = httpSync(p, body: chunk(off, n))
+            var tries = 0
+            var (st2, d2, _) = httpSync(p, body: chunk(off, n))
+            while (st2 >= 500 || st2 == 0) && tries < 4 { tries += 1; sleep(UInt32(2 * tries)); (st2, d2, _) = httpSync(p, body: chunk(off, n)) }
             guard st2 == 201 || st2 == 206 || st2 == 200 else { fail("загрузка в TikTok прервана (\(st2)): \(String(decoding: d2, as: UTF8.self).prefix(300))") }
             print("progress \(String(format: "%.3f", Double(off + n) / Double(size)))"); fflush(stdout)
         }
@@ -768,14 +782,15 @@ if let src = opts["probe-in"] {
 }
 
 let outURL = URL(fileURLWithPath: opt("out"))
-let width = Int(opt("width"))!, height = Int(opt("height"))!
-let fpsNum = Int32(opt("fps-num"))!, fpsDen = Int64(opt("fps-den"))!
+guard let width = Int(opt("width")), width > 0, let height = Int(opt("height")), height > 0 else { fail("неверный размер кадра") }
+guard let fpsNum = Int32(opt("fps-num")), fpsNum > 0, let fpsDen = Int64(opt("fps-den")), fpsDen > 0 else { fail("неверная частота кадров") }
 let codec = opts["codec"] ?? "hevc"
-let quality = Float(opts["quality"] ?? "0.75")!
-let maxBitrate = Int(opts["max-bitrate"] ?? "40000000")!
-let fallbackBitrate = Int(opts["bitrate"] ?? "12000000")!
-let audioRate = Int(opts["audio-rate"] ?? "48000")!
-let channels = Int(opts["channels"] ?? "0")!
+guard let quality = Float(opts["quality"] ?? "0.75"),
+      let maxBitrate = Int(opts["max-bitrate"] ?? "40000000"),
+      let fallbackBitrate = Int(opts["bitrate"] ?? "12000000"),
+      let audioRate = Int(opts["audio-rate"] ?? "48000"),
+      let channels = Int(opts["channels"] ?? "0")
+else { fail("неверные параметры кодирования") }
 let fps = Double(fpsNum) / Double(fpsDen)
 
 // ---------------------------------------------------------------- запись MP4
@@ -1039,6 +1054,17 @@ var transfer: VTPixelTransferSession?
 func transferSession() -> VTPixelTransferSession {
     if transfer == nil { VTPixelTransferSessionCreate(allocator: nil, pixelTransferSessionOut: &transfer) }
     return transfer!
+}
+/// Отдельная сессия для перевода SD (BT.601) → BT.709: не загрязняет основную transferSession.
+var sdTransfer: VTPixelTransferSession?
+func sdTransferSession() -> VTPixelTransferSession {
+    if sdTransfer == nil {
+        VTPixelTransferSessionCreate(allocator: nil, pixelTransferSessionOut: &sdTransfer)
+        VTSessionSetProperty(sdTransfer!, key: kVTPixelTransferPropertyKey_DestinationYCbCrMatrix, value: kCVImageBufferYCbCrMatrix_ITU_R_709_2)
+        VTSessionSetProperty(sdTransfer!, key: kVTPixelTransferPropertyKey_DestinationColorPrimaries, value: kCVImageBufferColorPrimaries_ITU_R_709_2)
+        VTSessionSetProperty(sdTransfer!, key: kVTPixelTransferPropertyKey_DestinationTransferFunction, value: kCVImageBufferTransferFunction_ITU_R_709_2)
+    }
+    return sdTransfer!
 }
 
 /// Обработка кадра источника (та же математика, что в окне программы): цветовая матрица 3×4 (RGB, сдвиг в долях 0..1),
@@ -1472,16 +1498,12 @@ func composeFrame(_ img: CVPixelBuffer) -> CVPixelBuffer {
         let sd = m != nil && m != (kCVImageBufferYCbCrMatrix_ITU_R_709_2 as String)
         if sameSize && !sd { return img }
         if hdrMode != nil { return img } // масштаб и цвет переведёт toHDR при кодировании
-        if sd {
-            VTSessionSetProperty(transferSession(), key: kVTPixelTransferPropertyKey_DestinationYCbCrMatrix, value: kCVImageBufferYCbCrMatrix_ITU_R_709_2)
-            VTSessionSetProperty(transferSession(), key: kVTPixelTransferPropertyKey_DestinationColorPrimaries, value: kCVImageBufferColorPrimaries_ITU_R_709_2)
-            VTSessionSetProperty(transferSession(), key: kVTPixelTransferPropertyKey_DestinationTransferFunction, value: kCVImageBufferTransferFunction_ITU_R_709_2)
-        }
-        // другой размер — аппаратное масштабирование в размер проекта
+        // другой размер или SD (BT.601 → BT.709): аппаратное масштабирование/перевод в отдельной сессии
+        let xfer = sd ? sdTransferSession() : transferSession()
         guard let pool = VTCompressionSessionGetPixelBufferPool(vt) else { fail("нет пула кадров") }
         var dst: CVPixelBuffer?
         CVPixelBufferPoolCreatePixelBuffer(nil, pool, &dst)
-        guard let dst, VTPixelTransferSessionTransferImage(transferSession(), from: img, to: dst) == noErr else { fail("прямой путь: масштабирование") }
+        guard let dst, VTPixelTransferSessionTransferImage(xfer, from: img, to: dst) == noErr else { fail("прямой путь: масштабирование") }
         return dst
     }
     // со слоем: кадр в BGRA (с масштабированием), затем наложение слоя на векторных инструкциях

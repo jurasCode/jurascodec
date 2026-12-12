@@ -2,7 +2,8 @@
 // на виртуальных дорожках, а в режиме мультикамеры добавляется сетка всех ракурсов.
 // Таймлайн и правка работают с исходным документом; плеер, экспорт и сведение звука — с развёрнутым.
 
-import type { Doc, Nest, TLEvent, Track } from '@/store/types'
+import { isIdentity, motionAt } from '@/lib/automation'
+import type { Doc, Keyframe, Motion, Nest, TLEvent, Track } from '@/store/types'
 
 /** Ячейка сетки ракурсов мультикамеры (только предпросмотр). */
 export interface GridCell {
@@ -51,6 +52,72 @@ function expand(doc: Pick<Doc, 'tracks' | 'events'> & Partial<Doc>, nests: Recor
   return { tracks, events, markers: doc.markers ?? [], regions: doc.regions ?? [], nests: doc.nests, buses: doc.buses }
 }
 
+/** Сложить две трансформации (сначала внешняя, затем внутренняя): масштаб, поворот, сдвиг, обрезка и маска. */
+export function composeMotion(outer: Motion, inner: Motion): Motion {
+  if (isIdentity(outer)) return inner
+  if (isIdentity(inner)) return outer
+  const rad = (outer.rotation * Math.PI) / 180
+  const cos = Math.cos(rad)
+  const sin = Math.sin(rad)
+  const hasInnerCrop = (inner.cropL ?? 0) > 0 || (inner.cropT ?? 0) > 0 || (inner.cropR ?? 0) > 0 || (inner.cropB ?? 0) > 0
+  const hasInnerMask = !!inner.mask && inner.mask !== 'none'
+  const crop = hasInnerCrop ? inner : outer
+  const mask = hasInnerMask ? inner : outer
+  return {
+    x: outer.x + outer.scale * (inner.x * cos - inner.y * sin),
+    y: outer.y + outer.scale * (inner.x * sin + inner.y * cos),
+    scale: outer.scale * inner.scale,
+    rotation: outer.rotation + inner.rotation,
+    ...(crop.cropL ? { cropL: crop.cropL } : {}),
+    ...(crop.cropT ? { cropT: crop.cropT } : {}),
+    ...(crop.cropR ? { cropR: crop.cropR } : {}),
+    ...(crop.cropB ? { cropB: crop.cropB } : {}),
+    ...(mask.mask && mask.mask !== 'none'
+      ? {
+          mask: mask.mask,
+          maskX: mask.maskX,
+          maskY: mask.maskY,
+          maskW: mask.maskW,
+          maskH: mask.maskH,
+          maskFeather: mask.maskFeather,
+          maskInvert: mask.maskInvert,
+        }
+      : {}),
+  }
+}
+
+/** Объединить ключевые кадры Pan/Crop внешнего вложенного события и внутреннего клипа в локальном времени [0, len]. */
+function composePanCrop(
+  outerKeys: Keyframe[] | undefined,
+  innerKeys: Keyframe[] | undefined,
+  outerShift: number,
+  cut: number,
+  rate: number,
+  len: number,
+): Keyframe[] | undefined {
+  const hasO = !!outerKeys?.length
+  const hasI = !!innerKeys?.length
+  if (!hasO && !hasI) return undefined
+  if (hasO && !hasI) return outerKeys!.map((k) => ({ ...k, t: k.t + outerShift }))
+  if (!hasO && hasI) return cut > 0 || rate !== 1 ? innerKeys!.map((k) => ({ ...k, t: k.t / rate - cut })) : innerKeys
+  const raw: number[] = [0, len]
+  for (const k of outerKeys!) {
+    const u = k.t + outerShift
+    if (u > 1e-5 && u < len - 1e-5) raw.push(u)
+  }
+  for (const k of innerKeys!) {
+    const u = k.t / rate - cut
+    if (u > 1e-5 && u < len - 1e-5) raw.push(u)
+  }
+  raw.sort((p, q) => p - q)
+  const times: number[] = []
+  for (const t of raw) if (!times.length || t - times[times.length - 1] > 1e-5) times.push(t)
+  return times.map((u) => ({
+    t: u,
+    ...composeMotion(motionAt(outerKeys, u - outerShift), motionAt(innerKeys, (cut + u) * rate)),
+  }))
+}
+
 /**
  * Содержимое вложенного таймлайна в окне события E: время сдвигается на E.start − E.offset, всё за краями
  * события обрезается, громкость/прозрачность, mute, эффекты, Pan/Crop и фейды события E применяются к содержимому.
@@ -62,7 +129,12 @@ export function mapNested(E: TLEvent, tr: Track, inner: Pick<Doc, 'tracks' | 'ev
     mute: nt.mute || tr.mute,
     solo: false,
     level: nt.level * (nt.kind === tr.kind ? tr.level : 1),
-    motion: nt.kind === 'video' ? (nt.motion ?? tr.motion) : nt.motion,
+    motion:
+      nt.kind === 'video'
+        ? tr.motion && nt.motion
+          ? composeMotion(tr.motion, nt.motion)
+          : (nt.motion ?? tr.motion)
+        : nt.motion,
   }))
   const end = E.start + E.length
   // скорость вложенного клипа: время внутри идёт в R раз быстрее (R ≈ 0 — стоп-кадр)
@@ -100,7 +172,9 @@ export function mapNested(E: TLEvent, tr: Track, inner: Pick<Doc, 'tracks' | 'ev
       ev.fadeOutType = E.fadeOutType
       ev.fadeOutCurve = E.fadeOutCurve
     }
-    if (ne.kind === 'video' && E.panCrop?.length && !ne.panCrop?.length) ev.panCrop = E.panCrop.map((k) => ({ ...k, t: k.t + E.start - a }))
+    if (ne.kind === 'video' && (E.panCrop?.length || ne.panCrop?.length)) {
+      ev.panCrop = composePanCrop(E.panCrop, ne.panCrop, E.start - a, cut, R, b - a)
+    }
     events.push(ev)
   }
   return { tracks, events }

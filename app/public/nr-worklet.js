@@ -36,12 +36,6 @@ function fft(re, im, inv) {
 
 class Channel {
   constructor() {
-    this.inBuf = new Float32Array(N)
-    this.outBuf = new Float32Array(N + HOP)
-    this.fill = 0
-    this.pos = 0 // сколько новых отсчётов накоплено до следующего кадра
-    this.ready = new Float32Array(0)
-    this.readyPos = 0
     this.power = new Float32Array(N / 2 + 1)
     this.noise = new Float32Array(N / 2 + 1).fill(1e9)
     // минимум за скользящее окно: U подокон по V кадров (≈1 с), шум — наименьший из минимумов подокон
@@ -50,7 +44,6 @@ class Channel {
     this.sub = 0
     this.gain = new Float32Array(N / 2 + 1).fill(1)
     this.frames = 0
-    this.queue = [] // готовые к выдаче отсчёты
   }
 }
 
@@ -71,7 +64,12 @@ class Denoise extends AudioWorkletProcessor {
     this.ch = []
     this.re = new Float32Array(N)
     this.im = new Float32Array(N)
+    this.outFrame = new Float32Array(N)
     this.hist = [] // входной хвост на канал
+    this.stopped = false
+    this.port.onmessage = (e) => {
+      if (e.data === 'stop') this.stopped = true
+    }
   }
 
   frame(c, frameIn) {
@@ -102,12 +100,13 @@ class Denoise extends AudioWorkletProcessor {
       c.curMin.fill(1e9)
     }
     fft(re, im, true)
-    const out = new Float32Array(N)
+    const out = this.outFrame
     for (let i = 0; i < N; i++) out[i] = (re[i] / N) * win[i] * NORM
     return out
   }
 
   process(inputs, outputs) {
+    if (this.stopped) return false
     const input = inputs[0], output = outputs[0]
     for (let ci = 0; ci < output.length; ci++) {
       if (!this.ch[ci]) {

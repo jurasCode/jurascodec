@@ -255,7 +255,30 @@ const set = useEditor.setState
 
 // ---------------------------------------------------------------- история
 
-const HISTORY_LIMIT = 1000
+const HISTORY_LIMIT = 500
+const HISTORY_MIN = 30
+/** Общий бюджет снимков в истории (по числу событий и вложений) — память не растёт бесконечно на больших проектах. */
+const HISTORY_WEIGHT_BUDGET = 40_000
+
+function docWeight(d: Doc) {
+  let w = 10 + d.events.length + d.tracks.length
+  if (d.nests) for (const n of Object.values(d.nests)) w += n.events.length + n.tracks.length
+  return w
+}
+
+function trimHistory(list: HistoryEntry[]): HistoryEntry[] {
+  const capped = list.length > HISTORY_LIMIT ? list.slice(-HISTORY_LIMIT) : list
+  let sum = 0
+  let cut = 0
+  for (let i = capped.length - 1; i >= 0; i--) {
+    sum += docWeight(capped[i].doc)
+    if (sum > HISTORY_WEIGHT_BUDGET && capped.length - i > HISTORY_MIN) {
+      cut = i + 1
+      break
+    }
+  }
+  return cut > 0 ? capped.slice(cut) : capped
+}
 
 /** Атомарная правка документа с записью в историю. */
 export function commit(label: string, recipe: (d: Doc) => Doc) {
@@ -264,7 +287,7 @@ export function commit(label: string, recipe: (d: Doc) => Doc) {
   if (next === s.doc) return
   set({
     doc: next,
-    past: [...s.past, { doc: s.doc, label }].slice(-HISTORY_LIMIT),
+    past: trimHistory([...s.past, { doc: s.doc, label }]),
     future: [],
     lastAction: label,
   })
@@ -282,7 +305,7 @@ export function endGesture(label: string) {
   if (!s.gestureStart) return
   if (s.gestureStart !== s.doc) {
     set({
-      past: [...s.past, { doc: s.gestureStart, label }].slice(-HISTORY_LIMIT),
+      past: trimHistory([...s.past, { doc: s.gestureStart, label }]),
       future: [],
       lastAction: label,
     })

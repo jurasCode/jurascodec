@@ -4,7 +4,7 @@
 // Авто-кадр (лицо/объект), распознавание речи и тексты баннера считаются на этом Mac (jcenc).
 
 import type { BannerLayout, Doc, Fx, Generator, ShortBanner, ShortClip, ShortSub, SubStyleId, TLEvent, Track } from '@/store/types'
-import { makeEvent, mediaById, rateOf, uid, useEditor } from '@/store/editor'
+import { makeEvent, mediaById, rateOf, rootDoc, uid, useEditor } from '@/store/editor'
 import { wordsToPhrases, type Word } from '@/lib/subtitles'
 
 export const SHORT_W = 1080
@@ -311,7 +311,7 @@ export function shortDoc(doc: Doc, c: ShortClip, projW: number, projH: number): 
         offset: c.start + sg.from,
         name: c.name,
         fx,
-        ...(sg.freeze ? { rate: 1e-4 } : {}),
+        ...(sg.freeze ? { rate: 1e-6 } : {}),
         panCrop: motion(sg),
       })
   }
@@ -339,24 +339,26 @@ export function shortDoc(doc: Doc, c: ShortClip, projW: number, projH: number): 
   return { tracks: [...ov.tracks, ...tracks], events, markers: [], regions: [], nests, buses: doc.buses }
 }
 
-/** Отрендерить ролик в файл 1080×1920. Документ проекта на время рендера подменяется и потом возвращается как был. */
+/** Отрендерить ролик в файл 1080×1920 напрямую из временного документа (основной проект не трогается). */
 export async function renderShort(c: ShortClip, outPath: string, quality: 'low' | 'medium' | 'high', onProgress: (p: number) => void, signal: AbortSignal) {
   const ex = await import('@/engine/export')
-  const { setDocLocked } = await import('@/lib/projectFile')
   const s = useEditor.getState()
-  const saved = { doc: s.doc, project: s.project, cursor: s.cursor, selectedIds: s.selectedIds }
   if (s.playing) (await import('@/engine/player')).player.stop()
-  setDocLocked(true)
-  try {
-    useEditor.setState({ doc: shortDoc(s.doc, c, s.project.width, s.project.height), project: { ...s.project, width: SHORT_W, height: SHORT_H }, selectedIds: [] })
-    return await ex.exportJurasCodec(
-      { preset: 'jurascodec', quality, scale: 1, range: { start: 0, end: shortLength(c) }, audio: true, signal, onProgress: (p) => onProgress(p) },
-      outPath,
-    )
-  } finally {
-    useEditor.setState(saved)
-    setDocLocked(false)
-  }
+  const base = rootDoc()
+  return ex.exportJurasCodec(
+    {
+      preset: 'jurascodec',
+      quality,
+      scale: 1,
+      range: { start: 0, end: shortLength(c) },
+      audio: true,
+      signal,
+      onProgress: (p) => onProgress(p),
+      doc: shortDoc(base, c, s.project.width, s.project.height),
+      project: { ...s.project, width: SHORT_W, height: SHORT_H },
+    },
+    outPath,
+  )
 }
 
 /** Безопасное имя файла из названия ролика. */

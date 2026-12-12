@@ -11,6 +11,11 @@ pub struct PendingOpen(pub Mutex<Vec<String>>);
 
 #[tauri::command]
 pub fn read_text(path: String) -> Result<String, String> {
+    if let Some(name) = Path::new(&path).file_name().and_then(|n| n.to_str()) {
+        if name == "openai.json" || name == "accounts.json" {
+            return Err("доступ к файлу запрещён".into());
+        }
+    }
     std::fs::read_to_string(&path).map_err(|e| format!("не удалось прочитать {path}: {e}"))
 }
 
@@ -98,10 +103,20 @@ pub(crate) fn data_file(app: &tauri::AppHandle, name: &str) -> Result<PathBuf, S
     Ok(dir.join(name))
 }
 
+/// Разрешённые имена для общих команд `app_file_*` (секреты `openai.json` и `accounts.json` закрыты от интерфейса).
+const APP_FILES: &[&str] = &["settings.json", "autosave.jcproj"];
+
+fn allowed_app_file(app: &tauri::AppHandle, name: &str) -> Result<PathBuf, String> {
+    if !APP_FILES.contains(&name) {
+        return Err("доступ к файлу запрещён".into());
+    }
+    data_file(app, name)
+}
+
 /// Прочитать служебный файл программы (настройки, автосохранение). None — файла ещё нет.
 #[tauri::command]
 pub fn app_file_read(app: tauri::AppHandle, name: String) -> Result<Option<String>, String> {
-    let p = data_file(&app, &name)?;
+    let p = allowed_app_file(&app, &name)?;
     match std::fs::read_to_string(&p) {
         Ok(s) => Ok(Some(s)),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
@@ -112,7 +127,7 @@ pub fn app_file_read(app: tauri::AppHandle, name: String) -> Result<Option<Strin
 /// Записать служебный файл атомарно (через временный файл), чтобы сбой не испортил данные.
 #[tauri::command]
 pub fn app_file_write(app: tauri::AppHandle, name: String, text: String) -> Result<(), String> {
-    let p = data_file(&app, &name)?;
+    let p = allowed_app_file(&app, &name)?;
     let tmp = p.with_extension("tmp");
     std::fs::write(&tmp, text).map_err(|e| e.to_string())?;
     std::fs::rename(&tmp, &p).map_err(|e| e.to_string())
@@ -120,7 +135,7 @@ pub fn app_file_write(app: tauri::AppHandle, name: String, text: String) -> Resu
 
 #[tauri::command]
 pub fn app_file_remove(app: tauri::AppHandle, name: String) -> Result<(), String> {
-    let p = data_file(&app, &name)?;
+    let p = allowed_app_file(&app, &name)?;
     let _ = std::fs::remove_file(p);
     Ok(())
 }

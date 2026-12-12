@@ -30,7 +30,7 @@ import { effectiveFades, fadeProgress } from '@/lib/fades'
 import { flatDoc } from '@/lib/flatten'
 import { buildChain, chainLatency, effectTail, ensureWorklet } from '@/lib/audiofx'
 import { rateOf, mediaById, projectEnd, speedAt, srcSpan, srcTime, useEditor } from '@/store/editor'
-import type { Motion, TLEvent, Track } from '@/store/types'
+import type { Doc, Motion, ProjectSettings, TLEvent, Track } from '@/store/types'
 import { player, type FrameSource } from './player'
 
 export type ExportPreset = 'jurascodec' | 'h264' | 'hevc' | 'prores' | 'proreshq' | 'av1' | 'vp9'
@@ -48,6 +48,9 @@ export interface ExportOptions {
   direct?: boolean
   /** HDR 10 бит (только HEVC/jurasCodec): HDR-исходники без обработки идут в файл как есть */
   hdr?: 'hlg' | 'pq'
+  /** Явный документ и настройки проекта (например, рендер Студии Shorts без подмены основного проекта) */
+  doc?: Doc
+  project?: ProjectSettings
 }
 
 /** native — кодек нативного кодировщика (jcenc): запись сразу в файл, минуя движок окна. */
@@ -214,8 +217,8 @@ export async function mixAudioWindows(
 }
 
 /** Захлёст окна сведения, с: не меньше 2 с и не меньше самого длинного хвоста эффектов дорожек. */
-function prerollSeconds() {
-  const doc = flatDoc(useEditor.getState().doc)
+function prerollSeconds(rawDoc: Doc = useEditor.getState().doc) {
+  const doc = flatDoc(rawDoc)
   return Math.max(2, ...doc.tracks.filter((t) => t.kind === 'audio').map((t) => effectTail(t.afx) + 0.5), ...(doc.buses ?? []).map((b) => effectTail(b.afx) + 0.5))
 }
 
@@ -236,9 +239,9 @@ async function nativeAudio(ctx: BaseAudioContext, path: string, from: number, du
   return buf
 }
 
-export async function mixAudio(start: number, end: number, sampleRate: number, signal: AbortSignal): Promise<AudioBuffer | null> {
+export async function mixAudio(start: number, end: number, sampleRate: number, signal: AbortSignal, rawDoc?: Doc): Promise<AudioBuffer | null> {
   const s = useEditor.getState()
-  const doc = flatDoc(s.doc)
+  const doc = flatDoc(rawDoc ?? s.doc)
   const length = Math.ceil((end - start) * sampleRate)
   if (length <= 0) return null
   // шумоподавление задерживает звук на 1024 отсчёта: все дорожки выравниваются по самой «долгой», а результат сдвигается назад
@@ -325,7 +328,8 @@ export async function mixAudio(start: number, end: number, sampleRate: number, s
           rb.copyToChannel(part, c)
         }
         buf = rb
-        bufOffset = 0.05 * (n > Math.round(dur * buf.sampleRate) ? 1 : 0)
+        // фактический запас, попавший в конец исходника (может быть меньше 0,05 с у самого края файла)
+        bufOffset = Math.max(0, n / buf.sampleRate - dur)
       }
       any = true
       const src = ctx.createBufferSource()
@@ -374,9 +378,10 @@ export async function mixAudio(start: number, end: number, sampleRate: number, s
 
 /** Рендер через движок окна (VP9, WebM): файл пишется частями прямо на диск, звук сводится окнами. Возвращает размер. */
 export async function exportProject(o: ExportOptions, outPath: string): Promise<number> {
-  await checkLuts()
   const s = useEditor.getState()
-  const { project } = s
+  const rawDoc = o.doc ?? s.doc
+  const project = o.project ?? s.project
+  await checkLuts(rawDoc)
   const preset = PRESETS[o.preset]
   const W = even(project.width * o.scale)
   const H = even(project.height * o.scale)
@@ -415,7 +420,7 @@ export async function exportProject(o: ExportOptions, outPath: string): Promise<
 
   // звук — окнами по 30 с вперемешку с кадрами: в памяти не больше одного окна
   let audio: AudioBufferSource | null = null
-  const flatNow = flatDoc(s.doc)
+  const flatNow = flatDoc(rawDoc)
   const audible = flatNow.events.some((e) => e.kind === 'audio' && !e.mute && !!e.mediaId && e.start < end && e.start + e.length > start)
   if (o.audio && audible) {
     const codec = preset.ext === 'webm' ? 'opus' : (await canEncodeAudio('aac')) ? 'aac' : 'opus'
@@ -427,8 +432,8 @@ export async function exportProject(o: ExportOptions, outPath: string): Promise<
   const feedAudio = async (t: number) => {
     while (audio && audioUntil < Math.min(end, t + 1)) {
       const we = Math.min(end, audioUntil + AWIN)
-      const from = Math.max(start, audioUntil - prerollSeconds())
-      const buf = await mixAudio(from, we, project.sampleRate, o.signal)
+      const from = Math.max(start, audioUntil - prerollSeconds(rawDoc))
+      const buf = await mixAudio(from, we, project.sampleRate, o.signal, rawDoc)
       const off = Math.round((audioUntil - from) * project.sampleRate)
       const n = Math.round((we - audioUntil) * project.sampleRate)
       const part = new AudioBuffer({ numberOfChannels: 2, length: Math.max(1, n), sampleRate: project.sampleRate })
@@ -439,13 +444,13 @@ export async function exportProject(o: ExportOptions, outPath: string): Promise<
   }
 
   await output.start()
-  const frames = await openFrameSources(start, end)
+  const frames = await openFrameSources(start, end, false, undefined, rawDoc)
 
   try {
     for (let i = 0; i < total; i++) {
       if (o.signal.aborted) throw new DOMException('Отменено', 'AbortError')
       await feedAudio(start + i / fps)
-      await renderFrame(canvas, frames, start + i / fps, W, H)
+      await renderFrame(canvas, frames, start + i / fps, W, H, { doc: rawDoc, project })
       await video.add(i / fps, 1 / fps)
       if (i % 5 === 0) o.onProgress(i / total, i, total)
     }
@@ -464,9 +469,9 @@ export async function exportProject(o: ExportOptions, outPath: string): Promise<
 }
 
 /** Декодеры кадров для видеособытий диапазона (последовательное чтение исходников). */
-export async function openFrameSources(start: number, end: number, proxy = false, need?: Set<string>) {
+export async function openFrameSources(start: number, end: number, proxy = false, need?: Set<string>, rawDoc: Doc = useEditor.getState().doc) {
   const frames = new Map<string, EventFrames>()
-  for (const e of flatDoc(useEditor.getState().doc).events) {
+  for (const e of flatDoc(rawDoc).events) {
     if (need && !need.has(e.id)) continue
     const m = mediaById(e.mediaId)
     if (e.kind !== 'video' || m?.kind !== 'video' || e.start >= end || e.start + e.length <= start) continue
@@ -485,8 +490,15 @@ export async function openFrameSources(start: number, end: number, proxy = false
 }
 
 /** Отрисовать кадр таймлайна в момент t в canvas размера W×H. */
-export async function renderFrame(canvas: HTMLCanvasElement, frames: Map<string, EventFrames>, t: number, W: number, H: number, extra: { transparent?: boolean; skip?: Set<string> } = {}) {
-  const events = flatDoc(useEditor.getState().doc).events
+export async function renderFrame(
+  canvas: HTMLCanvasElement,
+  frames: Map<string, EventFrames>,
+  t: number,
+  W: number,
+  H: number,
+  extra: { transparent?: boolean; skip?: Set<string>; doc?: Doc; project?: ProjectSettings } = {},
+) {
+  const events = flatDoc(extra.doc ?? useEditor.getState().doc).events
   // LUT и фото в кадре должны быть загружены до рисования
   for (const e of events)
     if (t >= e.start && t < e.start + e.length) for (const f of e.fx) if (f.type === 'lut' && f.params?.file) await ensureLut(String(f.params.file))
@@ -573,10 +585,19 @@ interface Probe {
  * с телефона, фейды и прозрачность. Всё, что выше (титры, логотипы, картинки, видео в обычном режиме наложения), рисуется
  * отдельным прозрачным слоем; неизменный слой (статичный титр) рисуется один раз на кусок.
  */
-export async function planDirect(start: number, total: number, fps: number, W: number, H: number): Promise<{ segs: DirectSeg[]; slowIds: Set<string> }> {
+export async function planDirect(
+  start: number,
+  total: number,
+  fps: number,
+  W: number,
+  H: number,
+  rawDoc?: Doc,
+  proj?: ProjectSettings,
+): Promise<{ segs: DirectSeg[]; slowIds: Set<string> }> {
   const { invoke } = await import('@tauri-apps/api/core')
   const s = useEditor.getState()
-  const doc = flatDoc(s.doc)
+  const project = proj ?? s.project
+  const doc = flatDoc(rawDoc ?? s.doc)
   const vtracks = doc.tracks.filter((t) => t.kind === 'video')
   const solo = vtracks.some((t) => t.solo)
   const live = vtracks.filter((t) => !t.mute && (!solo || t.solo))
@@ -619,9 +640,9 @@ export async function planDirect(start: number, total: number, fps: number, W: n
     if (hasFxKeys(e.fx)) {
       // анимированный грейд — своя таблица в каждом кадре: такой клип собирается в окне
       if (e.fx.some((f) => f.type === 'grade')) return null
-      return gradeFiles(nativeOps(fxListAt(e.fx, t - e.start), W / s.project.width))
+      return gradeFiles(nativeOps(fxListAt(e.fx, t - e.start), W / project.width))
     }
-    if (!opsCache.has(e.id)) opsCache.set(e.id, e.fx.length ? gradeFiles(nativeOps(e.fx, W / s.project.width)) : [])
+    if (!opsCache.has(e.id)) opsCache.set(e.id, e.fx.length ? gradeFiles(nativeOps(e.fx, W / project.width)) : [])
     return opsCache.get(e.id)!
   }
   /** Как кадр исходника ложится в кадр проекта: та же цепочка, что у drawContent (движение дорожки, Pan/Crop, вписывание, обрезка). */
@@ -819,9 +840,9 @@ function gradeFiles(ops: NativeOp[] | null): NativeOp[] | null {
   return out
 }
 
-async function checkLuts() {
-  await prepareGradeFiles(flatDoc(useEditor.getState().doc).events)
-  const bad = await missingLuts(useEditor.getState().doc)
+async function checkLuts(rawDoc: Doc = useEditor.getState().doc) {
+  await prepareGradeFiles(flatDoc(rawDoc).events)
+  const bad = await missingLuts(rawDoc)
   if (bad.length) throw new Error(`не найдены файлы LUT: ${bad.map((p) => p.split('/').pop()).join(', ')} — выберите их заново в эффекте «LUT (.cube)»`)
 }
 
@@ -838,9 +859,10 @@ export const slowStats = { render: 0, read: 0, send: 0, n: 0 }
 
 export async function exportJurasCodec(o: ExportOptions, outPath: string): Promise<{ bytes: number; frames: number; mode: string }> {
   const { invoke } = await import('@tauri-apps/api/core')
-  await checkLuts()
   const s = useEditor.getState()
-  const { project } = s
+  const rawDoc = o.doc ?? s.doc
+  const project = o.project ?? s.project
+  await checkLuts(rawDoc)
   const W = even(project.width * o.scale)
   const H = even(project.height * o.scale)
   const fps = project.fps
@@ -850,7 +872,7 @@ export async function exportJurasCodec(o: ExportOptions, outPath: string): Promi
 
   // звук сводится окнами по 30 с (с захлёстом 2 с для хвостов эффектов) — память не растёт с длиной проекта
   const sr = project.sampleRate
-  const flatNow = flatDoc(s.doc)
+  const flatNow = flatDoc(rawDoc)
   const audible = flatNow.events.some(
     (e) => e.kind === 'audio' && !e.mute && !!e.mediaId && e.start < end && e.start + e.length > start && !flatNow.tracks.find((t) => t.id === e.trackId)?.mute,
   )
@@ -877,7 +899,7 @@ export async function exportJurasCodec(o: ExportOptions, outPath: string): Promi
 
   // ключевые кадры — на монтажных склейках видео (начало/конец событий)
   const cuts = new Set<number>()
-  for (const e of flatDoc(s.doc).events) {
+  for (const e of flatNow.events) {
     if (e.kind !== 'video') continue
     for (const edge of [e.start, e.start + e.length]) {
       const fi = Math.round((edge - start) * fps)
@@ -895,7 +917,7 @@ export async function exportJurasCodec(o: ExportOptions, outPath: string): Promi
 
   // звук отправляется кусками по 1 с, чередуясь с кадрами — так кодировщику проще писать MP4
   const WIN = 30
-  const PRE = prerollSeconds()
+  const PRE = prerollSeconds(rawDoc)
   const totalSamples = Math.round((end - start) * sr)
   let win: { k: number; L: Float32Array; R: Float32Array } | null = null
   const windowAt = async (k: number) => {
@@ -904,7 +926,7 @@ export async function exportJurasCodec(o: ExportOptions, outPath: string): Promi
     const we = Math.min(end, ws + WIN)
     const from = Math.max(start, ws - PRE)
     const ta = performance.now()
-    const buf = await mixAudio(from, we, sr, o.signal)
+    const buf = await mixAudio(from, we, sr, o.signal, rawDoc)
     renderTimes.audio += performance.now() - ta
     const off = Math.round((ws - from) * sr)
     const n = Math.round((we - ws) * sr)
@@ -938,12 +960,12 @@ export async function exportJurasCodec(o: ExportOptions, outPath: string): Promi
   // холст на видеокарте: чтение кадра быстрее, чем у холста в памяти процессора (замер: 39 мс против 55 на 1080p)
   const ctx = canvas.getContext('2d', { willReadFrequently: false })!
   const tPlan = performance.now()
-  const plan = o.direct === false ? null : await planDirect(start, total, fps, W, H)
+  const plan = o.direct === false ? null : await planDirect(start, total, fps, W, H, rawDoc, project)
   renderTimes.plan = performance.now() - tPlan
   renderTimes.audio = 0
   const tAll = performance.now()
   const segAt = new Map((plan?.segs ?? []).map((g) => [g.first, g]))
-  const frames = await openFrameSources(start, end, false, plan ? plan.slowIds : undefined)
+  const frames = await openFrameSources(start, end, false, plan ? plan.slowIds : undefined, rawDoc)
   directFrames = 0
   overlayRenders = 0
   stillRenders = 0
@@ -955,7 +977,7 @@ export async function exportJurasCodec(o: ExportOptions, outPath: string): Promi
       if (seg?.still) {
         // неизменный кадр: рисуется один раз, кодировщик повторяет его нужное число раз
         await sendAudioUntil(Math.ceil(((i + seg.frames + fps) / fps) * project.sampleRate))
-        await renderFrame(canvas, frames, start + i / fps, W, H)
+        await renderFrame(canvas, frames, start + i / fps, W, H, { doc: rawDoc, project })
         const px = new Uint8Array(4 + W * H * 4)
         new DataView(px.buffer).setUint32(0, seg.frames, true)
         px.set(new Uint8Array(ctx.getImageData(0, 0, W, H).data.buffer), 4)
@@ -971,7 +993,7 @@ export async function exportJurasCodec(o: ExportOptions, outPath: string): Promi
         if (seg.overlay !== sentOverlay) {
           if (seg.overlay === null) await send(6, new Uint8Array(0), i)
           else {
-            await renderFrame(canvas, frames, start + i / fps, W, H, { transparent: true, skip: new Set(seg.layers.map((l) => l.id)) })
+            await renderFrame(canvas, frames, start + i / fps, W, H, { transparent: true, skip: new Set(seg.layers.map((l) => l.id)), doc: rawDoc, project })
             await send(6, new Uint8Array(ctx.getImageData(0, 0, W, H).data.buffer), i)
             overlayRenders++
           }
@@ -993,7 +1015,7 @@ export async function exportJurasCodec(o: ExportOptions, outPath: string): Promi
         continue
       }
       const t0 = performance.now()
-      await renderFrame(canvas, frames, start + i / fps, W, H)
+      await renderFrame(canvas, frames, start + i / fps, W, H, { doc: rawDoc, project })
       const t1 = performance.now()
       // конвейер: следующие кадры рендерятся, пока предыдущие передаются и кодируются
       const data = new Uint8Array(ctx.getImageData(0, 0, W, H).data.buffer)

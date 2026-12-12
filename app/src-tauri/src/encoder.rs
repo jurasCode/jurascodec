@@ -425,7 +425,9 @@ pub async fn jc_peak(path: String, from: f64, dur: f64) -> Result<f64, String> {
 /// Удалить недописанный файл рендера (отмена или ошибка).
 #[tauri::command]
 pub fn remove_render_file(path: String) {
-    let _ = std::fs::remove_file(path);
+    if crate::check_write_path(&path).is_ok() {
+        let _ = std::fs::remove_file(path);
+    }
 }
 
 /// Анализ дрожания камеры: смещение каждого кадра куска относительно первого (JSON).
@@ -455,6 +457,9 @@ pub fn jc_record_start(app: tauri::AppHandle, state: tauri::State<'_, Recorder>,
     let mut slot = state.0.lock().unwrap();
     if let Some((mut c, _)) = slot.take() {
         let _ = c.kill();
+    }
+    if name.is_empty() || name.contains('/') || name.contains("..") {
+        return Err("недопустимое имя файла записи".into());
     }
     // записи — в «Фильмы/JurasCodec/Голос»
     let dir = std::path::PathBuf::from(std::env::var("HOME").map_err(|e| e.to_string())?).join("Movies/JurasCodec/Голос");
@@ -538,12 +543,37 @@ fn accounts_file(app: &tauri::AppHandle) -> Result<String, String> {
     Ok(crate::files::data_file(app, "accounts.json")?.to_string_lossy().to_string())
 }
 
+/// Записать файл с секретами атомарно и с правами 600.
+fn write_secret(path: &std::path::Path, text: &str) -> Result<(), String> {
+    let tmp = path.with_extension("tmp");
+    std::fs::write(&tmp, text).map_err(|e| e.to_string())?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o600));
+    }
+    std::fs::rename(&tmp, path).map_err(|e| {
+        let _ = std::fs::remove_file(&tmp);
+        e.to_string()
+    })
+}
+
 /// Вход в YouTube или TikTok через браузер (ключ приложения — ваш, из Google Cloud / TikTok for Developers).
 #[tauri::command]
 pub async fn jc_oauth(app: tauri::AppHandle, provider: String, client_id: String, client_secret: String) -> Result<String, String> {
     let store = accounts_file(&app)?;
-    let args = vec!["--oauth".into(), provider, "--client-id".into(), client_id, "--client-secret".into(), client_secret, "--store".into(), store];
-    let out = tauri::async_runtime::spawn_blocking(move || jcenc_bytes(args)).await.map_err(|e| e.to_string())??;
+    let args = vec!["--oauth".into(), provider, "--client-id".into(), client_id, "--store".into(), store];
+    let out = tauri::async_runtime::spawn_blocking(move || -> Result<Vec<u8>, String> {
+        let mut cmd = Command::new(jcenc_path()?);
+        cmd.args(&args).env("JC_OAUTH_SECRET", client_secret);
+        let o = cmd.output().map_err(|e| e.to_string())?;
+        if !o.status.success() {
+            return Err(String::from_utf8_lossy(&o.stderr).trim().to_string());
+        }
+        Ok(o.stdout)
+    })
+    .await
+    .map_err(|e| e.to_string())??;
     let s = String::from_utf8_lossy(&out).to_string();
     Ok(s.lines().last().unwrap_or("").to_string())
 }
@@ -569,7 +599,7 @@ pub fn jc_logout(app: tauri::AppHandle, provider: String) -> Result<(), String> 
     if let Some(o) = v.as_object_mut() {
         o.remove(&provider);
     }
-    std::fs::write(&p, serde_json::to_string_pretty(&v).unwrap()).map_err(|e| e.to_string())
+    write_secret(std::path::Path::new(&p), &serde_json::to_string_pretty(&v).unwrap())
 }
 
 #[derive(Clone, serde::Serialize)]
@@ -647,13 +677,7 @@ pub fn ai_key_set(app: tauri::AppHandle, key: String) -> Result<(), String> {
         let _ = std::fs::remove_file(&p);
         return Ok(());
     }
-    std::fs::write(&p, serde_json::json!({ "key": key }).to_string()).map_err(|e| e.to_string())?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        let _ = std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o600));
-    }
-    Ok(())
+    write_secret(&p, &serde_json::json!({ "key": key }).to_string())
 }
 
 /// Есть ли ключ ChatGPT: последние 4 символа или null.

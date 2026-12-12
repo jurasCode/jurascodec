@@ -151,8 +151,7 @@ function ColorPageInner() {
 
   const view = useRef<HTMLCanvasElement>(null)
   const scopeRef = useRef<HTMLCanvasElement>(null)
-  const thumbSrc = useRef<ImageData | null>(null)
-  const [thumbVer, setThumbVer] = useState(0)
+  const [thumbSrc, setThumbSrc] = useState<ImageData | null>(null)
   useEffect(() => {
     const c = view.current
     if (!c) return
@@ -223,8 +222,7 @@ function ColorPageInner() {
       } finally {
         setGradeBypass(false)
       }
-      thumbSrc.current = c.getContext('2d', { willReadFrequently: true })!.getImageData(0, 0, w, h)
-      setThumbVer((v) => v + 1)
+      setThumbSrc(c.getContext('2d', { willReadFrequently: true })!.getImageData(0, 0, w, h))
     }, 250)
     return () => clearTimeout(t)
   }, [cursor, e?.id, e?.mediaId, project.width, project.height])
@@ -239,7 +237,7 @@ function ColorPageInner() {
   const userPresets = useUserPresets()
   const allPresets = [...GRADE_PRESETS.map((x) => ({ ...x, user: false })), ...userPresets.map((u, i) => ({ id: `u${i}`, label: u.name, group: 'Мои' as const, hint: 'Свой пресет', p: u.p as GradeParams, user: true }))]
   const thumbs = useMemo(() => {
-    const src = thumbSrc.current
+    const src = thumbSrc
     const out = new Map<string, string>()
     if (!src) return out
     const c = document.createElement('canvas')
@@ -254,7 +252,7 @@ function ColorPageInner() {
     }
     return out
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [thumbVer, input, userPresets])
+  }, [thumbSrc, input, userPresets])
 
   // ------------------------------------------------------------ клипы таймлайна
 
