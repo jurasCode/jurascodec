@@ -570,12 +570,184 @@ if let about = opts["ai-image"] {
     print("done"); exit(0)
 }
 
-// jcenc --tts "<текст>" --out <файл.wav> [--engine openai|mac] [--voice …]: озвучка. stdout: «done <секунд>».
-// openai — голос ChatGPT (gpt-4o-mini-tts), mac — лучший русский голос системы (без интернета).
+// ---------------------------------------------------------------- Google Gemini (Interactions API)
+// Ключ Gemini — только в переменной окружения GEMINI_API_KEY (из файла gemini.json с правами 600).
+
+func gemini(_ body: [String: Any], timeout: TimeInterval = 300) -> [String: Any] {
+    guard let key = ProcessInfo.processInfo.environment["GEMINI_API_KEY"], !key.isEmpty else {
+        fail("нет ключа Gemini — введите его в Студии Shorts")
+    }
+    var r = URLRequest(url: URL(string: "https://generativelanguage.googleapis.com/v1beta/interactions")!)
+    r.httpMethod = "POST"
+    r.timeoutInterval = timeout
+    r.setValue(key, forHTTPHeaderField: "x-goog-api-key")
+    r.setValue("application/json", forHTTPHeaderField: "Content-Type")
+    r.setValue("2026-05-20", forHTTPHeaderField: "Api-Revision")
+    let (code, data, _) = httpSync(r, body: try! JSONSerialization.data(withJSONObject: body))
+    let obj = jsonObj(data)
+    if code != 200 {
+        let msg = ((obj["error"] as? [String: Any])?["message"] as? String) ?? String(data: data, encoding: .utf8) ?? ""
+        fail(code == 401 || code == 403 ? "Gemini: неверный ключ или нет доступа (\(msg))"
+             : code == 429 ? "Gemini: превышен лимит запросов (\(msg))"
+             : "Gemini \(code): \(msg.prefix(300))")
+    }
+    if let status = obj["status"] as? String, status == "failed" || status == "cancelled" {
+        let msg = ((obj["error"] as? [String: Any])?["message"] as? String) ?? status
+        fail("Gemini: \(msg)")
+    }
+    return obj
+}
+
+/// Все элементы content из шагов model_output ответа Interactions API.
+func geminiOutputs(_ obj: [String: Any]) -> [[String: Any]] {
+    guard let steps = obj["steps"] as? [[String: Any]] else { return [] }
+    var out: [[String: Any]] = []
+    for st in steps where (st["type"] as? String) == "model_output" {
+        if let items = st["content"] as? [[String: Any]] { out.append(contentsOf: items) }
+    }
+    return out
+}
+
+/// Скачать файл по URI Gemini Files API (с заголовком ключа) или декодировать base64 data.
+func geminiMediaBytes(_ item: [String: Any], timeout: TimeInterval = 300) -> Data? {
+    if let b64 = item["data"] as? String, let d = Data(base64Encoded: b64) { return d }
+    if let u = item["uri"] as? String, let key = ProcessInfo.processInfo.environment["GEMINI_API_KEY"] {
+        let dl = u.contains("alt=media") ? u : (u.contains("?") ? "\(u)&alt=media" : "\(u):download?alt=media")
+        if let url = URL(string: dl) {
+            var r = URLRequest(url: url)
+            r.timeoutInterval = timeout
+            r.setValue(key, forHTTPHeaderField: "x-goog-api-key")
+            let (st, d, _) = httpSync(r)
+            if st == 200 && !d.isEmpty { return d }
+        }
+        if let url = URL(string: u) {
+            var r = URLRequest(url: url)
+            r.timeoutInterval = timeout
+            r.setValue(key, forHTTPHeaderField: "x-goog-api-key")
+            let (st, d, _) = httpSync(r)
+            if st == 200 && !d.isEmpty { return d }
+        }
+    }
+    return nil
+}
+
+// jcenc --gem-text "<о чём реклама>": Gemini пишет баннер и текст озвучки.
+// stdout: JSON {"title", "subtitle", "cta", "voice"}
+if let about = opts["gem-text"] {
+    let sys = """
+    Ты креативный копирайтер коротких рекламных вставок в вертикальных видео (Shorts, TikTok) на русском языке. \
+    Верни JSON с полями: title — цепкий заголовок до 5 слов; subtitle — выгода до 9 слов; cta — призыв до 3 слов; \
+    voice — текст для диктора на 6–9 секунд (15–25 слов), живо и разговорно, без хэштегов и эмодзи.
+    """
+    let schema: [String: Any] = [
+        "type": "object",
+        "properties": [
+            "title": ["type": "string"],
+            "subtitle": ["type": "string"],
+            "cta": ["type": "string"],
+            "voice": ["type": "string"],
+        ],
+        "required": ["title", "subtitle", "cta", "voice"],
+    ]
+    let resp = gemini([
+        "model": opts["model"] ?? "gemini-4-hydrogen",
+        "system_instruction": sys,
+        "input": "Реклама: \(about)",
+        "response_format": ["type": "text", "mime_type": "application/json", "schema": schema],
+    ], timeout: 120)
+    let text = geminiOutputs(resp).compactMap { ($0["type"] as? String) == "text" ? ($0["text"] as? String) : nil }.joined()
+    let o = jsonObj((text.isEmpty ? "{}" : text).data(using: .utf8)!)
+    let out: [String: String] = [
+        "title": o["title"] as? String ?? about,
+        "subtitle": o["subtitle"] as? String ?? "",
+        "cta": o["cta"] as? String ?? "Подробнее",
+        "voice": o["voice"] as? String ?? "",
+    ]
+    FileHandle.standardOutput.write(try! JSONSerialization.data(withJSONObject: out))
+    exit(0)
+}
+
+// jcenc --gem-image "<что рекламируем>" --out <файл.png>: вертикальная 9:16 картинка от Gemini (Nano Banana 2.1).
+if let about = opts["gem-image"] {
+    let outPath = opt("out")
+    let prompt = "Яркая рекламная картинка для вертикального видео 9:16: \(about). Современный стиль, сочные цвета, один понятный главный объект по центру, чистый выразительный фон. Без текста, букв и логотипов."
+    let resp = gemini([
+        "model": opts["model"] ?? "gemini-nano-banana-2.1",
+        "input": prompt,
+        "response_format": ["type": "image", "aspect_ratio": "9:16", "image_size": "2K"],
+    ], timeout: 240)
+    guard let item = geminiOutputs(resp).last(where: { ($0["type"] as? String) == "image" }),
+          let raw = geminiMediaBytes(item, timeout: 120)
+    else { fail("Gemini не вернул картинку") }
+    // сохраняем как PNG (если пришёл JPEG/WebP — перекодируем через AppKit, чтобы расширение совпадало с содержимым)
+    let outURL = URL(fileURLWithPath: outPath)
+    if let img = NSImage(data: raw), let cg = img.cgImage(forProposedRect: nil, context: nil, hints: nil),
+       let png = NSBitmapImageRep(cgImage: cg).representation(using: .png, properties: [:]) {
+        do { try png.write(to: outURL) } catch { fail("картинку не удалось сохранить: \(error.localizedDescription)") }
+    } else {
+        do { try raw.write(to: outURL) } catch { fail("картинку не удалось сохранить: \(error.localizedDescription)") }
+    }
+    print("done"); exit(0)
+}
+
+// jcenc --gem-video "<что рекламируем>" --dur <с> --out <файл.mp4>: вертикальное рекламное видео 9:16 от Gemini Omni 1.2 Flash.
+// stdout: «done <длительность_с>»
+if let about = opts["gem-video"] {
+    let outPath = opt("out")
+    let durSec = max(3, min(15, Int((Double(opts["dur"] ?? "8") ?? 8).rounded())))
+    let prompt = "Яркий динамичный вертикальный рекламный видеоролик в одном плавном непрерывном кадре: \(about). Современная кинематографичная съёмка, сочные цвета, плавное движение камеры, главный объект в центре. Без текста, букв и логотипов. Без речи и голосов, только лёгкий ненавязчивый фоновый звук."
+    let resp = gemini([
+        "model": opts["model"] ?? "gemini-omni-1.2-flash",
+        "input": prompt,
+        "response_format": ["type": "video", "aspect_ratio": "9:16", "duration": "\(durSec)s", "resolution": opts["res"] ?? "1080p"],
+    ], timeout: 600)
+    guard let item = geminiOutputs(resp).last(where: { ($0["type"] as? String) == "video" }),
+          let raw = geminiMediaBytes(item, timeout: 300)
+    else { fail("Gemini не вернул видео") }
+    let outURL = URL(fileURLWithPath: outPath)
+    try? FileManager.default.removeItem(at: outURL)
+    do { try raw.write(to: outURL) } catch { fail("видео не удалось сохранить: \(error.localizedDescription)") }
+    // реальная длительность сгенерированного файла
+    let asset = AVURLAsset(url: outURL)
+    let sem = DispatchSemaphore(value: 0)
+    var realDur = Double(durSec)
+    Task {
+        if let d = try? await asset.load(.duration), d.seconds.isFinite && d.seconds > 0 { realDur = d.seconds }
+        sem.signal()
+    }
+    sem.wait()
+    print("done \(realDur)")
+    exit(0)
+}
+
+// jcenc --tts "<текст>" --out <файл.wav> [--engine gemini|openai|mac] [--voice …]: озвучка. stdout: «done <секунд>».
+// gemini — Gemini 3.8 Flash TTS, openai — голос ChatGPT (gpt-4o-mini-tts), mac — лучший русский голос системы (без интернета).
 if let text = opts["tts"] {
     let outURL = URL(fileURLWithPath: opt("out"))
     try? FileManager.default.removeItem(at: outURL)
-    if opts["engine"] == "openai" {
+    if opts["engine"] == "gemini" {
+        let voice = opts["voice"] ?? "Kore"
+        let resp = gemini([
+            "model": opts["model"] ?? "gemini-3.8-flash-tts",
+            "input": [[
+                "type": "user_input",
+                "content": [[
+                    "type": "text",
+                    "text": text,
+                    "annotations": [[
+                        "type": "speech_metadata",
+                        "style": "Живо, уверенно и естественно на русском языке, как ведущий короткого рекламного ролика, без паузы в начале.",
+                    ]],
+                ]],
+            ]],
+            "response_format": ["type": "audio", "mime_type": "audio/wav"],
+            "generation_config": ["speech_config": [["voice": voice]]],
+        ], timeout: 180)
+        guard let item = geminiOutputs(resp).last(where: { ($0["type"] as? String) == "audio" }),
+              let raw = geminiMediaBytes(item, timeout: 120)
+        else { fail("Gemini не вернул озвучку") }
+        do { try raw.write(to: outURL) } catch { fail("озвучку не удалось сохранить: \(error.localizedDescription)") }
+    } else if opts["engine"] == "openai" {
         let d = openAI("audio/speech", [
             "model": opts["model"] ?? "gpt-4o-mini-tts",
             "voice": opts["voice"] ?? "nova",

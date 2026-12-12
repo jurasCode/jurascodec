@@ -12,7 +12,7 @@ pub struct PendingOpen(pub Mutex<Vec<String>>);
 #[tauri::command]
 pub fn read_text(path: String) -> Result<String, String> {
     if let Some(name) = Path::new(&path).file_name().and_then(|n| n.to_str()) {
-        if name == "openai.json" || name == "accounts.json" {
+        if name == "openai.json" || name == "gemini.json" || name == "accounts.json" {
             return Err("доступ к файлу запрещён".into());
         }
     }

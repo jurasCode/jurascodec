@@ -338,6 +338,28 @@ function imageOf(url: string) {
   return im.complete && im.naturalWidth ? im : null
 }
 
+const vidCache = new Map<string, HTMLVideoElement>()
+function videoOf(url: string, local: number) {
+  let v = vidCache.get(url)
+  if (!v) {
+    v = document.createElement('video')
+    v.src = url
+    v.muted = true
+    v.playsInline = true
+    v.preload = 'auto'
+    v.addEventListener('loadeddata', () => player.requestRender())
+    v.addEventListener('seeked', () => player.requestRender())
+    vidCache.set(url, v)
+  }
+  if (v.readyState >= 2 && v.videoWidth) {
+    const dur = Number.isFinite(v.duration) && v.duration > 0 ? v.duration : 10
+    const want = Math.max(0, Math.min(dur - 0.04, local))
+    if (!v.seeking && Math.abs(v.currentTime - want) > 0.08) v.currentTime = want
+    return v
+  }
+  return null
+}
+
 /** Слои поверх ролика (субтитры, реклама) — те же события, что уйдут в рендер. */
 function drawOverlay(g: CanvasRenderingContext2D, c: ShortClip, t: number, W: number, H: number) {
   const { tracks, events } = overlayEvents(c, false)
@@ -364,13 +386,39 @@ function drawEvent(g: CanvasRenderingContext2D, e: TLEvent, local: number, W: nu
     g.fillRect(0, 0, W, H)
   } else {
     const m = mediaById(e.mediaId)
-    const im = m?.url ? imageOf(m.url) : null
     const pc = e.panCrop?.[0]
-    if (im && pc) {
-      const k = Math.min(W / im.naturalWidth, H / im.naturalHeight) * (pc.scale ?? 1)
-      const w = im.naturalWidth * k
-      const h = im.naturalHeight * k
-      g.drawImage(im, (W - w) / 2 + (pc.x ?? 0) * W, (H - h) / 2 + (pc.y ?? 0) * H, w, h)
+    if (m && pc) {
+      let src: CanvasImageSource | null = null
+      let sw = 0
+      let sh = 0
+      if (m.kind === 'video' && m.url) {
+        const v = videoOf(m.url, local * (e.rate ?? 1))
+        if (v) {
+          src = v
+          sw = v.videoWidth
+          sh = v.videoHeight
+        } else if (m.thumbs[0]?.src) {
+          const im = imageOf(m.thumbs[0].src)
+          if (im) {
+            src = im
+            sw = im.naturalWidth
+            sh = im.naturalHeight
+          }
+        }
+      } else if (m.url) {
+        const im = imageOf(m.url)
+        if (im) {
+          src = im
+          sw = im.naturalWidth
+          sh = im.naturalHeight
+        }
+      }
+      if (src && sw > 0 && sh > 0) {
+        const k = Math.min(W / sw, H / sh) * (pc.scale ?? 1)
+        const w = sw * k
+        const h = sh * k
+        g.drawImage(src, (W - w) / 2 + (pc.x ?? 0) * W, (H - h) / 2 + (pc.y ?? 0) * H, w, h)
+      }
     }
   }
   g.restore()

@@ -3,7 +3,7 @@
 // сверху — субтитры и баннер; дальше работает обычный рендер jurasCodec (умный путь, Pan/Crop, размытие).
 // Авто-кадр (лицо/объект), распознавание речи и тексты баннера считаются на этом Mac (jcenc).
 
-import type { BannerLayout, Doc, Fx, Generator, ShortBanner, ShortClip, ShortSub, SubStyleId, TLEvent, Track } from '@/store/types'
+import type { AiProvider, BannerLayout, Doc, Fx, Generator, ShortBanner, ShortClip, ShortSub, SubStyleId, TLEvent, Track } from '@/store/types'
 import { makeEvent, mediaById, rateOf, rootDoc, uid, useEditor } from '@/store/editor'
 import { wordsToPhrases, type Word } from '@/lib/subtitles'
 
@@ -214,14 +214,25 @@ function bannerEvents(b: ShortBanner): TLEvent[] {
   const text = (trackId: string, t: string, g: Partial<Generator>) =>
     ev(trackId, { name: t.slice(0, 30), gen: { type: 'text', color: '#ffffff', color2: '#000000', text: t, x: 0.5, align: 'center', bold: true, outline: 0, shadow: false, font: 'system', ...g } })
   const m = mediaById(b.mediaId ?? null)
-  const img = !!m && m.kind === 'image'
+  const hasMedia = !!m && (m.kind === 'image' || m.kind === 'video')
+  // если рекламное видео короче озвучки — мягко подгоняем скорость, чтобы не оборвалось в чёрный экран
+  const vidRate = m?.kind === 'video' && m.duration > 0.2 && m.duration < b.dur ? Math.max(0.25, m.duration / b.dur) : undefined
   const layout = b.layout ?? 'card'
   const out: TLEvent[] = []
   const pop = { anim: 'zoom' as const, animDur: 0.25 }
   if (layout === 'card') {
     out.push(ev(T.dim, { name: 'затемнение', level: 0.6, gen: { type: 'solid', color: '#000000', color2: '#000000', text: '' } }))
-    if (img) out.push(ev(T.img, { name: 'картинка', mediaId: m!.id, fadeIn: 0.15, panCrop: [{ t: 0, x: 0, y: -0.13, scale: 0.66, rotation: 0 }] }))
-    const ty = img ? 0.6 : 0.42
+    if (hasMedia)
+      out.push(
+        ev(T.img, {
+          name: m!.kind === 'video' ? 'видео рекламы' : 'картинка',
+          mediaId: m!.id,
+          fadeIn: 0.15,
+          ...(vidRate ? { rate: vidRate } : {}),
+          panCrop: [{ t: 0, x: 0, y: -0.13, scale: 0.66, rotation: 0 }],
+        }),
+      )
+    const ty = hasMedia ? 0.6 : 0.42
     if (b.title) out.push(text(T.title, b.title, { size: 0.05, y: ty, ...pop, shadow: true }))
     if (b.subtitle) out.push(text(T.sub, b.subtitle, { size: 0.03, y: ty + 0.06, bold: false, color: '#e5e5e5' }))
     if (b.cta) out.push(text(T.cta, b.cta, { size: 0.032, y: ty + 0.125, box: true, boxColor: '#fe2c55', anim: 'slide', animDur: 0.35 }))
@@ -233,7 +244,16 @@ function bannerEvents(b: ShortBanner): TLEvent[] {
     if (b.cta) out.push(text(T.cta, b.cta, { size: 0.028, y: b.subtitle ? 0.7 : 0.66, box: true, boxColor: '#fe2c55', ...slide }))
   } else {
     out.push(ev(T.dim, { name: 'фон', gen: { type: 'gradient', color: '#1e1b4b', color2: '#831843', text: '' } }))
-    if (img) out.push(ev(T.img, { name: 'картинка', mediaId: m!.id, fadeIn: 0.15, panCrop: [{ t: 0, x: 0, y: 0, scale: m!.width && m!.height ? Math.max(1, (16 / 9) * (m!.width / m!.height)) : 1.78, rotation: 0 }] }))
+    if (hasMedia)
+      out.push(
+        ev(T.img, {
+          name: m!.kind === 'video' ? 'видео рекламы' : 'картинка',
+          mediaId: m!.id,
+          fadeIn: 0.15,
+          ...(vidRate ? { rate: vidRate } : {}),
+          panCrop: [{ t: 0, x: 0, y: 0, scale: m!.width && m!.height ? Math.max(1, (16 / 9) * (m!.width / m!.height)) : 1.78, rotation: 0 }],
+        }),
+      )
     if (b.title) out.push(text(T.title, b.title, { size: 0.06, y: 0.56, ...pop, outline: 0.1, shadow: true }))
     if (b.subtitle) out.push(text(T.sub, b.subtitle, { size: 0.032, y: 0.63, bold: false, outline: 0.1 }))
     if (b.cta) out.push(text(T.cta, b.cta, { size: 0.036, y: 0.71, box: true, boxColor: '#fe2c55', anim: 'slide', animDur: 0.35 }))
@@ -335,6 +355,26 @@ export function shortDoc(doc: Doc, c: ShortClip, projW: number, projH: number): 
   if (b && vm) {
     tracks.push(track('__sva', 'audio', 'Озвучка'))
     events.push(makeEvent({ trackId: '__sva', kind: 'audio', start: b.at + 0.15, length: Math.min(vm.duration || b.dur, b.dur - 0.15), mediaId: vm.id, name: 'озвучка' }))
+  }
+  // фоновый звук сгенерированного рекламного видео: тихий фон под диктором (или обычная громкость, если диктора нет)
+  const bm = b?.mediaId ? mediaById(b.mediaId) : null
+  if (b && bm?.kind === 'video' && bm.hasAudio && (b.layout ?? 'card') !== 'bar') {
+    const rate = bm.duration > 0.2 && bm.duration < b.dur ? Math.max(0.25, bm.duration / b.dur) : undefined
+    tracks.push(track('__svab', 'audio', 'Фон рекламы'))
+    events.push(
+      makeEvent({
+        trackId: '__svab',
+        kind: 'audio',
+        start: b.at,
+        length: b.dur,
+        mediaId: bm.id,
+        name: 'фон рекламы',
+        level: vm ? 0.14 : 0.75,
+        fadeIn: 0.2,
+        fadeOut: 0.25,
+        ...(rate ? { rate } : {}),
+      }),
+    )
   }
   return { tracks: [...ov.tracks, ...tracks], events, markers: [], regions: [], nests, buses: doc.buses }
 }
@@ -552,7 +592,7 @@ export function pickFragments(env: number[], dt: number, end: number, count = 5)
   return out.sort((p, q) => p.start - q.start)
 }
 
-// ---------------------------------------------------------------- генерация рекламы: ChatGPT или этот Mac
+// ---------------------------------------------------------------- генерация рекламы: Gemini, ChatGPT или этот Mac
 
 /** Ключ ChatGPT сохранён? Возвращает последние 4 символа ключа или null. */
 export async function aiKeyStatus(): Promise<string | null> {
@@ -565,6 +605,17 @@ export async function aiKeySet(key: string) {
   await invoke('ai_key_set', { key })
 }
 
+/** Ключ Google Gemini сохранён? Возвращает последние 4 символа ключа или null. */
+export async function geminiKeyStatus(): Promise<string | null> {
+  const { invoke } = await import('@tauri-apps/api/core')
+  return invoke<string | null>('gemini_key_status')
+}
+
+export async function geminiKeySet(key: string) {
+  const { invoke } = await import('@tauri-apps/api/core')
+  await invoke('gemini_key_set', { key })
+}
+
 export interface AdText {
   title: string
   subtitle: string
@@ -572,30 +623,51 @@ export interface AdText {
   voice: string
 }
 
-/** Тексты рекламы и озвучки: ChatGPT, если есть ключ, иначе Apple Intelligence на этом Mac. */
-export async function genAdText(about: string): Promise<AdText> {
+/** Тексты рекламы и озвучки: выбранный ИИ (Gemini / ChatGPT / Apple Intelligence на Mac). */
+export async function genAdText(about: string, provider: AiProvider = 'gemini'): Promise<AdText> {
   const { invoke } = await import('@tauri-apps/api/core')
-  const gpt = !!(await aiKeyStatus())
-  const r = JSON.parse(await invoke<string>(gpt ? 'jc_ai_text' : 'jc_gen_text', { about })) as Partial<AdText>
+  const cmd = provider === 'gemini' ? 'jc_gem_text' : provider === 'openai' ? 'jc_ai_text' : 'jc_gen_text'
+  const r = JSON.parse(await invoke<string>(cmd, { about })) as Partial<AdText>
   return { title: r.title ?? about, subtitle: r.subtitle ?? '', cta: r.cta ?? 'Подробнее', voice: r.voice ?? '' }
 }
 
-/** Картинка рекламы → PNG в кэше: ChatGPT (gpt-image), если есть ключ, иначе Image Playground. */
-export async function genAdImage(about: string) {
+/** Картинка рекламы → PNG в кэше (Gemini Nano Banana 2.1, ChatGPT gpt-image-1 или Image Playground). */
+export async function genAdImage(about: string, provider: AiProvider = 'gemini') {
   const { invoke } = await import('@tauri-apps/api/core')
   const out = await tempPath(`banner-${uid()}.png`)
-  if (await aiKeyStatus()) await invoke('jc_ai_image', { about, out })
+  if (provider === 'gemini') await invoke('jc_gem_image', { about, out })
+  else if (provider === 'openai') await invoke('jc_ai_image', { about, out })
   else await invoke('jc_gen_image', { prompt: about, style: 'illustration', out })
   return out
 }
 
-/** Озвучка текста → WAV в кэше; engine openai — голос ChatGPT, mac — системный русский голос. */
-export async function genVoice(text: string, engine: 'openai' | 'mac', voice?: string) {
+/** Вертикальное рекламное видео 9:16 → MP4 в кэше (Gemini Omni 1.2 Flash, 3–15 с). */
+export async function genAdVideo(about: string, dur = 8) {
+  const { invoke } = await import('@tauri-apps/api/core')
+  const out = await tempPath(`banner-${uid()}.mp4`)
+  const realDur = await invoke<number>('jc_gem_video', { about, dur: Math.max(3, Math.min(15, Math.round(dur))), out })
+  return { path: out, dur: realDur }
+}
+
+/** Озвучка текста → WAV в кэше; engine: gemini (Gemini 3.8 TTS), openai (ChatGPT) или mac (системный голос). */
+export async function genVoice(text: string, engine: AiProvider, voice?: string) {
   const { invoke } = await import('@tauri-apps/api/core')
   const out = await tempPath(`voice-${uid()}.wav`)
   const dur = await invoke<number>('jc_tts', { text, out, engine, voice: voice ?? null })
   return { path: out, dur }
 }
+
+/** Голоса Gemini 3.8 TTS для озвучки. */
+export const GEMINI_VOICES: { id: string; label: string }[] = [
+  { id: 'Kore', label: 'Коре (женский, уверенный)' },
+  { id: 'Aoede', label: 'Аойда (женский, лёгкий)' },
+  { id: 'Leda', label: 'Леда (женский, мягкий)' },
+  { id: 'Puck', label: 'Пак (мужской, бодрый)' },
+  { id: 'Fenrir', label: 'Фенрир (мужской, энергичный)' },
+  { id: 'Charon', label: 'Харон (мужской, глубокий)' },
+  { id: 'Orus', label: 'Орус (мужской, деловой)' },
+  { id: 'Zephyr', label: 'Зефир (яркий, живой)' },
+]
 
 /** Голоса ChatGPT для озвучки. */
 export const GPT_VOICES: { id: string; label: string }[] = [

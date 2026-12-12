@@ -3,15 +3,15 @@
 
 import { useEffect, useRef, useState } from 'react'
 import { toast } from 'sonner'
-import { Bot, Captions, ChevronDown, Copy, ExternalLink, FolderOpen, ImagePlus, Loader2, LogIn, LogOut, Megaphone, Mic, RefreshCw, Sparkles, Trash2, Upload, Volume2 } from 'lucide-react'
+import { Bot, Captions, ChevronDown, Copy, ExternalLink, Film, FolderOpen, ImagePlus, Loader2, LogIn, LogOut, Megaphone, Mic, RefreshCw, Sparkles, Trash2, Upload, Volume2 } from 'lucide-react'
 import { Slider } from '@/components/ui/slider'
-import { BANNER_LAYOUTS, GPT_VOICES, aiKeySet, aiKeyStatus, analyzeTrack, genAdImage, genAdText, genVoice, newBanner, subGen, SUB_STYLES, transcribeShort } from '@/lib/shorts'
+import { BANNER_LAYOUTS, GEMINI_VOICES, GPT_VOICES, aiKeySet, aiKeyStatus, analyzeTrack, geminiKeySet, geminiKeyStatus, genAdImage, genAdText, genAdVideo, genVoice, newBanner, subGen, SUB_STYLES, transcribeShort } from '@/lib/shorts'
 import { exportShorts, reveal, updShort, useStudio } from '@/lib/studio'
 import { getSetting, setSetting } from '@/lib/settings'
 import { drawTitle } from '@/lib/titles'
 import { cn } from '@/lib/utils'
 import { mediaById, setCursor, useEditor } from '@/store/editor'
-import type { BannerLayout, ShortBanner, ShortClip, SubStyleId } from '@/store/types'
+import type { AiProvider, BannerLayout, ShortBanner, ShortClip, SubStyleId } from '@/store/types'
 
 type Upd = (patch: Partial<ShortClip>, label: string | null) => void
 
@@ -282,55 +282,99 @@ function LayoutPic({ id }: { id: BannerLayout }) {
   )
 }
 
-/** Подключение ChatGPT: ключ OpenAI хранится только на этом Mac. */
-function GptKey({ status, onChange }: { status: string | null | undefined; onChange: () => void }) {
+/** Выбор ИИ для рекламы (Gemini по умолчанию, ChatGPT или без интернета на Mac) и ввод ключей. */
+function AiProviderBox({
+  provider,
+  onProvider,
+  gem,
+  gpt,
+  onRefresh,
+}: {
+  provider: AiProvider
+  onProvider: (p: AiProvider) => void
+  gem: string | null | undefined
+  gpt: string | null | undefined
+  onRefresh: () => void
+}) {
   const [key, setKey] = useState('')
   const [edit, setEdit] = useState(false)
+  const status = provider === 'gemini' ? gem : provider === 'openai' ? gpt : null
   const save = async (k: string) => {
-    await aiKeySet(k)
+    if (provider === 'gemini') await geminiKeySet(k)
+    else if (provider === 'openai') await aiKeySet(k)
     setKey('')
     setEdit(false)
-    onChange()
-    if (k) toast.success('ChatGPT подключён')
+    onRefresh()
+    if (k) toast.success(provider === 'gemini' ? 'Gemini подключён' : 'ChatGPT подключён')
   }
-  const openKeys = () => void import('@tauri-apps/api/core').then(({ invoke }) => invoke('open_url', { url: 'https://platform.openai.com/api-keys' }))
-  if (status && !edit)
-    return (
-      <div className="flex items-center gap-2 rounded-xl bg-emerald-500/10 px-3 py-2 text-[12px]">
-        <Bot className="size-4 text-emerald-400" />
-        <span className="flex-1">
-          ChatGPT подключён <span className="text-zinc-500">· ключ …{status}</span>
-        </span>
-        <button className="text-zinc-400 hover:text-white" onClick={() => setEdit(true)}>
-          сменить
-        </button>
-      </div>
-    )
+  const openKeys = () => {
+    const url = provider === 'gemini' ? 'https://aistudio.google.com/apikey' : 'https://platform.openai.com/api-keys'
+    void import('@tauri-apps/api/core').then(({ invoke }) => invoke('open_url', { url }))
+  }
   return (
-    <div className="space-y-2 rounded-xl bg-white/5 p-3">
-      <div className="flex items-center gap-2 font-medium">
-        <Bot className="size-4 text-emerald-400" /> Подключить ChatGPT
-      </div>
-      <div className="text-[11px] leading-snug text-zinc-400">
-        Картинки, тексты и живая озвучка от ChatGPT. Нужен ключ OpenAI API (платно, центы за рекламу).{' '}
-        <button className="text-cyan-400 underline" onClick={openKeys}>
-          Получить ключ
-        </button>
-        . Без ключа — Apple Intelligence и голос Mac.
-      </div>
-      <input className={input} type="password" placeholder="sk-…" value={key} onChange={(e) => setKey(e.target.value)} onKeyDown={(e) => e.key === 'Enter' && key.trim() && void save(key)} />
-      <div className="grid grid-cols-2 gap-1.5">
-        <button className={ghost} disabled={!key.trim()} onClick={() => save(key)}>
-          Сохранить
-        </button>
-        {status ? (
-          <button className={cn(ghost, 'text-rose-400')} onClick={() => save('')}>
-            Отключить
+    <div className="space-y-2">
+      <Chips
+        items={[
+          { id: 'gemini' as const, label: 'Gemini' },
+          { id: 'openai' as const, label: 'ChatGPT' },
+          { id: 'mac' as const, label: 'На Mac' },
+        ]}
+        value={provider}
+        onChange={(v) => {
+          setEdit(false)
+          setKey('')
+          onProvider(v)
+        }}
+      />
+      {provider === 'mac' ? (
+        <div className="rounded-xl bg-white/5 px-3 py-2 text-[11px] leading-snug text-zinc-400">
+          Без интернета: Apple Intelligence (тексты и картинки) и системный русский голос Mac.
+        </div>
+      ) : status && !edit ? (
+        <div className={cn('flex items-center gap-2 rounded-xl px-3 py-2 text-[12px]', provider === 'gemini' ? 'bg-cyan-500/10' : 'bg-emerald-500/10')}>
+          <Bot className={cn('size-4', provider === 'gemini' ? 'text-cyan-400' : 'text-emerald-400')} />
+          <span className="flex-1">
+            {provider === 'gemini' ? 'Gemini' : 'ChatGPT'} подключён <span className="text-zinc-500">· …{status}</span>
+          </span>
+          <button className="text-zinc-400 hover:text-white" onClick={() => setEdit(true)}>
+            сменить
           </button>
-        ) : (
-          <span />
-        )}
-      </div>
+        </div>
+      ) : (
+        <div className="space-y-2 rounded-xl bg-white/5 p-3">
+          <div className="flex items-center gap-2 font-medium">
+            <Bot className={cn('size-4', provider === 'gemini' ? 'text-cyan-400' : 'text-emerald-400')} /> Подключить {provider === 'gemini' ? 'Google Gemini' : 'ChatGPT'}
+          </div>
+          <div className="text-[11px] leading-snug text-zinc-400">
+            {provider === 'gemini'
+              ? 'Тексты, картинки, короткие видео 9:16 и русская озвучка по одному ключу Google AI Studio. '
+              : 'Картинки, тексты и озвучка от ChatGPT. Нужен ключ OpenAI API. '}
+            <button className="text-cyan-400 underline" onClick={openKeys}>
+              Получить ключ
+            </button>
+          </div>
+          <input
+            className={input}
+            type="password"
+            placeholder={provider === 'gemini' ? 'AIza…' : 'sk-…'}
+            value={key}
+            onChange={(e) => setKey(e.target.value)}
+            onKeyDown={(e) => e.key === 'Enter' && key.trim() && void save(key)}
+          />
+          <div className="grid grid-cols-2 gap-1.5">
+            <button className={ghost} disabled={!key.trim()} onClick={() => save(key)}>
+              Сохранить
+            </button>
+            {status ? (
+              <button className={cn(ghost, 'text-rose-400')} onClick={() => save('')}>
+                Отключить
+              </button>
+            ) : (
+              <span />
+            )}
+          </div>
+        </div>
+      )}
     </div>
   )
 }
@@ -342,9 +386,18 @@ export function AdPanel({ c, upd }: { c: ShortClip; upd: Upd }) {
   const cursor = useEditor((s) => s.cursor)
   const [about, setAbout] = useState('')
   const [busy, setBusy] = useState<string | null>(null)
+  const [gem, setGem] = useState<string | null | undefined>(undefined)
   const [gpt, setGpt] = useState<string | null | undefined>(undefined)
-  const refresh = () => void aiKeyStatus().then(setGpt).catch(() => setGpt(null))
+  const [provider, setProvider] = useState<AiProvider>(() => getSetting('aiProvider') ?? 'gemini')
+  const refresh = () => {
+    void geminiKeyStatus().then(setGem).catch(() => setGem(null))
+    void aiKeyStatus().then(setGpt).catch(() => setGpt(null))
+  }
   useEffect(refresh, [])
+  const pickProvider = (p: AiProvider) => {
+    setProvider(p)
+    setSetting('aiProvider', p)
+  }
   if (!b)
     return (
       <div className="space-y-4">
@@ -352,7 +405,7 @@ export function AdPanel({ c, upd }: { c: ShortClip; upd: Upd }) {
         <div className="space-y-3 rounded-2xl bg-white/5 p-5 text-center">
           <Megaphone className="mx-auto size-10 text-fuchsia-400" />
           <div className="text-[14px] font-medium">Рекламная вставка</div>
-          <div className="text-[12px] text-zinc-400">Видео встаёт на паузу, поверх — картинка, заголовок и кнопка, диктор озвучивает рекламу. Опишите, что рекламируете, — остальное сделает ChatGPT.</div>
+          <div className="text-[12px] text-zinc-400">Видео встаёт на паузу, поверх — картинка или ролик 9:16, заголовок, кнопка и озвучка диктора. Всё делает Gemini (или ChatGPT / Mac).</div>
           <button
             className={hero}
             onClick={() => {
@@ -368,70 +421,113 @@ export function AdPanel({ c, upd }: { c: ShortClip; upd: Upd }) {
   const cur = () => (useEditor.getState().doc.shorts ?? []).find((x) => x.id === c.id)?.banner ?? b
   const set = (patch: Partial<ShortBanner>, label: string | null) => updShort(c.id, { banner: { ...cur(), ...patch } }, label)
   const layout = b.layout ?? 'card'
-  const engine: 'openai' | 'mac' = b.voice?.engine ?? (gpt ? 'openai' : 'mac')
+  const visual: 'image' | 'video' = b.visual ?? 'image'
+  /** Фактический провайдер с учётом подключённых ключей. */
+  const activeProv: AiProvider = provider === 'gemini' ? (gem ? 'gemini' : 'mac') : provider === 'openai' ? (gpt ? 'openai' : 'mac') : 'mac'
+  const engine: AiProvider = b.voice?.engine ?? (gem && provider === 'gemini' ? 'gemini' : gpt && provider === 'openai' ? 'openai' : gem ? 'gemini' : gpt ? 'openai' : 'mac')
   const importOne = async (path: string) => {
     const { importPaths } = await import('@/engine/media')
     const [id] = await importPaths([path])
     return id
   }
-  /** Озвучить текст и подогнать длительность рекламы под голос. */
-  const speak = async (text: string, eng = engine) => {
-    if (!text.trim()) return
-    setBusy('Озвучиваю…')
+  /** Озвучить текст и подогнать длительность рекламы под голос. Возвращает длительность, с. */
+  const speak = async (text: string, eng = engine): Promise<number | null> => {
+    if (!text.trim()) return null
+    setBusy(eng === 'gemini' ? 'Gemini озвучивает…' : 'Озвучиваю…')
     try {
-      const v = await genVoice(text, eng, eng === 'openai' ? (getSetting('gptVoice') ?? 'nova') : undefined)
+      const voiceName = eng === 'gemini' ? (getSetting('geminiVoice') ?? 'Kore') : eng === 'openai' ? (getSetting('gptVoice') ?? 'nova') : undefined
+      const v = await genVoice(text, eng, voiceName)
       const id = await importOne(v.path)
-      set({ voice: { text, engine: eng, mediaId: id }, dur: Math.max(2, Math.ceil((v.dur + 0.6) * 2) / 2) }, 'Студия: озвучка рекламы')
+      const dur = Math.max(3, Math.ceil((v.dur + 0.6) * 2) / 2)
+      set({ voice: { text, engine: eng, mediaId: id }, dur }, 'Студия: озвучка рекламы')
+      return dur
     } catch (err) {
       toast.error(`Озвучка: ${String(err)}`)
+      return null
     } finally {
       setBusy(null)
     }
   }
-  /** Сделать рекламу целиком: тексты, картинка, озвучка. */
+  /** Сделать рекламу целиком: тексты → озвучка → картинка или вертикальное видео 9:16 под длительность голоса. */
   const magic = async () => {
     const what = about.trim()
     if (!what) return toast.info('Напишите в двух словах, что рекламируете')
-    setBusy('Пишу тексты…')
+    const provLabel = activeProv === 'gemini' ? 'Gemini' : activeProv === 'openai' ? 'ChatGPT' : 'Mac'
+    setBusy(`${provLabel} пишет тексты…`)
     let voice = ''
     try {
-      const r = await genAdText(what)
+      const r = await genAdText(what, activeProv)
       voice = r.voice
       set({ title: r.title, subtitle: r.subtitle, cta: r.cta || b.cta }, 'Студия: тексты рекламы')
     } catch (err) {
-      toast.error(String(err), { description: gpt ? undefined : 'Подключите ChatGPT или напишите тексты вручную' })
+      toast.error(String(err), { description: activeProv === 'mac' ? 'Подключите Gemini или ChatGPT, либо напишите тексты вручную' : undefined })
     }
+    const voiceEng: AiProvider = activeProv
+    const voiceDur = await speak(voice || [cur().title, cur().subtitle, cur().cta].filter(Boolean).join('. '), voiceEng)
     if (layout !== 'bar') {
-      setBusy(gpt ? 'ChatGPT рисует картинку… (до минуты)' : 'Рисую картинку…')
-      try {
-        const id = await importOne(await genAdImage(what))
-        if (id) set({ mediaId: id }, 'Студия: картинка рекламы')
-      } catch (err) {
-        toast.error(String(err), { description: 'Картинку можно выбрать из файла' })
+      if (visual === 'video') {
+        if (!gem) {
+          toast.info('Для генерации видео 9:16 подключите ключ Gemini')
+        } else {
+          const targetDur = Math.max(3, Math.min(15, Math.round(voiceDur ?? cur().dur ?? 8)))
+          setBusy(`Gemini снимает видео ${targetDur} с… (1–2 мин)`)
+          try {
+            const v = await genAdVideo(what, targetDur)
+            const id = await importOne(v.path)
+            if (id) set({ mediaId: id, ...(voiceDur ? {} : { dur: Math.round(v.dur * 2) / 2 }) }, 'Студия: видео рекламы')
+          } catch (err) {
+            toast.error(`Видео: ${String(err)}`, { description: 'Можно переключить на картинку или выбрать файл' })
+          }
+        }
+      } else {
+        setBusy(activeProv === 'gemini' ? 'Gemini рисует картинку…' : activeProv === 'openai' ? 'ChatGPT рисует картинку… (до минуты)' : 'Рисую картинку…')
+        try {
+          const id = await importOne(await genAdImage(what, activeProv))
+          if (id) set({ mediaId: id }, 'Студия: картинка рекламы')
+        } catch (err) {
+          toast.error(String(err), { description: 'Картинку можно выбрать из файла' })
+        }
       }
     }
     setBusy(null)
-    await speak(voice || [cur().title, cur().subtitle, cur().cta].filter(Boolean).join('. '))
   }
-  const newImage = async () => {
+  const newMedia = async (kind: 'image' | 'video') => {
     const what = about.trim() || b.title
     if (!what) return toast.info('Опишите, что рекламируете')
-    setBusy(gpt ? 'ChatGPT рисует картинку… (до минуты)' : 'Рисую картинку…')
+    if (kind === 'video') {
+      if (!gem) return toast.info('Для генерации видео 9:16 подключите ключ Gemini')
+      const targetDur = Math.max(3, Math.min(15, Math.round(cur().dur || 8)))
+      setBusy(`Gemini снимает видео ${targetDur} с… (1–2 мин)`)
+      try {
+        const v = await genAdVideo(what, targetDur)
+        const id = await importOne(v.path)
+        if (id) set({ mediaId: id, visual: 'video' }, 'Студия: видео рекламы')
+      } catch (err) {
+        toast.error(`Видео: ${String(err)}`)
+      } finally {
+        setBusy(null)
+      }
+      return
+    }
+    setBusy(activeProv === 'gemini' ? 'Gemini рисует картинку…' : activeProv === 'openai' ? 'ChatGPT рисует картинку… (до минуты)' : 'Рисую картинку…')
     try {
-      const id = await importOne(await genAdImage(what))
-      if (id) set({ mediaId: id }, 'Студия: картинка рекламы')
+      const id = await importOne(await genAdImage(what, activeProv))
+      if (id) set({ mediaId: id, visual: 'image' }, 'Студия: картинка рекламы')
     } catch (err) {
       toast.error(String(err))
     } finally {
       setBusy(null)
     }
   }
-  const pickImage = async () => {
+  const pickMedia = async () => {
     const { open } = await import('@tauri-apps/plugin-dialog')
-    const f = await open({ title: 'Картинка для рекламы', filters: [{ name: 'Изображения', extensions: ['png', 'jpg', 'jpeg', 'heic', 'webp'] }] })
+    const f = await open({
+      title: 'Картинка или видео для рекламы',
+      filters: [{ name: 'Изображения и видео', extensions: ['png', 'jpg', 'jpeg', 'heic', 'webp', 'mp4', 'mov', 'm4v'] }],
+    })
     if (typeof f === 'string') {
       const id = await importOne(f)
-      if (id) set({ mediaId: id }, 'Студия: картинка рекламы')
+      if (id) set({ mediaId: id }, 'Студия: фон рекламы')
     }
   }
   const listen = () => {
@@ -442,19 +538,33 @@ export function AdPanel({ c, upd }: { c: ShortClip; upd: Upd }) {
     a.currentTime = 0
     void a.play()
   }
-  const img = mediaById(b.mediaId ?? null)
+  const media = mediaById(b.mediaId ?? null)
   const vm = mediaById(b.voice?.mediaId ?? null)
   return (
     <div className="space-y-5">
       <PanelTitle>Реклама</PanelTitle>
-      {gpt !== undefined && <GptKey status={gpt} onChange={refresh} />}
+      {gem !== undefined && gpt !== undefined && <AiProviderBox provider={provider} onProvider={pickProvider} gem={gem} gpt={gpt} onRefresh={refresh} />}
       <Section title="Что рекламируем">
         <input className={input} placeholder="Например: курс монтажа со скидкой 30%" value={about} onChange={(e) => setAbout(e.target.value)} onKeyDown={(e) => e.key === 'Enter' && void magic()} />
+        {layout !== 'bar' && (
+          <Chips
+            items={[
+              { id: 'image' as const, label: 'Картинка' },
+              { id: 'video' as const, label: 'Видео 9:16 (Gemini)' },
+            ]}
+            value={visual}
+            onChange={(v) => set({ visual: v }, 'Студия: вид рекламы')}
+          />
+        )}
         <button className={hero} disabled={!!busy} onClick={magic}>
           {busy ? <Loader2 className="size-4 animate-spin" /> : <Sparkles className="size-4" />}
           {busy ?? 'Сделать рекламу'}
         </button>
-        <div className="text-[11px] text-zinc-500">Тексты, картинка и озвучка — одной кнопкой. Видео встаёт на паузу, пока идёт реклама.</div>
+        <div className="text-[11px] text-zinc-500">
+          {visual === 'video' && layout !== 'bar'
+            ? 'Тексты, русская озвучка диктора и вертикальное видео 9:16 — одной кнопкой. Звук самого видео приглушается под диктора.'
+            : 'Тексты, картинка и озвучка — одной кнопкой. Видео ролика встаёт на паузу, пока идёт реклама.'}
+        </div>
       </Section>
       <Section title="Макет">
         <div className="grid grid-cols-3 gap-2">
@@ -487,12 +597,18 @@ export function AdPanel({ c, upd }: { c: ShortClip; upd: Upd }) {
         />
         <Chips
           items={[
-            { id: 'openai' as const, label: 'Голос ChatGPT' },
-            { id: 'mac' as const, label: 'Голос Mac' },
+            { id: 'gemini' as const, label: 'Gemini' },
+            { id: 'openai' as const, label: 'ChatGPT' },
+            { id: 'mac' as const, label: 'Mac' },
           ]}
           value={engine}
-          onChange={(v) => (v === 'openai' && !gpt ? toast.info('Сначала подключите ChatGPT') : set({ voice: { text: b.voice?.text ?? '', ...b.voice, engine: v } }, 'Студия: голос'))}
+          onChange={(v) => {
+            if (v === 'gemini' && !gem) return toast.info('Сначала подключите ключ Gemini сверху')
+            if (v === 'openai' && !gpt) return toast.info('Сначала подключите ключ ChatGPT сверху')
+            set({ voice: { text: b.voice?.text ?? '', ...b.voice, engine: v } }, 'Студия: голос')
+          }}
         />
+        {engine === 'gemini' && <GeminiVoicePick />}
         {engine === 'openai' && <GptVoicePick />}
         <div className="grid grid-cols-2 gap-1.5">
           <button className={ghost} disabled={!!busy || !b.voice?.text?.trim()} onClick={() => speak(b.voice?.text ?? '')}>
@@ -504,19 +620,29 @@ export function AdPanel({ c, upd }: { c: ShortClip; upd: Upd }) {
         </div>
       </Section>
       {layout !== 'bar' && (
-        <Section title="Картинка">
+        <Section title={media?.kind === 'video' ? `Видео рекламы · ${media.duration.toFixed(1)} с` : 'Картинка или видео'}>
           <div className="flex items-center gap-2">
-            <div className="flex size-16 shrink-0 items-center justify-center overflow-hidden rounded-lg bg-white/5">
-              {img?.url ? <img src={img.thumbs[0]?.src ?? img.url} className="size-full object-cover" /> : <ImagePlus className="size-5 text-zinc-500" />}
+            <div className="relative flex size-16 shrink-0 items-center justify-center overflow-hidden rounded-lg bg-white/5">
+              {media?.url ? (
+                <>
+                  <img src={media.thumbs[0]?.src ?? media.url} className="size-full object-cover" />
+                  {media.kind === 'video' && <Film className="absolute right-1 bottom-1 size-3.5 text-white drop-shadow" />}
+                </>
+              ) : (
+                <ImagePlus className="size-5 text-zinc-500" />
+              )}
             </div>
             <div className="grid flex-1 grid-cols-2 gap-1.5">
-              <button className={cn(ghost, 'col-span-2')} disabled={!!busy} onClick={newImage}>
-                <Sparkles className="size-3.5" /> {gpt ? 'Нарисовать в ChatGPT' : 'Нарисовать на Mac'}
+              <button className={ghost} disabled={!!busy} onClick={() => newMedia('image')}>
+                <Sparkles className="size-3.5" /> Картинка
               </button>
-              <button className={ghost} onClick={pickImage}>
+              <button className={ghost} disabled={!!busy} onClick={() => newMedia('video')}>
+                <Film className="size-3.5" /> Видео 9:16
+              </button>
+              <button className={ghost} onClick={pickMedia}>
                 Из файла
               </button>
-              <button className={ghost} disabled={!img} onClick={() => set({ mediaId: undefined }, 'Студия: без картинки')}>
+              <button className={ghost} disabled={!media} onClick={() => set({ mediaId: undefined }, 'Студия: без фона рекламы')}>
                 Убрать
               </button>
             </div>
@@ -524,7 +650,7 @@ export function AdPanel({ c, upd }: { c: ShortClip; upd: Upd }) {
         </Section>
       )}
       <Section title={`Длительность: ${b.dur.toFixed(1)} с${vm ? ' (под озвучку)' : ''}`}>
-        <Chips items={[2, 3, 5, 8].map((v) => ({ id: v, label: `${v} с` }))} value={b.dur} onChange={(v) => set({ dur: v }, 'Студия: длительность рекламы')} />
+        <Chips items={[3, 5, 8, 12].map((v) => ({ id: v, label: `${v} с` }))} value={b.dur} onChange={(v) => set({ dur: v }, 'Студия: длительность рекламы')} />
       </Section>
       <Toggle on={b.paid} onChange={(v) => set({ paid: v }, 'Студия: пометка «Реклама»')} label="Пометка «Реклама»" hint="В кадре и при загрузке на YouTube" />
       <div className="grid grid-cols-2 gap-2">
@@ -537,6 +663,26 @@ export function AdPanel({ c, upd }: { c: ShortClip; upd: Upd }) {
       </div>
       <div className="text-[11px] text-zinc-500">Место рекламы можно перетащить на полосе под превью.</div>
     </div>
+  )
+}
+
+function GeminiVoicePick() {
+  const [v, setV] = useState(getSetting('geminiVoice') ?? 'Kore')
+  return (
+    <select
+      className={cn(input, 'px-2')}
+      value={v}
+      onChange={(e) => {
+        setV(e.target.value)
+        setSetting('geminiVoice', e.target.value)
+      }}
+    >
+      {GEMINI_VOICES.map((x) => (
+        <option key={x.id} value={x.id}>
+          {x.label}
+        </option>
+      ))}
+    </select>
   )
 }
 

@@ -34,7 +34,7 @@ pub(crate) fn check_write_path(path: &str) -> Result<(), String> {
         return Err("недопустимый путь файла".into());
     }
     if let Some(name) = p.file_name().and_then(|n| n.to_str()) {
-        if name == "openai.json" || name == "accounts.json" {
+        if name == "openai.json" || name == "gemini.json" || name == "accounts.json" {
             return Err("запись в служебный файл запрещена".into());
         }
     }
@@ -158,8 +158,13 @@ pub fn run() {
             encoder::jc_upload,
             encoder::ai_key_set,
             encoder::ai_key_status,
+            encoder::gemini_key_set,
+            encoder::gemini_key_status,
             encoder::jc_ai_text,
             encoder::jc_ai_image,
+            encoder::jc_gem_text,
+            encoder::jc_gem_image,
+            encoder::jc_gem_video,
             encoder::jc_tts,
             encoder::remove_render_file,
             encoder::system_memory,

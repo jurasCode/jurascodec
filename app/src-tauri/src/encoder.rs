@@ -646,20 +646,31 @@ pub async fn jc_upload(app: tauri::AppHandle, provider: String, file: String, ti
     .map_err(|e| e.to_string())?
 }
 
-// ---------------------------------------------------------------- ChatGPT и озвучка рекламы
+// ---------------------------------------------------------------- ChatGPT, Gemini и озвучка рекламы
 
-fn openai_key(app: &tauri::AppHandle) -> Option<String> {
-    let p = crate::files::data_file(app, "openai.json").ok()?;
+fn read_secret_key(app: &tauri::AppHandle, file: &str) -> Option<String> {
+    let p = crate::files::data_file(app, file).ok()?;
     let v: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(p).ok()?).ok()?;
     v.get("key").and_then(|k| k.as_str()).map(|s| s.to_string()).filter(|s| !s.is_empty())
 }
 
-/// jcenc с ключом OpenAI в окружении (не в аргументах — их видно в списке процессов).
-fn jcenc_ai(key: Option<String>, args: Vec<String>) -> Result<Vec<u8>, String> {
+fn openai_key(app: &tauri::AppHandle) -> Option<String> {
+    read_secret_key(app, "openai.json")
+}
+
+fn gemini_key(app: &tauri::AppHandle) -> Option<String> {
+    read_secret_key(app, "gemini.json")
+}
+
+/// jcenc с ключами ИИ в окружении (не в аргументах — их видно в списке процессов).
+fn jcenc_ai(openai: Option<String>, gemini: Option<String>, args: Vec<String>) -> Result<Vec<u8>, String> {
     let mut cmd = Command::new(jcenc_path()?);
     cmd.args(&args);
-    if let Some(k) = key {
+    if let Some(k) = openai {
         cmd.env("OPENAI_API_KEY", k);
+    }
+    if let Some(k) = gemini {
+        cmd.env("GEMINI_API_KEY", k);
     }
     let out = cmd.output().map_err(|e| e.to_string())?;
     if !out.status.success() {
@@ -686,11 +697,29 @@ pub fn ai_key_status(app: tauri::AppHandle) -> Option<String> {
     openai_key(&app).map(|k| k.chars().rev().take(4).collect::<Vec<_>>().into_iter().rev().collect())
 }
 
+/// Сохранить ключ Google Gemini в папке программы (права 600); пустой — удалить.
+#[tauri::command]
+pub fn gemini_key_set(app: tauri::AppHandle, key: String) -> Result<(), String> {
+    let p = crate::files::data_file(&app, "gemini.json")?;
+    let key = key.trim().to_string();
+    if key.is_empty() {
+        let _ = std::fs::remove_file(&p);
+        return Ok(());
+    }
+    write_secret(&p, &serde_json::json!({ "key": key }).to_string())
+}
+
+/// Есть ли ключ Google Gemini: последние 4 символа или null.
+#[tauri::command]
+pub fn gemini_key_status(app: tauri::AppHandle) -> Option<String> {
+    gemini_key(&app).map(|k| k.chars().rev().take(4).collect::<Vec<_>>().into_iter().rev().collect())
+}
+
 /// Тексты рекламы от ChatGPT: JSON {title, subtitle, cta, voice}.
 #[tauri::command]
 pub async fn jc_ai_text(app: tauri::AppHandle, about: String) -> Result<String, String> {
     let key = openai_key(&app);
-    let out = tauri::async_runtime::spawn_blocking(move || jcenc_ai(key, vec!["--ai-text".into(), about])).await.map_err(|e| e.to_string())??;
+    let out = tauri::async_runtime::spawn_blocking(move || jcenc_ai(key, None, vec!["--ai-text".into(), about])).await.map_err(|e| e.to_string())??;
     Ok(String::from_utf8_lossy(&out).to_string())
 }
 
@@ -698,20 +727,47 @@ pub async fn jc_ai_text(app: tauri::AppHandle, about: String) -> Result<String, 
 #[tauri::command]
 pub async fn jc_ai_image(app: tauri::AppHandle, about: String, out: String) -> Result<(), String> {
     let key = openai_key(&app);
-    tauri::async_runtime::spawn_blocking(move || jcenc_ai(key, vec!["--ai-image".into(), about, "--out".into(), out])).await.map_err(|e| e.to_string())??;
+    tauri::async_runtime::spawn_blocking(move || jcenc_ai(key, None, vec!["--ai-image".into(), about, "--out".into(), out])).await.map_err(|e| e.to_string())??;
     Ok(())
 }
 
-/// Озвучка: engine openai (голос ChatGPT) или mac (системный голос). Возвращает длительность, с.
+/// Тексты рекламы от Gemini: JSON {title, subtitle, cta, voice}.
+#[tauri::command]
+pub async fn jc_gem_text(app: tauri::AppHandle, about: String) -> Result<String, String> {
+    let key = gemini_key(&app);
+    let out = tauri::async_runtime::spawn_blocking(move || jcenc_ai(None, key, vec!["--gem-text".into(), about])).await.map_err(|e| e.to_string())??;
+    Ok(String::from_utf8_lossy(&out).to_string())
+}
+
+/// Картинка рекламы от Gemini (Nano Banana 2.1, 9:16) → PNG out.
+#[tauri::command]
+pub async fn jc_gem_image(app: tauri::AppHandle, about: String, out: String) -> Result<(), String> {
+    let key = gemini_key(&app);
+    tauri::async_runtime::spawn_blocking(move || jcenc_ai(None, key, vec!["--gem-image".into(), about, "--out".into(), out])).await.map_err(|e| e.to_string())??;
+    Ok(())
+}
+
+/// Видео рекламы 9:16 от Gemini (Omni 1.2 Flash) → MP4 out. Возвращает длительность, с.
+#[tauri::command]
+pub async fn jc_gem_video(app: tauri::AppHandle, about: String, dur: f64, out: String) -> Result<f64, String> {
+    let key = gemini_key(&app);
+    let args = vec!["--gem-video".into(), about, "--dur".into(), dur.to_string(), "--out".into(), out];
+    let out = tauri::async_runtime::spawn_blocking(move || jcenc_ai(None, key, args)).await.map_err(|e| e.to_string())??;
+    let s = String::from_utf8_lossy(&out);
+    s.lines().last().and_then(|l| l.strip_prefix("done ")).and_then(|v| v.trim().parse().ok()).ok_or_else(|| "видео не получилось".to_string())
+}
+
+/// Озвучка: engine gemini (Gemini 3.8 TTS), openai (голос ChatGPT) или mac (системный голос). Возвращает длительность, с.
 #[tauri::command]
 pub async fn jc_tts(app: tauri::AppHandle, text: String, out: String, engine: String, voice: Option<String>) -> Result<f64, String> {
-    let key = openai_key(&app);
+    let oai = if engine == "openai" { openai_key(&app) } else { None };
+    let gem = if engine == "gemini" { gemini_key(&app) } else { None };
     let mut args = vec!["--tts".into(), text, "--out".into(), out, "--engine".into(), engine];
     if let Some(v) = voice.filter(|v| !v.is_empty()) {
         args.push("--voice".into());
         args.push(v);
     }
-    let out = tauri::async_runtime::spawn_blocking(move || jcenc_ai(key, args)).await.map_err(|e| e.to_string())??;
+    let out = tauri::async_runtime::spawn_blocking(move || jcenc_ai(oai, gem, args)).await.map_err(|e| e.to_string())??;
     let s = String::from_utf8_lossy(&out);
     s.lines().last().and_then(|l| l.strip_prefix("done ")).and_then(|v| v.trim().parse().ok()).ok_or_else(|| "озвучка не получилась".to_string())
 }

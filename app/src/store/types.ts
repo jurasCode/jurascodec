@@ -295,6 +295,7 @@ export interface ShortSub {
 }
 
 export type BannerLayout = 'card' | 'bar' | 'full'
+export type AiProvider = 'gemini' | 'openai' | 'mac'
 
 export interface ShortBanner {
   at: number // момент ролика, с
@@ -303,10 +304,11 @@ export interface ShortBanner {
   title: string
   subtitle: string
   cta: string // призыв: «Ссылка в описании»
-  mediaId?: string // картинка (сгенерированная или из файла) в медиатеке
+  mediaId?: string // картинка или видео (сгенерированное или из файла) в медиатеке
+  visual?: 'image' | 'video' // что генерировать для рекламы: картинку или вертикальное видео 9:16
   paid: boolean // пометка «Реклама» в кадре и платное размещение при загрузке
   layout?: BannerLayout // макет: карточка по центру, плашка снизу, картинка на весь экран
-  voice?: { text: string; mediaId?: string; engine?: 'openai' | 'mac' } // озвучка рекламы (файл в медиатеке)
+  voice?: { text: string; mediaId?: string; engine?: AiProvider } // озвучка рекламы (файл в медиатеке)
 }
 
 export interface ProjectSettings {

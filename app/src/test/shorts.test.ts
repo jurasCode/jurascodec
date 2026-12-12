@@ -100,4 +100,73 @@ describe('вложенный клип со скоростью', () => {
     // сдвиг фокуса Shorts (отрицательный при focus > 0) тоже сохранён
     expect(m0.x).toBeLessThan(-0.4)
   })
+
+  it('рекламное видео 9:16 ложится поверх стоп-кадра, а его звук приглушается под диктора', async () => {
+    const { useEditor } = await import('@/store/editor')
+    useEditor.setState({
+      media: [
+        {
+          id: 'ad-vid',
+          name: 'ad.mp4',
+          kind: 'video',
+          url: 'x',
+          size: 100,
+          mime: 'video/mp4',
+          duration: 6,
+          width: 1080,
+          height: 1920,
+          hasVideo: true,
+          hasAudio: true,
+          thumbs: [],
+          peaks: null,
+          peaksRate: 0,
+          status: 'ready',
+        },
+        {
+          id: 'ad-vo',
+          name: 'vo.wav',
+          kind: 'audio',
+          url: 'y',
+          size: 50,
+          mime: 'audio/wav',
+          duration: 7.5,
+          width: 0,
+          height: 0,
+          hasVideo: false,
+          hasAudio: true,
+          thumbs: [],
+          peaks: null,
+          peaksRate: 0,
+          status: 'ready',
+        },
+      ],
+    })
+    const c = {
+      ...newShort(0, 15, 1),
+      banner: {
+        at: 4,
+        dur: 8,
+        freeze: true,
+        layout: 'full' as const,
+        visual: 'video' as const,
+        title: 'Скидка',
+        subtitle: '',
+        cta: 'Переходи',
+        mediaId: 'ad-vid',
+        paid: true,
+        voice: { text: 'Текст диктора', mediaId: 'ad-vo', engine: 'gemini' as const },
+      },
+    }
+    const d = shortDoc({ tracks: [], events: [], markers: [], regions: [] }, c, 1920, 1080)
+    const adVid = d.events.find((e) => e.trackId === '__sbi' && e.mediaId === 'ad-vid')!
+    expect(adVid).toBeTruthy()
+    expect(adVid.length).toBe(8)
+    // видео 6 с растягивается до 8 с (rate = 0,75), чтобы не оборвалось раньше озвучки
+    expect(adVid.rate).toBeCloseTo(0.75)
+    // диктор на полной громкости, фон видео приглушён
+    const vo = d.events.find((e) => e.trackId === '__sva')!
+    const bg = d.events.find((e) => e.trackId === '__svab')!
+    expect(vo.level).toBe(1)
+    expect(bg.level).toBeLessThan(0.2)
+  })
 })

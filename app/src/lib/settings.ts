@@ -35,6 +35,10 @@ export interface Settings {
   renderPresets: RenderPreset[]
   /** ключи приложений для публикации (client id Google / client key TikTok; секреты — только в accounts.json) */
   pubClients: { youtube?: string; tiktok?: string }
+  /** ИИ для генерации рекламы в Студии Shorts (по умолчанию Gemini) */
+  aiProvider?: 'gemini' | 'openai' | 'mac'
+  /** голос Gemini для озвучки рекламы */
+  geminiVoice?: string
   /** голос ChatGPT для озвучки рекламы */
   gptVoice?: string
 }
