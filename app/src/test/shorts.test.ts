@@ -170,3 +170,19 @@ describe('вложенный клип со скоростью', () => {
     expect(bg.level).toBeLessThan(0.2)
   })
 })
+
+it('размытие и стоп-кадр не дублируют звук внутри вложенного клипа', async () => {
+  const { flatDoc } = await import('@/lib/flatten')
+  const { makeTrack, makeEvent } = await import('@/store/editor')
+  const host = makeTrack('video', 0)
+  const tracks = [makeTrack('audio', 0), makeTrack('video', 1)]
+  const events = tracks.map((t) => makeEvent({ kind: t.kind, trackId: t.id, mediaId: 'test', start: 0, length: 10 }))
+  const base = {
+    tracks: [host], markers: [], regions: [],
+    nests: { nested: { id: 'nested', name: 'вложенный', tracks, events } },
+    events: [makeEvent({ kind: 'video', trackId: host.id, nestId: 'nested', start: 0, length: 10 })],
+  }
+  const short = { ...newShort(0, 10, 1), mode: 'blur' as const, banner: { at: 4, dur: 2, freeze: true, title: 'A', subtitle: '', cta: '', paid: false } }
+  const audio = flatDoc(shortDoc(base, short, 1920, 1080)).events.filter((e) => e.kind === 'audio')
+  expect(audio.map((e) => [e.start, e.length, e.offset])).toEqual([[0, 4, 0], [6, 6, 4]])
+})

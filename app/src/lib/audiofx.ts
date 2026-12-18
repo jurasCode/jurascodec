@@ -265,7 +265,7 @@ const workletLoading = new WeakMap<BaseAudioContext, Promise<void>>()
 
 /** Загрузить модуль шумоподавления в аудиоконтекст (один раз на контекст). */
 export function ensureWorklet(ctx: BaseAudioContext): Promise<void> {
-  if (workletReady.has(ctx)) return Promise.resolve()
+  if (!ctx.audioWorklet || workletReady.has(ctx)) return Promise.resolve()
   let p = workletLoading.get(ctx)
   if (!p) {
     p = ctx.audioWorklet

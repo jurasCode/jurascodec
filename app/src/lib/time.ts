@@ -52,10 +52,24 @@ export function formatRuler(t: number, fps: number, withFrames: boolean) {
 export function parseTimecode(str: string, fps: number): number | null {
   const s = str.trim()
   if (!s) return null
-  if (/^\d+(\.\d+)?$/.test(s)) return parseFloat(s)
-  const parts = s.split(/[:;.]/).map((p) => parseInt(p, 10))
-  if (parts.some((p) => Number.isNaN(p))) return null
-  while (parts.length < 4) parts.unshift(0)
-  const [hh, mm, ss, ff] = parts
-  return hh * 3600 + mm * 60 + ss + ff / Math.round(fps)
+  if (/^\d+([.,]\d+)?$/.test(s)) {
+    const seconds = Number(s.replace(',', '.'))
+    return Number.isFinite(seconds) ? seconds : null
+  }
+  if (!/^\d+(:\d+){1,2}([:;.]\d+)?$/.test(s)) return null
+  const parts = s.split(/[:;.]/).map(Number)
+  const withFrames = parts.length === 4 || /[;.]/.test(s)
+  const ff = withFrames ? parts.pop()! : 0
+  const ss = parts.pop()!
+  const mm = parts.pop()!
+  const hh = parts.pop() ?? 0
+  const nominal = Math.round(fps)
+  if (ss >= 60 || mm >= 60 || ff >= nominal || !Number.isSafeInteger(hh)) return null
+  const minutes = hh * 60 + mm
+  const seconds = minutes * 60 + ss
+  if (!withFrames) return seconds
+  // Обратное преобразование SMPTE: пропущенные номера кадров не занимают времени.
+  const drop = isDropFrame(fps) ? Math.round(nominal / 15) : 0
+  if (minutes % 10 && ss === 0 && ff < drop) return null
+  return (seconds * nominal + ff - drop * (minutes - Math.floor(minutes / 10))) / fps
 }

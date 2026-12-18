@@ -78,9 +78,10 @@ fn jcenc_path() -> Result<std::path::PathBuf, String> {
 
 #[tauri::command]
 pub fn jc_enc_start(state: tauri::State<'_, Encoder>, args: EncodeArgs) -> Result<String, String> {
+    crate::check_write_path(&args.out)?;
     let mut slot = state.0.lock().unwrap();
-    if let Some(p) = slot.take() {
-        p.abort();
+    if slot.is_some() {
+        return Err("уже идёт другой рендер".into());
     }
     if let Some(dir) = std::path::Path::new(&args.out).parent() {
         let _ = std::fs::create_dir_all(dir);
@@ -456,11 +457,32 @@ pub async fn jc_peak(path: String, from: f64, dur: f64) -> Result<f64, String> {
         .ok_or_else(|| "пик не измерен".into())
 }
 
+fn render_temp(path: &str) -> Result<&std::path::Path, String> {
+    crate::check_write_path(path)?;
+    let p = std::path::Path::new(path);
+    if !p.file_name().and_then(|n| n.to_str()).is_some_and(|s| s.starts_with(".jc-render-")) {
+        return Err("неверное имя временного файла".into());
+    }
+    Ok(p)
+}
+
+/// Подменять файл назначения только готовым результатом из той же папки.
+#[tauri::command]
+pub fn commit_render_file(temp: String, path: String) -> Result<(), String> {
+    let source = render_temp(&temp)?;
+    crate::check_write_path(&path)?;
+    let dest = std::path::Path::new(&path);
+    if source.parent() != dest.parent() || !source.is_file() || source.metadata().map_or(true, |m| m.len() == 0) {
+        return Err("нет готового файла рендера".into());
+    }
+    std::fs::rename(source, dest).map_err(|e| format!("не удалось сохранить результат: {e}"))
+}
+
 /// Удалить недописанный файл рендера (отмена или ошибка).
 #[tauri::command]
 pub fn remove_render_file(path: String) {
-    if crate::check_write_path(&path).is_ok() {
-        let _ = std::fs::remove_file(path);
+    if let Ok(temp) = render_temp(&path) {
+        let _ = std::fs::remove_file(temp);
     }
 }
 
@@ -489,8 +511,8 @@ pub fn jc_record_start(app: tauri::AppHandle, state: tauri::State<'_, Recorder>,
     use std::io::BufRead;
     use tauri::Emitter;
     let mut slot = state.0.lock().unwrap();
-    if let Some((mut c, _)) = slot.take() {
-        let _ = c.kill();
+    if slot.is_some() {
+        return Err("запись уже идёт".into());
     }
     if name.is_empty() || name.contains('/') || name.contains("..") {
         return Err("недопустимое имя файла записи".into());
@@ -498,7 +520,11 @@ pub fn jc_record_start(app: tauri::AppHandle, state: tauri::State<'_, Recorder>,
     // записи — в «Фильмы/JurasCodec/Голос»
     let dir = std::path::PathBuf::from(std::env::var("HOME").map_err(|e| e.to_string())?).join("Movies/JurasCodec/Голос");
     std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
-    let path = dir.join(name).to_string_lossy().to_string();
+    let dest = dir.join(name);
+    if dest.exists() {
+        return Err("файл записи уже существует".into());
+    }
+    let path = dest.to_string_lossy().to_string();
     let mut child = Command::new(jcenc_path()?)
         .args(["--record", &path])
         .stdin(Stdio::piped())
@@ -804,4 +830,32 @@ pub async fn jc_tts(app: tauri::AppHandle, text: String, out: String, engine: St
     let out = tauri::async_runtime::spawn_blocking(move || jcenc_ai(oai, gem, args)).await.map_err(|e| e.to_string())??;
     let s = String::from_utf8_lossy(&out);
     s.lines().last().and_then(|l| l.strip_prefix("done ")).and_then(|v| v.trim().parse().ok()).ok_or_else(|| "озвучка не получилась".to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{commit_render_file, remove_render_file};
+    use std::fs;
+
+    #[test]
+    fn cancelled_and_incomplete_renders_preserve_previous_file() {
+        let dir = std::env::temp_dir().canonicalize().unwrap().join(format!("jc-render-test-{}", std::process::id()));
+        fs::create_dir(&dir).unwrap();
+        let path = dir.join("готовый.mp4").to_string_lossy().to_string();
+        let temp = dir.join(".jc-render-test.mp4").to_string_lossy().to_string();
+        fs::write(&path, "original").unwrap();
+        fs::write(&temp, "partial").unwrap();
+        remove_render_file(temp.clone());
+        assert!(!std::path::Path::new(&temp).exists());
+        assert!(commit_render_file(temp.clone(), path.clone()).is_err());
+        fs::write(&temp, "").unwrap();
+        assert!(commit_render_file(temp.clone(), path.clone()).is_err());
+        remove_render_file(path.clone());
+        assert_eq!(fs::read_to_string(&path).unwrap(), "original");
+        fs::write(&temp, "complete").unwrap();
+        commit_render_file(temp, path.clone()).unwrap();
+        assert_eq!(fs::read_to_string(&path).unwrap(), "complete");
+        fs::remove_file(path).unwrap();
+        fs::remove_dir(dir).unwrap();
+    }
 }

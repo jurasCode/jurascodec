@@ -1,8 +1,9 @@
-import { useRef, useState } from "react"
+import { useEffect, useRef, useState } from "react"
 import { ArrowDownToLine, Pause, Play, Scissors } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { ToolBtn, ToolSep } from '@/components/ToolBtn'
 import { formatTimecode } from '@/lib/time'
+import { player } from '@/engine/player'
 import { placeMedia, useEditor } from '@/store/editor'
 
 /**
@@ -25,6 +26,11 @@ function TrimmerView() {
   const [playing, setPlaying] = useState(false)
 
 
+  useEffect(() => {
+    const el = ref.current
+    return () => { if (el) player.stopAudition(el) }
+  }, [media?.url])
+
   if (!trim || !media?.url) {
     return (
       <div className="flex h-full items-center justify-center p-4 text-center text-muted-foreground">
@@ -35,6 +41,8 @@ function TrimmerView() {
 
   const dur = Number.isFinite(media.duration) ? media.duration : 5
   const setTrim = (p: Partial<NonNullable<typeof trim>>) => useEditor.setState({ trimmer: { ...trim, ...p } })
+  const markIn = () => setTrim({ in: Math.max(0, Math.min(pos, trim.out - 1 / fps)) })
+  const markOut = () => setTrim({ out: Math.min(dur, Math.max(pos, trim.in + 1 / fps)) })
   const seek = (t: number) => {
     const c = Math.max(0, Math.min(dur, t))
     setPos(c)
@@ -42,6 +50,7 @@ function TrimmerView() {
   }
   const add = () => {
     const s = useEditor.getState()
+    if (ref.current) player.stopAudition(ref.current)
     placeMedia(media.id, s.cursor, s.selectedTrackId, media.kind === 'image' ? undefined : { in: trim.in, out: trim.out })
   }
   const onBar = (down: React.PointerEvent) => {
@@ -60,12 +69,14 @@ function TrimmerView() {
   return (
     <div
       className="flex h-full flex-col"
+      data-trimmer
       tabIndex={0}
       onKeyDown={(e) => {
         // клавиши Trimmer работают, когда окно в фокусе
+        if (e.metaKey || e.ctrlKey || e.altKey || e.repeat) return
         const k = e.code
-        if (k === 'KeyI') setTrim({ in: Math.min(pos, trim.out - 1 / fps) })
-        else if (k === 'KeyO') setTrim({ out: Math.max(pos, trim.in + 1 / fps) })
+        if (k === 'KeyI') markIn()
+        else if (k === 'KeyO') markOut()
         else if (k === 'KeyA') add()
         else return
         e.preventDefault()
@@ -78,17 +89,17 @@ function TrimmerView() {
           onClick={() => {
             const v = ref.current
             if (!v) return
-            if (v.paused) void v.play()
-            else v.pause()
+            if (v.paused) player.auditionMedia(v)
+            else player.stopAudition(v)
           }}
         >
           {playing ? <Pause /> : <Play />}
         </ToolBtn>
         <ToolSep />
-        <ToolBtn tip="Точка входа (I)" onClick={() => setTrim({ in: Math.min(pos, trim.out - 1 / fps) })}>
+        <ToolBtn tip="Точка входа (I)" onClick={markIn}>
           <span className="text-[10px] font-bold">I</span>
         </ToolBtn>
-        <ToolBtn tip="Точка выхода (O)" onClick={() => setTrim({ out: Math.max(pos, trim.in + 1 / fps) })}>
+        <ToolBtn tip="Точка выхода (O)" onClick={markOut}>
           <span className="text-[10px] font-bold">O</span>
         </ToolBtn>
         <ToolBtn tip="Сбросить выделение" onClick={() => setTrim({ in: 0, out: dur })}>

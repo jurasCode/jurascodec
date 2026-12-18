@@ -1,7 +1,5 @@
-// Движок предпросмотра для веб-прототипа: синхронизирует HTMLMediaElement'ы
-// с курсором таймлайна, композитит видеодорожки в <canvas>, микширует аудио
-// через Web Audio. В нативной версии его заменит RenderEngine на Metal.
-
+// Предпросмотр: видео композитится в canvas, звук планируется по часам Web Audio.
+import { PreviewAudio } from './previewAudio'
 import { envAt, hasMask, IDENTITY, isIdentity, motionAt } from "@/lib/automation"
 import { effectiveFades, fadeProgress } from "@/lib/fades"
 import { applyFxPixels, canvasFilterSupported, setPreviewMode } from "@/lib/pixelfx"
@@ -20,14 +18,9 @@ import { drawTitle } from '@/lib/titles'
 import type { Bus, Doc, Fx, Generator, Motion, ProjectSettings, TLEvent, Track } from '@/store/types'
 
 interface Slot {
-  el: HTMLVideoElement | HTMLAudioElement
+  el: HTMLVideoElement
   mediaId: string
-  kind: 'video' | 'audio'
-  gain?: GainNode
-  pan?: StereoPannerNode
-  connected: boolean
   src: string
-  bus?: string // дорожка, на шину которой подключён звук
 }
 
 const fxFilter = (fx: Fx[], scale: number) =>
@@ -91,7 +84,12 @@ class Player {
   private noise: HTMLCanvasElement | null = null
   private raf = 0
   private renderQueued = false
-  private wallStart = 0
+  private clockStart = 0
+  private transportId = 0
+  private publishedCursor: number | null = null
+  private preview: PreviewAudio | null = null
+  private audition: HTMLMediaElement | null = null
+  private recording = false
   private cursorStart = 0
 
   audio: AudioContext | null = null
@@ -101,11 +99,26 @@ class Player {
 
   constructor() {
     useEditor.subscribe((s, prev) => {
-      if (s.media !== prev.media) {
-        const ids = new Set(s.media.map((m) => m.id))
-        for (const id of this.images.keys()) if (!ids.has(id)) this.images.delete(id)
+      if (s.sessionId !== prev.sessionId) {
+        this.stopAudition()
+        this.preview?.stop(true)
       }
-      if (s.playing) return
+      if (s.media !== prev.media) {
+        const urls = new Map(s.media.map((m) => [m.id, m.url]))
+        for (const m of prev.media) {
+          if (urls.get(m.id) === m.url) continue
+          this.images.delete(m.id)
+        }
+      }
+      if (s.playing) {
+        if (prev.playing && s.cursor !== prev.cursor && s.cursor !== this.publishedCursor) this.startAt(s.cursor)
+        return
+      }
+      if (prev.playing) {
+        this.recording = false
+        this.halt()
+      }
+      if (s.startOpen && !prev.startOpen) this.stopAudition()
       if (s.cursor !== prev.cursor || s.doc !== prev.doc || s.multicamMode !== prev.multicamMode || s.useProxies !== prev.useProxies || s.media !== prev.media) this.sync(s.cursor, false)
       if (
         s.cursor !== prev.cursor ||
@@ -147,15 +160,15 @@ class Player {
     splitter.connect(this.analysers[0], 0)
     splitter.connect(this.analysers[1], 1)
     this.audio = ctx
+    if (ctx.state === 'suspended') void ctx.resume()
+    this.preview = new PreviewAudio(ctx)
     this.master = master
     // модуль шумоподавления: после загрузки цепочки с ним перестраиваются
     void ensureWorklet(ctx).then(() => {
       for (const b of this.buses.values()) b.key = ''
       for (const b of this.mixBuses.values()) b.key = ''
-      this.sync(useEditor.getState().cursor, useEditor.getState().playing)
     })
     this.updateMaster()
-    for (const slot of this.slots.values()) this.connect(slot)
   }
 
   private updateMaster() {
@@ -234,13 +247,36 @@ class Player {
     return input
   }
 
-  private connect(slot: Slot) {
-    if (!this.audio || !this.master || slot.kind !== 'audio' || slot.connected) return
-    const src = this.audio.createMediaElementSource(slot.el)
-    slot.gain = this.audio.createGain()
-    slot.pan = this.audio.createStereoPanner()
-    src.connect(slot.gain).connect(slot.pan).connect(this.master)
-    slot.connected = true
+  // При остановке сбрасываем и хвосты эха/реверберации. Иначе они слышны поверх нового старта.
+  private resetAudio() {
+    this.preview?.stop()
+    for (const b of this.buses.values()) {
+      b.input.disconnect()
+      b.dispose()
+    }
+    for (const b of this.mixBuses.values()) {
+      b.input.disconnect()
+      b.dispose()
+      b.gain.disconnect()
+    }
+    this.buses.clear()
+    this.mixBuses.clear()
+  }
+
+  /** Прослушивание в Trimmer или Студии и транспорт таймлайна взаимоисключающие. */
+  auditionMedia(el: HTMLMediaElement) {
+    if (useEditor.getState().playing) this.pause()
+    this.stopAudition()
+    this.audition = el
+    void el.play().catch(() => {
+      if (this.audition === el && el.paused) this.audition = null
+    })
+  }
+
+  stopAudition(el?: HTMLMediaElement) {
+    if (el && this.audition !== el) return
+    this.audition?.pause()
+    this.audition = null
   }
 
   /** Пиковые уровни мастер-шины L/R (линейные 0..1+). */
@@ -261,28 +297,25 @@ class Player {
 
   private slot(e: TLEvent): Slot | null {
     const m = mediaById(e.mediaId)
-    if (!m?.url || m.kind === 'image') return null
+    if (e.kind !== 'video' || !m?.url || m.kind === 'image') return null
     // превью видео — по прокси, если он есть и включён (звук и рендер — из оригинала)
-    const src = e.kind === 'video' && m.proxyUrl && useEditor.getState().useProxies ? m.proxyUrl : m.url
+    const src = m.proxyUrl && useEditor.getState().useProxies ? m.proxyUrl : m.url
     let s = this.slots.get(e.id)
     if (s && (s.mediaId !== m.id || s.src !== src)) {
       this.drop(e.id)
       s = undefined
     }
     if (!s) {
-      const el = e.kind === 'video' ? document.createElement('video') : document.createElement('audio')
+      const el = document.createElement('video')
       el.preload = 'auto'
       el.crossOrigin = 'anonymous'
-      if (el instanceof HTMLVideoElement) {
-        el.muted = true
-        el.playsInline = true
-      }
+      el.muted = true
+      el.playsInline = true
       el.src = src
       el.addEventListener('seeked', () => this.requestRender())
       el.addEventListener('loadeddata', () => this.requestRender())
-      s = { el, mediaId: m.id, kind: e.kind, connected: false, src }
+      s = { el, mediaId: m.id, src }
       this.slots.set(e.id, s)
-      this.connect(s)
     }
     return s
   }
@@ -312,7 +345,9 @@ class Player {
       // локальная копия в памяти: картинку с диска WebKit иначе считает «чужой» и запрещает её читать
       const el = new Image()
       el.onload = () => this.requestRender()
-      void imageObjectUrl(mediaId, m.url).then((u) => (el.src = u))
+      void imageObjectUrl(mediaId, m.url).then((u) => (el.src = u)).catch(() => {
+        if (this.images.get(mediaId) === el) this.images.delete(mediaId)
+      })
       img = el
       this.images.set(mediaId, img)
     }
@@ -324,19 +359,20 @@ class Player {
     const s = useEditor.getState()
     const doc = flatDoc(s.doc, s.multicamMode)
     const alive = new Set<string>()
-    const tracks = new Map(doc.tracks.map((tr) => [tr.id, tr]))
-    const audioSolo = doc.tracks.some((tr) => tr.kind === 'audio' && tr.solo)
-    const busOf = (tr: Track) => (tr.busId ? doc.buses?.find((x) => x.id === tr.busId) : undefined)
-    const maxLat = Math.max(0, ...doc.tracks.filter((tr) => tr.kind === 'audio').map((tr) => chainLatency(tr.afx) + chainLatency(busOf(tr)?.afx)))
+    if (playing && this.preview && s.playRate > 0) {
+      const busOf = (tr: Track) => tr.busId ? doc.buses?.find((x) => x.id === tr.busId) : undefined
+      const maxLat = Math.max(0, ...doc.tracks.filter((tr) => tr.kind === 'audio').map((tr) => chainLatency(tr.afx) + chainLatency(busOf(tr)?.afx)))
+      const limit = !this.recording && s.loop && s.timeSel ? s.timeSel.end : Infinity
+      const clock = this.clockStart + (t - this.cursorStart) / s.playRate
+      void this.preview.sync(doc, t, clock, s.playRate, limit, (tr) => this.bus(tr, doc.buses, maxLat))
+    }
     const rate = Math.abs(s.playRate)
     const fps = s.project.fps
     // кадр есть в кэше превью — видео не декодируем (звук идёт как обычно)
     const fromCache = !s.multicamMode && !!cachedFrame(t)
 
     for (const e of doc.events) {
-      const tr = tracks.get(e.trackId)
-      if (!tr || !e.mediaId) continue
-      if (fromCache && e.kind === 'video') continue
+      if (fromCache || e.kind !== 'video' || !e.mediaId) continue
       const m = mediaById(e.mediaId)
       if (!m || m.kind === 'image') continue
       const end = e.start + e.length
@@ -358,71 +394,103 @@ class Player {
 
       // время исходника: скорость, кривая скорости, реверс
       const expected = Math.min(srcTime(e, t - e.start), Math.max(0, m.duration - 0.001))
-      if (slot.gain && slot.pan) {
-        const evs = doc.events.filter((x) => x.trackId === e.trackId)
-        const [p] = fadeProgress(e, effectiveFades(e, evs, s.autoCrossfade), t)
-        const audible = !tr.mute && !e.mute && (!audioSolo || tr.solo)
-        // обратный звук в превью не воспроизводится (в готовом файле он есть)
-        slot.gain.gain.value = audible && !e.reverse ? tr.level * envAt(tr.levelEnv, t, 1) * e.level * Math.sin((p * Math.PI) / 2) : 0
-        slot.pan.pan.value = Math.max(-1, Math.min(1, envAt(tr.panEnv, t, tr.pan)))
-        // звук события идёт через шину своей дорожки (эффекты дорожки + выравнивание задержки шумоподавления)
-        const input = this.bus(tr, doc.buses, maxLat)
-        if (input && slot.bus !== tr.id) {
-          slot.pan.disconnect()
-          slot.pan.connect(input)
-          slot.bus = tr.id
-        }
-      }
       if (playing && s.playRate > 0 && !e.reverse) {
-        el.playbackRate = Math.min(16, Math.max(0.0625, rate * rateOf(e) * speedAt(e, t - e.start)))
-        if (el.paused) {
-          el.currentTime = expected
+        const speed = Math.min(16, Math.max(0.0625, rate * rateOf(e) * speedAt(e, t - e.start)))
+        if (el.playbackRate !== speed) el.playbackRate = speed
+        if (el.paused && !el.ended) {
+          if (!el.seeking && Math.abs(el.currentTime - expected) > 0.5 / fps) el.currentTime = expected
           void el.play().catch(() => {})
-        } else if (Math.abs(el.currentTime - expected) > 0.15) {
+        } else if (!el.seeking && Math.abs(el.currentTime - expected) > 0.15) {
           el.currentTime = expected
         }
       } else {
         // пауза или реверс: элемент стоит, кадр выставляется перемоткой (реверс в превью — покадрово)
         if (!el.paused) el.pause()
-        if (Math.abs(el.currentTime - expected) > 0.5 / fps && !el.seeking) el.currentTime = expected
+        // На паузе следующего кадра может не быть. Последняя перемотка должна заменить предыдущую.
+        if (Math.abs(el.currentTime - expected) > 0.5 / fps && (!playing || !el.seeking)) el.currentTime = expected
       }
     }
-    for (const [id, slot] of this.slots) {
-      if (alive.has(id)) continue
-      if (!doc.events.some((e) => e.id === id)) this.drop(id)
-      else if (!slot.el.paused) slot.el.pause()
-    }
+    for (const id of this.slots.keys()) if (!alive.has(id)) this.drop(id)
   }
 
   // ------------------------------------------------------------ транспорт
 
-  play(rate = 1) {
-    const s = useEditor.getState()
-    this.ensureAudio()
-    let start = s.cursor
-    if (s.loop && s.timeSel && (start < s.timeSel.start || start >= s.timeSel.end)) start = s.timeSel.start
-    else if (!s.loop && start >= projectEnd() && projectEnd() > 0) start = 0
-    useEditor.setState({ playing: true, playRate: rate, playOrigin: s.playing ? s.playOrigin : start, cursor: start })
-    this.cursorStart = start
-    this.wallStart = performance.now()
+  private halt() {
+    this.transportId++
     cancelAnimationFrame(this.raf)
-    this.raf = requestAnimationFrame(this.tick)
+    for (const slot of this.slots.values()) slot.el.pause()
+    this.resetAudio()
+  }
+
+  private startAt(start: number) {
+    this.halt()
+    const id = this.transportId
+    const s = useEditor.getState()
+    let started = false
+    const begin = () => {
+      if (started || id !== this.transportId || !useEditor.getState().playing) return
+      started = true
+      this.cursorStart = start
+      this.clockStart = this.audio!.currentTime
+      this.sync(start, true)
+      this.raf = requestAnimationFrame(this.tick)
+    }
+    if (s.playRate < 0 || !this.preview || this.recording) return begin()
+    // Сначала получить начало звука, чтобы не потерять атаку. Медленный носитель не блокирует транспорт.
+    const ready = this.preview.prime(flatDoc(s.doc, s.multicamMode), start)
+    const timer = setTimeout(begin, 500)
+    void ready.then(() => {
+      clearTimeout(timer)
+      begin()
+    })
+  }
+
+  /** Подготовить воспроизведение до запуска микрофона, чтобы запись не опережала проект. */
+  async prepareRecording() {
+    this.pause()
+    this.ensureAudio()
+    const s = useEditor.getState()
+    await Promise.race([
+      this.preview!.prime(flatDoc(s.doc, s.multicamMode), s.cursor),
+      new Promise((resolve) => setTimeout(resolve, 500)),
+    ])
+  }
+
+  playRecording(start: number) {
+    this.recording = true
+    useEditor.setState({ playing: true, playRate: 1, playOrigin: start, cursor: start })
+    this.startAt(start)
+  }
+
+  play(rate = 1) {
+    if (this.recording) return
+    const s = useEditor.getState()
+    this.stopAudition()
+    this.ensureAudio()
+    const end = projectEnd()
+    const range = s.loop ? s.timeSel : null
+    let start = s.cursor
+    if (rate < 0) {
+      if (start <= (range?.start ?? 0) || start > (range?.end ?? end)) start = range?.end ?? end
+    } else if (range && (start < range.start || start >= range.end)) start = range.start
+    else if (!range && start >= end && end > 0) start = 0
+    this.publishedCursor = start
+    useEditor.setState({ playing: true, playRate: rate, playOrigin: s.playing ? s.playOrigin : start, cursor: start })
+    this.publishedCursor = null
+    this.startAt(start)
   }
 
   /** Изменить скорость без остановки (J/L). */
   setRate(rate: number) {
-    const s = useEditor.getState()
-    if (!s.playing) return this.play(rate)
-    this.cursorStart = s.cursor
-    this.wallStart = performance.now()
+    if (this.recording) return
+    if (!useEditor.getState().playing) return this.play(rate)
     useEditor.setState({ playRate: rate })
-    for (const slot of this.slots.values()) slot.el.pause()
+    this.startAt(useEditor.getState().cursor)
   }
 
   /** Пауза — курсор остаётся на месте (Enter). */
   pause() {
-    cancelAnimationFrame(this.raf)
-    for (const slot of this.slots.values()) slot.el.pause()
+    this.stopAudition()
     const c = useEditor.getState().cursor
     useEditor.setState({ playing: false, playRate: 1, playOrigin: c })
     this.sync(c, false)
@@ -431,10 +499,9 @@ class Player {
 
   /** Стоп — курсор возвращается туда, откуда начали (Пробел/Esc). */
   stop() {
+    this.stopAudition()
     const s = useEditor.getState()
     if (!s.playing) return
-    cancelAnimationFrame(this.raf)
-    for (const slot of this.slots.values()) slot.el.pause()
     useEditor.setState({ playing: false, playRate: 1, cursor: s.playOrigin })
     this.sync(s.playOrigin, false)
     this.requestRender()
@@ -458,25 +525,28 @@ class Player {
   private tick = () => {
     const s = useEditor.getState()
     if (!s.playing) return
-    let t = this.cursorStart + ((performance.now() - this.wallStart) / 1000) * s.playRate
+    const now = this.audio!.currentTime
+    let t = this.cursorStart + (now - this.clockStart) * s.playRate
     const end = projectEnd()
-    if (s.loop && s.timeSel && t >= s.timeSel.end) {
-      t = s.timeSel.start
+    const lo = s.timeSel?.start ?? 0
+    const hi = s.timeSel?.end ?? end
+    if (!this.recording && s.loop && hi > lo && (s.playRate > 0 ? t >= hi : t <= lo)) {
+      t = s.playRate > 0 ? lo : hi
       this.cursorStart = t
-      this.wallStart = performance.now()
+      this.clockStart = now
+      this.resetAudio()
       for (const slot of this.slots.values()) slot.el.pause()
-    } else if (t < 0 || (!s.loop && t > end + 0.25) || (s.loop && !s.timeSel && t > end)) {
-      if (s.loop && t > end) {
-        t = 0
-        this.cursorStart = 0
-        this.wallStart = performance.now()
-      } else {
-        useEditor.setState({ cursor: Math.max(0, Math.min(t, end)) })
-        this.pause()
-        return
-      }
+    } else if (!this.recording && (t < 0 || ((!s.loop || hi <= lo) && t > end + 0.25))) {
+      this.publishedCursor = Math.max(0, Math.min(t, end))
+      useEditor.setState({ cursor: this.publishedCursor })
+      this.publishedCursor = null
+      this.pause()
+      return
     }
+    this.publishedCursor = t
     useEditor.setState({ cursor: t })
+    this.publishedCursor = null
+    if (!useEditor.getState().playing) return
     this.sync(t, true)
     this.render()
     this.raf = requestAnimationFrame(this.tick)

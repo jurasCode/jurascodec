@@ -38,3 +38,18 @@ describe('автоматизация', () => {
     expect(motionAt(kf, 3).rotation).toBe(90)
   })
 })
+
+describe('обратное преобразование таймкода', () => {
+  it.each([23.976, 25, 29.97, 30, 59.94])('возвращает исходный кадр при %f к/с', (fps) => {
+    for (const frame of [0, 1, 1799, 1800, 3599, 3600, 17982, 107892, 215784, 654321]) {
+      const t = frame / fps
+      expect(parseTimecode(formatTimecode(t, fps), fps)).toBeCloseTo(t, 6)
+    }
+  })
+  it('принимает минуты и секунды и отклоняет несуществующие номера кадров', () => {
+    expect(parseTimecode('01:05', 30)).toBe(65)
+    expect(parseTimecode('00:01:00;00', 29.97)).toBeNull()
+    expect(parseTimecode('00:00:02:30', 30)).toBeNull()
+    expect(parseTimecode('01:15xx', 25)).toBeNull()
+  })
+})

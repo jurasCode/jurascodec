@@ -5,7 +5,7 @@ import { Input } from '@/components/ui/input'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import { TRANSITIONS } from '@/lib/dnd'
 import { formatTimecode, parseTimecode } from '@/lib/time'
-import { sourceLimit, updateEvents, useEditor } from '@/store/editor'
+import { sourceLimit, srcSpan, updateEvents, useEditor } from '@/store/editor'
 import type { TLEvent, TransitionType } from '@/store/types'
 
 /** Свойства события (F2): имя, положение, длительность, смещение в исходнике, уровень, фейды. */
@@ -36,12 +36,13 @@ function EventPropsForm({ e }: { e: TLEvent }) {
 
   const close = () => useEditor.setState({ eventPropsId: null })
   const apply = () => {
-    const p = (v: string) => parseTimecode(v, fps)
-    const [start, length, offset, fi, fo] = [p(f.start), p(f.length), p(f.offset), p(f.fadeIn), p(f.fadeOut)]
+    // Одно переименование не должно округлять длительность аудиофайла и его смещение до кадра.
+    const p = (k: 'start' | 'length' | 'offset' | 'fadeIn' | 'fadeOut') => f[k] === formatTimecode(e[k], fps) ? e[k] : parseTimecode(f[k], fps)
+    const [start, length, offset, fi, fo] = [p('start'), p('length'), p('offset'), p('fadeIn'), p('fadeOut')]
     if ([start, length, offset, fi, fo].some((v) => v === null || v < 0)) return setErr('Неверный таймкод')
     if (length! <= 0) return setErr('Длительность должна быть больше нуля')
-    const rate = Math.min(1600, Math.max(10, f.rate || 100)) / 100
-    if (offset! + length! * rate > sourceLimit(e) + 1e-3) return setErr('Фрагмент выходит за пределы исходного файла')
+    const rate = f.rate === Math.round((e.rate ?? 1) * 100) ? e.rate ?? 1 : Math.min(1600, Math.max(10, f.rate || 100)) / 100
+    if (offset! + srcSpan({ length: length!, rate, speedEnv: e.speedEnv }) > Math.max(sourceLimit(e), e.offset + srcSpan(e)) + 1e-3) return setErr('Фрагмент выходит за пределы исходного файла')
     updateEvents(
       [e.id],
       (x) => ({
@@ -50,7 +51,7 @@ function EventPropsForm({ e }: { e: TLEvent }) {
         start: start!,
         length: length!,
         offset: offset!,
-        level: Math.max(0, Math.min(1, f.level / 100)),
+        level: f.level === Math.round(e.level * 100) ? e.level : Math.max(0, Math.min(e.kind === 'audio' ? 8 : 1, f.level / 100)),
         rate,
         fadeIn: Math.min(fi!, length!),
         fadeOut: Math.min(fo!, length!),
@@ -99,7 +100,7 @@ function EventPropsForm({ e }: { e: TLEvent }) {
           <span className="text-muted-foreground">Скорость, %</span>
           <Input type="number" min={10} max={1600} step={5} value={f.rate} onChange={(ev) => setF({ ...f, rate: +ev.target.value })} />
           <span className="text-muted-foreground">{e.kind === 'video' ? 'Непрозрачность, %' : 'Громкость, %'}</span>
-          <Input type="number" min={0} max={100} value={f.level} onChange={(ev) => setF({ ...f, level: +ev.target.value })} />
+          <Input type="number" min={0} max={e.kind === 'audio' ? 800 : 100} value={f.level} onChange={(ev) => setF({ ...f, level: +ev.target.value })} />
           {tc('fadeIn', 'Фейд на входе')}
           <span className="text-muted-foreground">Тип входа</span>
           {type('inType')}

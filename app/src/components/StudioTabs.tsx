@@ -10,6 +10,7 @@ import { exportShorts, reveal, updShort, useStudio } from '@/lib/studio'
 import { getSetting, setSetting } from '@/lib/settings'
 import { drawTitle } from '@/lib/titles'
 import { cn } from '@/lib/utils'
+import { player } from '@/engine/player'
 import { mediaById, setCursor, useEditor } from '@/store/editor'
 import type { AiProvider, BannerLayout, ShortBanner, ShortClip, SubStyleId } from '@/store/types'
 
@@ -379,10 +380,13 @@ function AiProviderBox({
   )
 }
 
-const audioCache = new Map<string, HTMLAudioElement>()
-
 export function AdPanel({ c, upd }: { c: ShortClip; upd: Upd }) {
   const b = c.banner
+  const voice = useRef<HTMLAudioElement | null>(null)
+  useEffect(() => () => {
+    if (voice.current) player.stopAudition(voice.current)
+    voice.current = null
+  }, [c.id, b?.voice?.mediaId])
   const cursor = useEditor((s) => s.cursor)
   const [about, setAbout] = useState('')
   const [busy, setBusy] = useState<string | null>(null)
@@ -533,10 +537,8 @@ export function AdPanel({ c, upd }: { c: ShortClip; upd: Upd }) {
   const listen = () => {
     const m = mediaById(b.voice?.mediaId ?? null)
     if (!m?.url) return
-    let a = audioCache.get(m.url)
-    if (!a) audioCache.set(m.url, (a = new Audio(m.url)))
-    a.currentTime = 0
-    void a.play()
+    const a = voice.current = new Audio(m.url)
+    player.auditionMedia(a)
   }
   const media = mediaById(b.mediaId ?? null)
   const vm = mediaById(b.voice?.mediaId ?? null)

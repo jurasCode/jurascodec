@@ -27,49 +27,8 @@ import type {
 } from './types'
 import { mapNested } from '@/lib/flatten'
 
-/** Скорость события (по умолчанию 1). Время исходника = offset + (t − start) × rate. */
-export const rateOf = (e: { rate?: number }) => e.rate ?? 1
-
-/** Множитель кривой скорости в момент local (линейно между точками). */
-export function speedAt(e: { speedEnv?: EnvPoint[] }, local: number) {
-  const env = e.speedEnv
-  if (!env?.length) return 1
-  if (local <= env[0].t) return env[0].v
-  for (let i = 1; i < env.length; i++) if (local <= env[i].t) {
-    const a = env[i - 1]
-    const b = env[i]
-    return b.t === a.t ? b.v : a.v + ((b.v - a.v) * (local - a.t)) / (b.t - a.t)
-  }
-  return env[env.length - 1].v
-}
-
-/** Сколько секунд исходника (без общей скорости) проходит за первые local секунд события: интеграл кривой скорости. */
-export function speedIntegral(e: { speedEnv?: EnvPoint[] }, local: number) {
-  const env = e.speedEnv
-  if (!env?.length) return local
-  let acc = 0
-  let t = 0
-  let v = speedAt(e, 0)
-  const cuts = [...env.map((p) => p.t).filter((x) => x > 0 && x < local), local]
-  for (const c of cuts) {
-    const v2 = speedAt(e, c)
-    acc += ((v + v2) / 2) * (c - t) // трапеция: между точками кривая линейная
-    t = c
-    v = v2
-  }
-  return acc
-}
-
-/** Время в исходнике для момента local внутри события: общая скорость, кривая скорости, реверс. */
-export function srcTime(e: Pick<TLEvent, 'offset' | 'length' | 'rate' | 'reverse' | 'speedEnv'>, local: number) {
-  const l = Math.max(0, Math.min(e.length, local))
-  const used = speedIntegral(e, l)
-  const u = e.reverse ? speedIntegral(e, e.length) - used : used
-  return e.offset + u * rateOf(e)
-}
-
-/** Сколько исходника занимает событие целиком (с) — для границ чтения файла. */
-export const srcSpan = (e: Pick<TLEvent, 'length' | 'rate' | 'speedEnv'>) => speedIntegral(e, e.length) * rateOf(e)
+import { rateOf, sliceEvent, srcTime } from '@/lib/clipTime'
+export { rateOf, speedAt, speedIntegral, srcSpan, srcTime } from '@/lib/clipTime'
 
 export const uid = () => Math.random().toString(36).slice(2, 10)
 
@@ -116,6 +75,7 @@ interface HistoryEntry {
 }
 
 export interface EditorState {
+  sessionId: number // отличает открытые проекты, даже если путь и id медиа совпадают
   project: ProjectSettings
   media: MediaItem[]
   doc: Doc
@@ -184,6 +144,7 @@ export interface EditorState {
 }
 
 export const useEditor = create<EditorState>(() => ({
+  sessionId: 0,
   project: { name: 'Без названия', width: 1920, height: 1080, fps: 29.97, sampleRate: 48000 },
   media: [],
   doc: emptyDoc(),
@@ -319,6 +280,8 @@ export function undo() {
   if (!prev) return
   set({
     doc: prev.doc,
+    selectedIds: s.selectedIds.filter((id) => prev.doc.events.some((e) => e.id === id)),
+    lastEdit: null,
     past: s.past.slice(0, -1),
     future: [{ doc: s.doc, label: prev.label }, ...s.future],
     lastAction: `Отменено: ${prev.label}`,
@@ -331,6 +294,8 @@ export function redo() {
   if (!next) return
   set({
     doc: next.doc,
+    selectedIds: s.selectedIds.filter((id) => next.doc.events.some((e) => e.id === id)),
+    lastEdit: null,
     past: [...s.past, { doc: s.doc, label: next.label }],
     future: s.future.slice(1),
     lastAction: `Повторено: ${next.label}`,
@@ -502,9 +467,10 @@ function ensureTrack(d: Doc, kind: TrackKind, preferId?: string | null): { doc: 
 /** Поместить медиа на таймлайн: видео+аудио создаются сгруппированными. */
 export function placeMedia(mediaId: string, at: number, trackId?: string | null, range?: { in: number; out: number }) {
   const m = mediaById(mediaId)
-  if (!m) return
+  if (!m || m.status !== 'ready') return
   const offset = range && m.kind !== "image" ? range.in : 0
   const len = range ? range.out - range.in : m.kind === "image" ? 5 : m.duration
+  if (!Number.isFinite(len) || len <= 0 || !Number.isFinite(at)) return
   const start = q(Math.max(0, at))
   const groupId = m.hasVideo && m.hasAudio ? uid() : null
   const created: string[] = []
@@ -643,6 +609,8 @@ export function deleteSelection() {
 /** Вырезать отрезок времени на всех дорожках (используется Delete при выделении времени). */
 export function deleteTimeRange(a: number, b: number) {
   const len = b - a
+  if (!(len > 0)) return
+  const rightGroups = new Map<string, string>()
   commit('Удаление отрезка', (d) => {
     const out: TLEvent[] = []
     for (const e of d.events) {
@@ -651,16 +619,19 @@ export function deleteTimeRange(a: number, b: number) {
         out.push(e)
         continue
       }
-      if (e.start < a) out.push({ ...e, length: a - e.start, fadeOut: Math.min(e.fadeOut, a - e.start) })
-      if (end > b)
-        out.push({
-          ...e,
-          id: e.start < a ? uid() : e.id,
-          start: b,
-          length: end - b,
-          offset: e.offset + (b - e.start) * rateOf(e),
-          fadeIn: e.start < a ? 0 : e.fadeIn,
-        })
+      if (e.start < a) out.push({ ...sliceEvent(e, e.start, a), fadeOut: 0 })
+      if (end > b) {
+        const right = sliceEvent(e, b, end)
+        if (e.start < a) {
+          right.id = uid()
+          right.fadeIn = 0
+          if (e.groupId) {
+            if (!rightGroups.has(e.groupId)) rightGroups.set(e.groupId, uid())
+            right.groupId = rightGroups.get(e.groupId)!
+          }
+        }
+        out.push(right)
+      }
     }
     let next: Doc = { ...d, events: out }
     if (get().autoRipple) next = ripple(next, 'all', b, -len)
@@ -687,14 +658,13 @@ export function splitAt(t = get().cursor) {
         out.push(e)
         continue
       }
-      const left = t - e.start
       let groupId = e.groupId
       if (groupId) {
         if (!regroup.has(groupId)) regroup.set(groupId, uid())
         groupId = regroup.get(groupId)!
       }
-      out.push({ ...e, length: left, fadeOut: 0 })
-      const r = { ...e, id: uid(), start: t, length: e.length - left, offset: e.offset + left * rateOf(e), fadeIn: 0, groupId }
+      out.push({ ...sliceEvent(e, e.start, t), fadeOut: 0 })
+      const r = { ...sliceEvent(e, t, e.start + e.length), id: uid(), fadeIn: 0, groupId }
       newIds.push(r.id)
       out.push(r)
     }
@@ -713,8 +683,8 @@ export function trimToCursor(side: 'start' | 'end') {
     (e) => {
       const end = e.start + e.length
       if (t <= e.start || t >= end) return e
-      if (side === 'start') return { ...e, start: t, length: end - t, offset: e.offset + (t - e.start) * rateOf(e), fadeIn: 0 }
-      return { ...e, length: t - e.start, fadeOut: 0 }
+      if (side === 'start') return { ...sliceEvent(e, t, end), fadeIn: 0 }
+      return { ...sliceEvent(e, e.start, t), fadeOut: 0 }
     },
     side === 'start' ? 'Обрезка начала' : 'Обрезка конца',
   )
@@ -734,7 +704,7 @@ export function trimToSelection() {
       const ns = Math.max(a, e.start)
       const ne = Math.min(b, end)
       if (ne <= ns) return []
-      return [{ ...e, start: ns, length: ne - ns, offset: e.offset + (ns - e.start) * rateOf(e), fadeIn: Math.min(e.fadeIn, ne - ns), fadeOut: Math.min(e.fadeOut, ne - ns) }]
+      return [sliceEvent(e, ns, ne)]
     }),
   }))
 }
@@ -936,8 +906,19 @@ export function zoom(factor: number) {
 
 // ---------------------------------------------------------------- проект
 
+function resetSession() {
+  return {
+    sessionId: get().sessionId + 1,
+    playing: false, playOrigin: 0, playRate: 1, loop: false,
+    masterLevel: 1, masterMute: false, selectedTrackId: null, trimmer: null,
+    gestureStart: null, lastEdit: null, clipboard: null, missingMedia: [],
+    markerEdit: null, eventPropsId: null, motionTarget: null, fxTarget: null, afxTarget: null, speedTarget: null,
+  }
+}
+
 export function newProject(settings: Partial<ProjectSettings> = {}) {
   set({
+    ...resetSession(),
     doc: {
       tracks: [makeTrack('video', 0, ''), makeTrack('audio', 1, '')],
       events: [],
@@ -982,6 +963,8 @@ export interface ProjectFile {
   project: ProjectSettings
   doc: Doc
   media: MediaRecord[]
+  masterLevel?: number
+  masterMute?: boolean
   notes: string
 }
 
@@ -996,6 +979,8 @@ export function serialize(appVersion = ''): ProjectFile {
     modified: now,
     project: s.project,
     doc: rootDoc(),
+    masterLevel: s.masterLevel,
+    masterMute: s.masterMute,
     media: s.media.map(({ id, name, kind, size, mime, duration, width, height, hasVideo, hasAudio, path }) => ({
       id,
       name,
@@ -1034,6 +1019,8 @@ export function normalizeDoc(raw: Partial<Doc> | undefined): Doc {
         ...e,
         start: Math.max(0, num(e.start, 0)),
         offset: num(e.offset, 0),
+        rate: e.rate === undefined ? undefined : num(e.rate, 0) > 0 ? e.rate : 1,
+        speedEnv: e.speedEnv ? arr<EnvPoint>(e.speedEnv).filter((p) => p && Number.isFinite(p.t) && num(p.v, 0) > 0).sort((a, b) => a.t - b.t) : undefined,
         fadeIn: num(e.fadeIn, 0),
         fadeOut: num(e.fadeOut, 0),
         level: num(e.level, 1),
@@ -1069,10 +1056,19 @@ export function normalizeDoc(raw: Partial<Doc> | undefined): Doc {
 export function load(file: ProjectFile, projectPath: string | null = null) {
   if (file?.format !== PROJECT_FORMAT) throw new Error('Это не файл проекта JurasCodec')
   if (file.version > PROJECT_VERSION) throw new Error('Проект создан в более новой версии JurasCodec — обновите программу')
+  const project = file.project
+  if (!project || typeof project.name !== 'string' || !Array.isArray(file.media) ||
+      ![project.width, project.height, project.fps, project.sampleRate].every((x) => Number.isFinite(x) && x > 0) ||
+      !Array.isArray(file.doc?.tracks) || !Array.isArray(file.doc.events)) {
+    throw new Error('Файл проекта повреждён: проверьте настройки проекта, таймлайн и список медиа')
+  }
   set({
-    project: file.project,
+    ...resetSession(),
+    masterLevel: Math.max(0, Math.min(4, num(file.masterLevel, 1))),
+    masterMute: file.masterMute === true,
+    project,
     doc: normalizeDoc(file.doc),
-    notes: file.notes ?? '',
+    notes: typeof file.notes === 'string' ? file.notes : '',
     media: file.media.map((m) => ({
       ...m,
       path: m.path ?? null,
@@ -1111,19 +1107,25 @@ export interface NestFrame {
   cursor: number
 }
 
+// Для проверки несохранённых правок повторное сворачивание того же документа должно дать ту же ссылку.
+const folded = new WeakMap<Doc, { frame: NestFrame; doc: Doc }>()
+
 /** Документ уровня выше с учётом правок внутри открытого вложенного таймлайна. */
 function foldFrame(f: NestFrame, child: Doc): Doc {
   if (child === f.entryDoc) return f.parentDoc
+  const cached = folded.get(child)
+  if (cached?.frame === f) return cached.doc
   const n = f.parentDoc.nests?.[f.nestId]
-  return {
+  const doc = {
     ...f.parentDoc,
     nests: { ...(child.nests ?? f.parentDoc.nests), [f.nestId]: { id: f.nestId, name: n?.name ?? f.name, tracks: child.tracks, events: child.events } },
   }
+  folded.set(child, { frame: f, doc })
+  return doc
 }
 
 /** Корневой документ проекта (для сохранения), даже если открыт вложенный таймлайн. */
-export function rootDoc(): Doc {
-  const s = get()
+export function rootDoc(s = get()): Doc {
   let d = s.doc
   for (let i = s.nestStack.length - 1; i >= 0; i--) d = foldFrame(s.nestStack[i], d)
   return d
@@ -1293,11 +1295,14 @@ function envelopeOf(e: TLEvent, maxSec: number): Float32Array | null {
   if (!m?.peaks || !m.peaksRate) return null
   const n = Math.max(0, Math.floor(Math.min(e.length, maxSec) * SYNC_RATE))
   const out = new Float32Array(n)
-  const step = m.peaksRate / SYNC_RATE
+  let prev = srcTime(e, 0) * m.peaksRate
   for (let i = 0; i < n; i++) {
-    const src = (e.offset + (i / SYNC_RATE) * rateOf(e)) * m.peaksRate
+    const next = srcTime(e, (i + 1) / SYNC_RATE) * m.peaksRate
+    const from = Math.max(0, Math.floor(Math.min(prev, next)))
+    const to = Math.max(from + 1, Math.floor(Math.max(prev, next)))
+    prev = next
     let v = 0
-    for (let k = Math.floor(src); k < Math.floor(src + step * rateOf(e)) && k < m.peaks.length; k++) v = Math.max(v, m.peaks[k])
+    for (let k = from; k < to && k < m.peaks.length; k++) v = Math.max(v, m.peaks[k])
     out[i] = v
   }
   // начала звуков (рост огибающей) устойчивее к разной громкости и микрофонам

@@ -26,9 +26,28 @@ final class AudioAssetCache {
 }
 
 func readAudioTrack(_ asset: AVURLAsset, _ track: AVAssetTrack, from: Double, dur: Double, rate: Int, _ sink: (UnsafeBufferPointer<Float>) -> Void) {
-    guard let reader = try? AVAssetReader(asset: asset) else { return }
+    guard rate > 0, from.isFinite, dur.isFinite, let reader = try? AVAssetReader(asset: asset) else { return }
+    var skip = 0
+    var remaining = Int.max
     if dur > 0 {
-        reader.timeRange = CMTimeRange(start: CMTime(seconds: from, preferredTimescale: 600_000), duration: CMTime(seconds: dur, preferredTimescale: 600_000))
+        // При пересчёте 44,1 → 48 кГц AVAssetReader начинает каждое чтение с переходного процесса.
+        // Декодируем с запасом на общей сетке частот, затем отрезаем запас в отсчётах, без сдвига стыка.
+        let start = max(0, (floor(from * 10) - 1) / 10)
+        guard let lead = Int(exactly: ((from - start) * Double(rate)).rounded()), lead >= 0,
+              let frames = Int(exactly: (dur * Double(rate)).rounded(.up)) else { return }
+        skip = lead
+        remaining = frames
+        reader.timeRange = CMTimeRange(start: CMTime(seconds: start, preferredTimescale: 600_000),
+                                       duration: CMTime(seconds: from - start + dur + 0.05, preferredTimescale: 600_000))
+    }
+    func emit(_ samples: UnsafeBufferPointer<Float>) {
+        let frames = samples.count / 2
+        let first = min(skip, frames)
+        skip -= first
+        let count = min(remaining, frames - first)
+        if count == 0 { return }
+        sink(UnsafeBufferPointer(rebasing: samples[(first * 2)..<((first + count) * 2)]))
+        remaining -= count
     }
     let out = AVAssetReaderTrackOutput(track: track, outputSettings: [
         AVFormatIDKey: kAudioFormatLinearPCM,
@@ -42,17 +61,17 @@ func readAudioTrack(_ asset: AVURLAsset, _ track: AVAssetTrack, from: Double, du
     guard reader.canAdd(out) else { return }
     reader.add(out)
     guard reader.startReading() else { return }
-    while let smp = out.copyNextSampleBuffer() {
+    while remaining > 0, let smp = out.copyNextSampleBuffer() {
         guard let block = CMSampleBufferGetDataBuffer(smp) else { continue }
         var len = 0
         var ptr: UnsafeMutablePointer<CChar>?
         guard CMBlockBufferGetDataPointer(block, atOffset: 0, lengthAtOffsetOut: nil, totalLengthOut: &len, dataPointerOut: &ptr) == noErr, let ptr else { continue }
         if CMBlockBufferIsRangeContiguous(block, atOffset: 0, length: len) {
-            ptr.withMemoryRebound(to: Float.self, capacity: len / 4) { sink(UnsafeBufferPointer(start: $0, count: len / 4)) }
+            ptr.withMemoryRebound(to: Float.self, capacity: len / 4) { emit(UnsafeBufferPointer(start: $0, count: len / 4)) }
         } else {
             var tmp = [Float](repeating: 0, count: len / 4)
             tmp.withUnsafeMutableBytes { _ = CMBlockBufferCopyDataBytes(block, atOffset: 0, dataLength: len, destination: $0.baseAddress!) }
-            tmp.withUnsafeBufferPointer { sink($0) }
+            tmp.withUnsafeBufferPointer { emit($0) }
         }
     }
 }

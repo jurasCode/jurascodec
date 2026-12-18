@@ -15,6 +15,7 @@ import { importDropped } from '@/engine/media'
 import { toast } from 'sonner'
 import { log, waitMediaReady } from '@/lib/log'
 import { DND, TRANSITIONS } from '@/lib/dnd'
+import { extension, sliceEvent, srcSpan } from '@/lib/clipTime'
 import { effectiveFades, FADE_CURVES } from '@/lib/fades'
 import { commandById, isMac, shortcutOf } from '@/lib/hotkeys'
 import { formatTimecode } from '@/lib/time'
@@ -335,8 +336,8 @@ export function Timeline() {
         // содержимое сдвигается под неподвижным событием: тянем вправо — показываем более раннюю часть
         const r = rateOf(e0)
         const limit = sourceLimit(e0)
-        let off = e0.offset - q(dt) * r
-        off = Math.max(0, Number.isFinite(limit) ? Math.min(off, limit - e0.length * r) : off)
+        let off = e0.offset - q(dt) * r * (e0.reverse ? -1 : 1)
+        off = Math.max(0, Number.isFinite(limit) ? Math.min(off, limit - srcSpan(e0)) : off)
         liveUpdate(() => ({ ...startDoc, events: startDoc.events.map((x) => (x.id === e0.id ? { ...x, offset: off } : x)) }))
       } else if (mode === 'slide') {
         // событие едет по дорожке, соседи справа и слева подрезаются, чтобы не было дыр
@@ -347,19 +348,18 @@ export function Timeline() {
         d = Math.max(d, -e0.start)
         if (prev) {
           d = Math.max(d, frame - prev.length)
-          const lim = sourceLimit(prev)
-          if (Number.isFinite(lim)) d = Math.min(d, (lim - prev.offset) / rateOf(prev) - prev.length)
+          d = Math.min(d, extension(prev, 'end', sourceLimit(prev)))
         }
         if (next) {
           d = Math.min(d, next.length - frame)
-          if (Number.isFinite(sourceLimit(next))) d = Math.max(d, -next.offset / rateOf(next))
+          d = Math.max(d, -extension(next, 'start', sourceLimit(next)))
         }
         liveUpdate(() => ({
           ...startDoc,
           events: startDoc.events.map((x) => {
             if (x.id === e0.id) return { ...x, start: x.start + d }
-            if (prev && x.id === prev.id) return { ...x, length: x.length + d }
-            if (next && x.id === next.id) return { ...x, start: x.start + d, length: x.length - d, offset: x.offset + d * rateOf(x) }
+            if (prev && x.id === prev.id) return sliceEvent(x, x.start, x.start + x.length + d)
+            if (next && x.id === next.id) return sliceEvent(x, x.start + d, x.start + x.length)
             return x
           }),
         }))
@@ -372,7 +372,7 @@ export function Timeline() {
         len = span / rate
         liveUpdate(() => ({
           ...startDoc,
-          events: startDoc.events.map((x) => (x.id === e0.id ? { ...x, length: len, rate, fadeOut: Math.min(x.fadeOut, len) } : x)),
+          events: startDoc.events.map((x) => (x.id === e0.id ? { ...x, length: len, rate, speedEnv: x.speedEnv?.map((p) => ({ ...p, t: p.t * len / x.length })), fadeOut: Math.min(x.fadeOut, len) } : x)),
         }))
       } else if (mode === 'roll') {
         // стык двух клипов: левый удлиняется/укорачивается с конца, правый — с начала
@@ -389,19 +389,16 @@ export function Timeline() {
           }
         }
         // пределы: каждый клип не короче кадра и не дальше границ своего исходника
-        let lo = Math.max(frame - left.length, -(right.offset / rateOf(right)))
-        let hi = right.length - frame
-        const ll = sourceLimit(left)
-        if (Number.isFinite(ll)) hi = Math.min(hi, (ll - left.offset) / rateOf(left) - left.length)
-        if (!Number.isFinite(sourceLimit(right))) lo = Math.max(frame - left.length, -right.start)
+        const lo = Math.max(frame - left.length, -right.start, -extension(right, 'start', sourceLimit(right)))
+        const hi = Math.min(right.length - frame, extension(left, 'end', sourceLimit(left)))
         const d = Math.max(lo, Math.min(hi, dt))
         liveUpdate(() => ({
           ...startDoc,
           events: startDoc.events.map((x) =>
             x.id === left.id
-              ? { ...x, length: x.length + d, fadeOut: Math.min(x.fadeOut, x.length + d) }
+              ? sliceEvent(x, x.start, x.start + x.length + d)
               : x.id === right.id
-                ? { ...x, start: x.start + d, length: x.length - d, offset: x.offset + d * rateOf(x), fadeIn: Math.min(x.fadeIn, x.length - d) }
+                ? sliceEvent(x, x.start + d, x.start + x.length)
                 : x,
           ),
         }))
@@ -416,20 +413,17 @@ export function Timeline() {
           }
         }
         const ripple = st.autoRipple && mode === 'trim-end'
-        let rippleDelta = 0
+        // У связанных видео и звука одна граница, даже если длины исходников различаются.
+        const left = mode === 'trim-start'
+        for (const x of startDoc.events) {
+          if (!ids.has(x.id)) continue
+          const extra = extension(x, left ? 'start' : 'end', sourceLimit(x))
+          const available = Math.max(0, x.length - frame)
+          dt = left ? Math.max(-x.start, -extra, Math.min(dt, available)) : Math.min(extra, Math.max(dt, -available))
+        }
         const events = startDoc.events.map((x) => {
           if (!ids.has(x.id)) return x
-          const limit = sourceLimit(x)
-          if (mode === 'trim-start') {
-            let d = Math.min(dt, x.length - frame)
-            d = Math.max(d, -x.start)
-            if (Number.isFinite(limit)) d = Math.max(d, -x.offset / rateOf(x))
-            return { ...x, start: x.start + d, length: x.length - d, offset: x.offset + d * rateOf(x), fadeIn: Math.min(x.fadeIn, x.length - d) }
-          }
-          let d = Math.max(dt, frame - x.length)
-          if (Number.isFinite(limit)) d = Math.min(d, (limit - x.offset) / rateOf(x) - x.length)
-          rippleDelta = d
-          return { ...x, length: x.length + d, fadeOut: Math.min(x.fadeOut, x.length + d) }
+          return sliceEvent(x, x.start + (left ? dt : 0), x.start + x.length + (left ? 0 : dt))
         })
         const tracksHit = new Set(startDoc.events.filter((x) => ids.has(x.id)).map((x) => x.trackId))
         const oldEnd = e0.start + e0.length
@@ -437,7 +431,7 @@ export function Timeline() {
           ...startDoc,
           events: ripple
             ? events.map((x) =>
-                !ids.has(x.id) && tracksHit.has(x.trackId) && x.start >= oldEnd - 1e-6 ? { ...x, start: x.start + rippleDelta } : x,
+                !ids.has(x.id) && tracksHit.has(x.trackId) && x.start >= oldEnd - 1e-6 ? { ...x, start: x.start + dt } : x,
               )
             : events,
         }))

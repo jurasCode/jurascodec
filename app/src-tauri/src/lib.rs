@@ -167,6 +167,7 @@ pub fn run() {
             encoder::jc_gem_image,
             encoder::jc_gem_video,
             encoder::jc_tts,
+            encoder::commit_render_file,
             encoder::remove_render_file,
             encoder::system_memory,
             files::locate_files,

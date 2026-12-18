@@ -2,6 +2,7 @@
 // на виртуальных дорожках, а в режиме мультикамеры добавляется сетка всех ракурсов.
 // Таймлайн и правка работают с исходным документом; плеер, экспорт и сведение звука — с развёрнутым.
 
+import { rateOf, sliceEvent } from '@/lib/clipTime'
 import { isIdentity, motionAt } from '@/lib/automation'
 import type { Doc, Keyframe, Motion, Nest, TLEvent, Track } from '@/store/types'
 
@@ -14,7 +15,6 @@ export interface GridCell {
 }
 export type FlatEvent = TLEvent & { cell?: GridCell }
 
-const rateOf = (e: { rate?: number }) => e.rate ?? 1
 const MAX_DEPTH = 8
 const cache = new WeakMap<Doc, Doc>()
 const gridCache = new WeakMap<Doc, Doc>()
@@ -147,20 +147,21 @@ export function mapNested(E: TLEvent, tr: Track, inner: Pick<Doc, 'tracks' | 'ev
     const b = Math.min(ve, end)
     if (b - a <= 1e-6) continue
     const cut = a - vs
+    const part = sliceEvent(ne, ne.start + cut * R, ne.start + (b - vs) * R)
     const ev: TLEvent = {
-      ...ne,
+      ...part,
       id: ids(ne.id),
       trackId: ids(ne.trackId),
       start: a,
       length: b - a,
-      offset: ne.offset + cut * R * rateOf(ne),
+      speedEnv: part.speedEnv?.map((p) => ({ ...p, t: p.t / R })),
       ...(R !== 1 ? { rate: rateOf(ne) * R } : {}),
       level: ne.level * E.level,
       mute: ne.mute || E.mute,
-      fx: ne.kind === 'video' ? [...ne.fx, ...E.fx] : ne.fx,
+      fx: ne.kind === 'video' ? [...part.fx, ...E.fx] : part.fx,
       groupId: null,
-      fadeIn: cut > 0 ? Math.max(0, ne.fadeIn - cut) : ne.fadeIn,
-      fadeOut: b < ve ? Math.max(0, ne.fadeOut - (ve - b)) : ne.fadeOut,
+      fadeIn: Math.max(0, ne.fadeIn / R - cut),
+      fadeOut: Math.max(0, ne.fadeOut / R - (ve - b)),
     }
     if (Math.abs(a - E.start) < 1e-6 && E.fadeIn > ev.fadeIn) {
       ev.fadeIn = E.fadeIn

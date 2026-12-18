@@ -4,6 +4,7 @@
 // Авто-кадр (лицо/объект), распознавание речи и тексты баннера считаются на этом Mac (jcenc).
 
 import type { AiProvider, BannerLayout, Doc, Fx, Generator, ShortBanner, ShortClip, ShortSub, SubStyleId, TLEvent, Track } from '@/store/types'
+import { flatDoc } from '@/lib/flatten'
 import { makeEvent, mediaById, rateOf, rootDoc, uid, useEditor } from '@/store/editor'
 import { wordsToPhrases, type Word } from '@/lib/subtitles'
 
@@ -304,11 +305,13 @@ export function shortDoc(doc: Doc, c: ShortClip, projW: number, projH: number): 
   const len = c.end - c.start
   const full = '__short_full__'
   const bg = '__short_bg__'
+  // Видеособытие может само содержать вложенные аудиодорожки. Убираем их и у фона, и у стоп-кадра.
+  const flat = flatDoc(doc)
   const nests = {
     ...(doc.nests ?? {}),
     [full]: { id: full, name: c.name, tracks: doc.tracks, events: doc.events },
     // фон и стоп-кадр — только видео, без звука (иначе звук задвоится или растянется)
-    [bg]: { id: bg, name: 'фон', tracks: doc.tracks.filter((t) => t.kind === 'video'), events: doc.events.filter((e) => e.kind === 'video') },
+    [bg]: { id: bg, name: 'фон', tracks: flat.tracks.filter((t) => t.kind === 'video'), events: flat.events.filter((e) => e.kind === 'video') },
   }
   const b = bannerOf(c)
   const tl = timeMap(c)

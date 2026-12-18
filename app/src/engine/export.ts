@@ -27,10 +27,12 @@ import { karaokeAt, titleAnimProgress } from '@/lib/titles'
 import { ensureLut, missingLuts } from '@/lib/curves'
 import { gradeFilePath, prepareGradeFiles } from '@/lib/grade'
 import { effectiveFades, fadeProgress } from '@/lib/fades'
+import { writeRender } from '@/lib/saveFile'
 import { flatDoc } from '@/lib/flatten'
 import { buildChain, chainLatency, effectTail, ensureWorklet } from '@/lib/audiofx'
-import { rateOf, mediaById, projectEnd, speedAt, srcSpan, srcTime, useEditor } from '@/store/editor'
+import { rateOf, mediaById, projectEnd, srcSpan, srcTime, useEditor } from '@/store/editor'
 import type { Doc, Motion, ProjectSettings, TLEvent, Track } from '@/store/types'
+import { decodeWithWebCodecs, nativeAudio, pcmToBuffer, scheduleAudio } from './audio'
 import { player, type FrameSource } from './player'
 
 export type ExportPreset = 'jurascodec' | 'h264' | 'hevc' | 'prores' | 'proreshq' | 'av1' | 'vp9'
@@ -126,7 +128,9 @@ class EventFrames {
         const source = m.path && attempt < 2 ? new UrlSource(url) : new BlobSource(await (await fetch(url)).blob())
         this.input = new Input({ source, formats: ALL_FORMATS })
         track = await this.input.getPrimaryVideoTrack()
+        if (!track) this.input.dispose()
       } catch (e) {
+        this.input?.dispose()
         if (attempt === 2) throw e
       }
     }
@@ -220,27 +224,6 @@ export async function mixAudioWindows(
 function prerollSeconds(rawDoc: Doc = useEditor.getState().doc) {
   const doc = flatDoc(rawDoc)
   return Math.max(2, ...doc.tracks.filter((t) => t.kind === 'audio').map((t) => effectTail(t.afx) + 0.5), ...(doc.buses ?? []).map((b) => effectTail(b.afx) + 0.5))
-}
-
-function pcmToBuffer(ctx: BaseAudioContext, pcm: Float32Array, rate: number): AudioBuffer | null {
-  const n = Math.floor(pcm.length / 2)
-  if (n <= 0) return null
-  const buf = ctx.createBuffer(2, n, rate)
-  const L = buf.getChannelData(0)
-  const R = buf.getChannelData(1)
-  for (let i = 0; i < n; i++) {
-    L[i] = pcm[2 * i]
-    R[i] = pcm[2 * i + 1]
-  }
-  return buf
-}
-
-/** Кусок звука файла через нативный декодер: PCM стерео нужной частоты. null — звука нет или файл не читается. */
-async function nativeAudio(ctx: BaseAudioContext, path: string, from: number, dur: number, rate: number): Promise<AudioBuffer | null> {
-  const { invoke } = await import('@tauri-apps/api/core')
-  const raw = await invoke<ArrayBuffer>('jc_audio', { path, from: Math.max(0, from), dur, rate }).catch(() => null)
-  if (!raw || raw.byteLength < 8) return null
-  return pcmToBuffer(ctx, new Float32Array(raw), rate)
 }
 
 /** Пакетное декодирование всех кусков окна одним вызовом jcenc (при сотнях нарезок в разы быстрее). */
@@ -370,53 +353,10 @@ export async function mixAudio(start: number, end: number, sampleRate: number, s
         }
         buf = cache.get(m.id) ?? null
       }
+      if (!buf && m.path) buf = await decodeWithWebCodecs(ctx, m.url, from, dur + 0.05)
       if (!buf) continue
-      if (e.reverse) {
-        // обратное воспроизведение: нужный кусок копируется и разворачивается
-        const i0 = Math.round(bufOffset * buf.sampleRate)
-        const n = Math.max(1, Math.min(buf.length - i0, Math.round((dur + 0.05) * buf.sampleRate)))
-        const rb = ctx.createBuffer(buf.numberOfChannels, n, buf.sampleRate)
-        for (let c = 0; c < buf.numberOfChannels; c++) {
-          const part = buf.getChannelData(c).slice(i0, i0 + n).reverse()
-          // конец куска (с запасом 0,05 с) теперь в начале — сдвигаем, чтобы звук начинался с нужного места
-          rb.copyToChannel(part, c)
-        }
-        buf = rb
-        // фактический запас, попавший в конец исходника (может быть меньше 0,05 с у самого края файла)
-        bufOffset = Math.max(0, n / buf.sampleRate - dur)
-      }
-      any = true
-      const src = ctx.createBufferSource()
-      src.buffer = buf
-      const gain = ctx.createGain()
-      const pan = ctx.createStereoPanner()
-      src.connect(gain).connect(pan).connect(chain.input)
-
-      // автоматизация с шагом 10 мс: громкость дорожки × огибающая × событие × фейды
       const fades = effectiveFades(e, evs, s.autoCrossfade)
-      const steps = Math.max(2, Math.ceil((b - a) * 100))
-      const g = new Float32Array(steps)
-      const p = new Float32Array(steps)
-      for (let i = 0; i < steps; i++) {
-        const t = a + ((b - a) * i) / (steps - 1)
-        const [f] = fadeProgress(e, fades, t)
-        g[i] = tr.level * envAt(tr.levelEnv, t, 1) * e.level * Math.sin((f * Math.PI) / 2)
-        p[i] = Math.max(-1, Math.min(1, envAt(tr.panEnv, t, tr.pan)))
-      }
-      gain.gain.setValueCurveAtTime(g, a - start, b - a)
-      pan.pan.setValueCurveAtTime(p, a - start, b - a)
-      // скорость события: исходник читается быстрее/медленнее (высота тона меняется, как у плёнки)
-      if (e.speedEnv?.length) {
-        // кривая скорости: скорость чтения меняется во времени (шаг 10 мс)
-        const sp = new Float32Array(steps)
-        for (let i = 0; i < steps; i++) sp[i] = rateOf(e) * speedAt(e, a + ((b - a) * i) / (steps - 1) - e.start)
-        src.playbackRate.setValueCurveAtTime(sp, a - start, b - a)
-        src.start(a - start, bufOffset)
-        src.stop(b - start)
-      } else {
-        src.playbackRate.value = rateOf(e)
-        src.start(a - start, bufOffset, dur)
-      }
+      if (scheduleAudio(ctx, chain.input, buf, e, tr, fades, a, b, a - start, bufOffset)) any = true
     }
   }
   if (!any) return null
@@ -431,7 +371,11 @@ export async function mixAudio(start: number, end: number, sampleRate: number, s
 // ---------------------------------------------------------------- экспорт
 
 /** Рендер через движок окна (VP9, WebM): файл пишется частями прямо на диск, звук сводится окнами. Возвращает размер. */
-export async function exportProject(o: ExportOptions, outPath: string): Promise<number> {
+export function exportProject(o: ExportOptions, outPath: string) {
+  return writeRender(outPath, (temp) => renderWebFile(o, temp), o.signal)
+}
+
+async function renderWebFile(o: ExportOptions, outPath: string): Promise<number> {
   const s = useEditor.getState()
   const rawDoc = o.doc ?? s.doc
   const project = o.project ?? s.project
@@ -497,10 +441,9 @@ export async function exportProject(o: ExportOptions, outPath: string): Promise<
     }
   }
 
-  await output.start()
   const frames = await openFrameSources(start, end, false, undefined, rawDoc)
-
   try {
+    await output.start()
     for (let i = 0; i < total; i++) {
       if (o.signal.aborted) throw new DOMException('Отменено', 'AbortError')
       await feedAudio(start + i / fps)
@@ -512,8 +455,6 @@ export async function exportProject(o: ExportOptions, outPath: string): Promise<
     await output.finalize()
   } catch (err) {
     await output.cancel().catch(() => {})
-    // недописанный файл не оставляем
-    await invoke('remove_render_file', { path: outPath }).catch(() => {})
     throw err
   } finally {
     for (const f of frames.values()) f.close()
@@ -911,7 +852,11 @@ export let stillRenders = 0
 /** Замер обычного пути: мс на рендер кадра, чтение пикселей и ожидание передачи (для отчёта самотеста). */
 export const slowStats = { render: 0, read: 0, send: 0, n: 0 }
 
-export async function exportJurasCodec(o: ExportOptions, outPath: string): Promise<{ bytes: number; frames: number; mode: string }> {
+export function exportJurasCodec(o: ExportOptions, outPath: string) {
+  return writeRender(outPath, (temp) => renderNativeFile(o, temp), o.signal)
+}
+
+async function renderNativeFile(o: ExportOptions, outPath: string): Promise<{ bytes: number; frames: number; mode: string }> {
   const { invoke } = await import('@tauri-apps/api/core')
   const s = useEditor.getState()
   const rawDoc = o.doc ?? s.doc
@@ -932,25 +877,6 @@ export async function exportJurasCodec(o: ExportOptions, outPath: string): Promi
   )
   const channels = o.audio && audible ? 2 : 0
   const avg = videoBitrate(o.preset, o.quality, W, H, fps)
-  const mode = await invoke<string>('jc_enc_start', {
-    args: {
-      out: outPath,
-      width: W,
-      height: H,
-      fps_num: fpsNum,
-      fps_den: fpsDen,
-      codec: PRESETS[o.preset].native ?? 'hevc',
-      rate_mode: PRESETS[o.preset].rateMode ?? 'quality',
-      quality: jcQuality(o.preset, o.quality),
-      gop: o.preset === 'jurascodec' ? JC_GOP : 2,
-      bitrate: avg,
-      max_bitrate: Math.min(240e6, avg * 3),
-      channels,
-      audio_rate: project.sampleRate,
-      hdr: o.hdr && (PRESETS[o.preset].native ?? 'hevc') === 'hevc' ? o.hdr : null,
-    },
-  })
-
   // ключевые кадры — на монтажных склейках видео (начало/конец событий)
   const cuts = new Set<number>()
   for (const e of flatNow.events) {
@@ -1024,7 +950,28 @@ export async function exportJurasCodec(o: ExportOptions, outPath: string): Promi
   overlayRenders = 0
   stillRenders = 0
   let sentOverlay: string | null = null
+  let started = false
   try {
+    o.signal.throwIfAborted()
+    const mode = await invoke<string>('jc_enc_start', {
+      args: {
+        out: outPath,
+        width: W,
+        height: H,
+        fps_num: fpsNum,
+        fps_den: fpsDen,
+        codec: PRESETS[o.preset].native ?? 'hevc',
+        rate_mode: PRESETS[o.preset].rateMode ?? 'quality',
+        quality: jcQuality(o.preset, o.quality),
+        gop: o.preset === 'jurascodec' ? JC_GOP : 2,
+        bitrate: avg,
+        max_bitrate: Math.min(240e6, avg * 3),
+        channels,
+        audio_rate: project.sampleRate,
+        hdr: o.hdr && (PRESETS[o.preset].native ?? 'hevc') === 'hevc' ? o.hdr : null,
+      },
+    })
+    started = true
     for (let i = 0; i < total; i++) {
       if (o.signal.aborted) throw new DOMException('Отменено', 'AbortError')
       const seg = segAt.get(i)
@@ -1085,11 +1032,15 @@ export async function exportJurasCodec(o: ExportOptions, outPath: string): Promi
     await sendAudioUntil(Infinity)
     await Promise.all(queue)
     const [bytes, nframes, finalMode] = (await invoke<string>('jc_enc_finish')).split(' ')
+    started = false
     renderTimes.total = performance.now() - tAll
     o.onProgress(1, total, total)
     return { bytes: +bytes, frames: +nframes, mode: finalMode ?? mode }
   } catch (err) {
-    await invoke('jc_enc_cancel').catch(() => {})
+    if (started) {
+      await Promise.allSettled(queue)
+      await invoke('jc_enc_cancel').catch(() => {})
+    }
     throw err
   } finally {
     for (const f of frames.values()) f.close()

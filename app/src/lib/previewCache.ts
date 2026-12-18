@@ -28,7 +28,7 @@ let key: unknown[] = []
 let abort: AbortController | null = null
 
 /** Что влияет на картинку: правка, проект, набор и состояние медиа (не прогресс прокси). */
-const keyOf = (s: EditorState) => [s.doc, s.project, s.media.map((m) => `${m.id}:${m.status}:${m.url}`).join('|')]
+const keyOf = (s: EditorState) => [s.doc, s.project, s.autoCrossfade, s.media.map((m) => `${m.id}:${m.status}:${m.url}`).join('|')]
 const sameKey = (s: EditorState) => {
   const k = keyOf(s)
   return k.length === key.length && k.every((v, i) => v === key[i])
@@ -85,12 +85,14 @@ export async function buildPreviewCache() {
   const ac = new AbortController()
   abort = ac
   set({ start, end: start, target, building: true })
-  const { openFrameSources, renderFrame } = await import('@/engine/export')
-  const canvas = document.createElement('canvas')
-  canvas.width = W
-  canvas.height = H
-  const sources = await openFrameSources(start, target, true)
+  let sources: Awaited<ReturnType<typeof import('@/engine/export').openFrameSources>> | undefined
   try {
+    const { openFrameSources, renderFrame } = await import('@/engine/export')
+    if (ac.signal.aborted) return
+    const canvas = document.createElement('canvas')
+    canvas.width = W
+    canvas.height = H
+    sources = await openFrameSources(start, target, true)
     for (let i = 0; i < total; i++) {
       if (ac.signal.aborted) return
       if (!sameKey(useEditor.getState())) {
@@ -100,20 +102,25 @@ export async function buildPreviewCache() {
       }
       const t = start + i / fps
       await renderFrame(canvas, sources, t, W, H)
-      frames[i] = await createImageBitmap(canvas)
+      if (ac.signal.aborted) return
+      const bitmap = await createImageBitmap(canvas)
+      if (ac.signal.aborted) return bitmap.close()
+      frames[i] = bitmap
       // во время построения отдаём управление интерфейсу и обновляем полосу реже
       if (i % 5 === 4 || i === total - 1) {
         set({ start, end: start + (i + 1) / fps, target, building: true })
         await new Promise((r) => setTimeout(r, 0))
       }
     }
+    if (ac.signal.aborted) return
     set({ start, end: target, target, building: false })
     toast.success(`Кэш превью готов: ${(total / fps).toFixed(1)} с, ${total} кадров`)
   } catch (e) {
+    if (ac.signal.aborted) return
     clearPreviewCache()
     toast.error(`Кэш превью: ${(e as Error).message}`)
   } finally {
-    for (const f of sources.values()) f.close()
+    if (sources) for (const f of sources.values()) f.close()
     if (abort === ac) abort = null
   }
 }
@@ -122,6 +129,6 @@ export async function buildPreviewCache() {
 export function startPreviewCacheWatch() {
   useEditor.subscribe((s, p) => {
     if (!frames.length && !abort) return
-    if (s.doc !== p.doc || s.project !== p.project || s.media !== p.media) if (!sameKey(s)) clearPreviewCache()
+    if (s.autoCrossfade !== p.autoCrossfade || s.doc !== p.doc || s.project !== p.project || s.media !== p.media) if (!sameKey(s)) clearPreviewCache()
   })
 }

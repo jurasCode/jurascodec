@@ -1,7 +1,7 @@
 // Обмен: экспорт звука в WAV, импорт и экспорт субтитров SRT.
 import { toast } from 'sonner'
 import { mixAudioWindows } from '@/engine/export'
-import { saveBlob } from '@/lib/saveFile'
+import { saveBlob, writeRender } from '@/lib/saveFile'
 import { placeSubtitles, projectEnd, useEditor } from '@/store/editor'
 
 /** WAV PCM 24 бит из AudioBuffer. */
@@ -78,30 +78,32 @@ export async function exportAudioWav() {
   const s = useEditor.getState()
   const range = s.timeSel ?? { start: 0, end: projectEnd() }
   if (range.end - range.start <= 0) return toast.error('Нечего экспортировать: таймлайн пуст')
-  const t = toast.loading('Сведение звука…')
+  let loading: string | number | undefined
   try {
-    toast.dismiss(t)
     const { save } = await import('@tauri-apps/plugin-dialog')
     const path = await save({ defaultPath: `${s.project.name || 'звук'}.wav`, filters: [{ name: 'WAV', extensions: ['wav'] }] })
     if (!path) return
-    const t2 = toast.loading('Сведение звука в WAV…')
+    loading = toast.loading('Сведение звука в WAV…')
     // окнами по 30 с прямо в файл: заголовок, затем данные, в конце — настоящие размеры в заголовке
     const { invoke } = await import('@tauri-apps/api/core')
     const sr = s.project.sampleRate
-    const put = (data: Uint8Array, offset: number, truncate = false) =>
-      invoke('file_write_at', data, { headers: { 'x-path': encodeURIComponent(path), 'x-offset': String(offset), ...(truncate ? { 'x-truncate': '1' } : {}) } })
-    await put(wavHeader(0, 2, sr), 0, true)
-    let samples = 0
-    await mixAudioWindows(range.start, range.end, sr, new AbortController().signal, async (L, R) => {
-      await put(pcm24(L, R), 44 + samples * 6)
-      samples += L.length
+    if ((range.end - range.start) * sr * 6 + 36 > 0xffffffff) throw new Error('Для WAV больше 4 ГБ выберите более короткий отрезок')
+    await writeRender(path, async (temp) => {
+      const put = (data: Uint8Array, offset: number, truncate = false) =>
+        invoke('file_write_at', data, { headers: { 'x-path': encodeURIComponent(temp), 'x-offset': String(offset), ...(truncate ? { 'x-truncate': '1' } : {}) } })
+      await put(wavHeader(0, 2, sr), 0, true)
+      let samples = 0
+      await mixAudioWindows(range.start, range.end, sr, new AbortController().signal, async (L, R) => {
+        await put(pcm24(L, R), 44 + samples * 6)
+        samples += L.length
+      })
+      await put(wavHeader(samples, 2, sr), 0)
     })
-    await put(wavHeader(samples, 2, sr), 0)
-    toast.dismiss(t2)
     toast.success('Звук сохранён', { description: path })
   } catch (e) {
-    toast.dismiss(t)
-    toast.error(`Экспорт звука: ${(e as Error).message}`)
+    toast.error(`Экспорт звука: ${e instanceof Error ? e.message : String(e)}`)
+  } finally {
+    if (loading !== undefined) toast.dismiss(loading)
   }
 }
 

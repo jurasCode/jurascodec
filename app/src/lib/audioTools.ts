@@ -1,7 +1,7 @@
 import { toast } from 'sonner'
 import { mixAudioWindows } from '@/engine/export'
 import { LoudnessMeter } from '@/lib/loudness'
-import { mediaById, projectEnd, rateOf, updateEvents, useEditor } from '@/store/editor'
+import { mediaById, projectEnd, srcSpan, updateEvents, useEditor } from '@/store/editor'
 
 const TARGET = -14 // YouTube, Spotify, соцсети
 
@@ -58,11 +58,11 @@ export async function normalizeSelected() {
   for (const e of evs) {
     const m = mediaById(e.mediaId)
     let peak = 0
-    if (m?.path) peak = await invoke<number>('jc_peak', { path: m.path, from: e.offset, dur: e.length * rateOf(e) }).catch(() => 0)
+    if (m?.path) peak = await invoke<number>('jc_peak', { path: m.path, from: e.offset, dur: srcSpan(e) }).catch(() => 0)
     if (!peak && m?.peaks && m.peaksRate) {
       // без файла на диске — по волне, с запасом 1 дБ на сглаженные пики
       const a = Math.floor(e.offset * m.peaksRate)
-      const b = Math.min(m.peaks.length, Math.ceil((e.offset + e.length * rateOf(e)) * m.peaksRate))
+      const b = Math.min(m.peaks.length, Math.ceil((e.offset + srcSpan(e)) * m.peaksRate))
       for (let i = a; i < b; i++) peak = Math.max(peak, m.peaks[i])
       peak *= Math.pow(10, 1 / 20)
     }

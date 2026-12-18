@@ -18,6 +18,8 @@ export function useGlobalHotkeys() {
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (isTyping(e.target)) return
+      if (!e.metaKey && !e.ctrlKey && !e.altKey && ['KeyI', 'KeyO', 'KeyA'].includes(e.code)
+        && (e.target as HTMLElement)?.closest?.('[data-trimmer]')) return
       if (document.querySelector('[role=dialog]')) return
       const cmd = findCommand(e)
       if (!cmd) return

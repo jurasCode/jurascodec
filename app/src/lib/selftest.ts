@@ -55,6 +55,86 @@ export async function runSelfTest(dir: string) {
     const tone = sineWav(3, 440)
     await write(`${dir}/tone.wav`, new Uint8Array(await tone.arrayBuffer()))
     const [toneId] = await importPaths([`${dir}/tone.wav`])
+    {
+      // Та же очередь, что в плеере, но без вывода звука на динамики. Проверяем каждый отсчёт на стыке окон.
+      const { PreviewAudio } = await import('@/engine/previewAudio')
+      const { makeEvent } = await import('@/store/editor')
+      const sr = 48000
+      const length = 7
+      // Начало второго окна имеет другую фазу: случайный повтор первых шести секунд заметен.
+      const tone = sineWav(length, 443.375, sr)
+      await write(`${dir}/preview.wav`, new Uint8Array(await tone.arrayBuffer()))
+      const [id] = await importPaths([`${dir}/preview.wav`])
+      const ctx = new OfflineAudioContext(2, sr * length, sr)
+      const queue = new PreviewAudio(ctx)
+      const doc = useEditor.getState().doc
+      const trackId = doc.tracks.find((tr) => tr.kind === 'audio')!.id
+      const clip = makeEvent({ mediaId: id, trackId, kind: 'audio', start: 0, length })
+      const testDoc = { ...doc, events: [clip] }
+      const sync = (t: number) => queue.sync(testDoc, t, t, 1, Infinity, () => ctx.destination)
+      const stale = sync(0)
+      queue.stop()
+      await Promise.all([stale, sync(0), sync(0), sync(0.3), sync(5.5)])
+      const rendered = await ctx.startRendering()
+      const samples = new Int16Array(await tone.arrayBuffer(), 44)
+      let error = 0
+      for (let c = 0; c < 2; c++) {
+        const channel = rendered.getChannelData(c)
+        for (let i = 0; i < channel.length; i++) error = Math.max(error, Math.abs(channel[i] - samples[2 * i + c] / 32768))
+      }
+      step(`превью звука: один клип, стоп и повторный пуск, стык на 6 с, макс. ошибка ${error.toFixed(6)}`)
+      if (!(error < 0.001)) throw new Error('звук превью отличается от исходника')
+
+      // Проверяем также распространённую пару 44,1 кГц у музыки и 48 кГц у проекта.
+      const music = sineWav(length, 443.375, 44100)
+      await write(`${dir}/music.wav`, new Uint8Array(await music.arrayBuffer()))
+      const [musicId] = await importPaths([`${dir}/music.wav`, `${dir}/music.wav`])
+      if (!musicId || useEditor.getState().media.filter((m) => m.id === musicId).length !== 1) throw new Error('Ошибка повторного импорта музыки')
+      const musicDoc = { ...testDoc, events: [{ ...clip, mediaId: musicId }] }
+      const converted = new OfflineAudioContext(2, length * sr, sr)
+      const musicPreview = new PreviewAudio(converted)
+      for (const t of [0, 5.5]) await musicPreview.sync(musicDoc, t, t, 1, Infinity, () => converted.destination)
+      const wave = (await converted.startRendering()).getChannelData(0)
+      let seam = 0
+      for (let i = 6 * sr - 2400; i < 6 * sr + 2400; i++) seam = Math.max(seam, Math.abs(wave[i] - wave[i - 1]))
+      const max = Math.max(...wave.subarray(6 * sr, 6 * sr + 2400))
+      step(`превью музыки: 44100 → 48000 Гц, пик ${max.toFixed(4)}, макс. скачок на стыке ${seam.toFixed(4)}`)
+      if (!(max > 0.22 && max < 0.26 && seam < 0.04)) throw new Error('Разрыв при смене частоты звука')
+
+      // Настоящие часы устройства, выход заглушён после измерителя.
+      const live = new AudioContext()
+      try {
+        await Promise.race([live.resume(), new Promise((r) => setTimeout(r, 500))])
+        if (live.state === 'running') {
+          const preview = new PreviewAudio(live)
+          const tap = live.createAnalyser()
+          const silent = live.createGain()
+          silent.gain.value = 0
+          tap.connect(silent).connect(live.destination)
+          const peak = () => {
+            const values = new Float32Array(tap.fftSize)
+            tap.getFloatTimeDomainData(values)
+            return Math.max(...values)
+          }
+          const wait = (ms: number) => new Promise((r) => setTimeout(r, ms))
+          await preview.prime(testDoc, 0)
+          const start = live.currentTime
+          await preview.sync(testDoc, 0, start, 1, Infinity, () => tap)
+          await wait(250)
+          const before = peak()
+          await preview.sync(testDoc, live.currentTime - start, live.currentTime, 1, Infinity, () => tap)
+          await wait(100)
+          const after = peak()
+          preview.stop()
+          await wait(150)
+          const stopped = peak()
+          step(`аудиочасы: ${live.sampleRate} Гц, пик ${before.toFixed(4)} → ${after.toFixed(4)}, после стопа ${stopped.toFixed(4)}`)
+          if (!(before > 0.22 && before < 0.26 && after > 0.22 && after < 0.26 && stopped < 0.001)) throw new Error('звук дублируется либо не останавливается')
+        } else step('аудиочасы: WebKit ждёт жеста пользователя')
+      } finally {
+        await live.close()
+      }
+    }
     placeMedia(toneId, 0)
     {
       // эффекты: средняя яркость кадра с эффектом «Яркость ×1.3» и без него
@@ -190,6 +270,46 @@ export async function runSelfTest(dir: string) {
     const m = useEditor.getState().media.find((x) => x.id === vid)
     step(`переимпорт: ${m?.status}, ${m?.width}×${m?.height}, ${m?.duration?.toFixed(2)} с, звук ${m?.hasAudio}`)
     placeMedia(vid, 0)
+    {
+      const { player } = await import('@/engine/player')
+      const { setCursor } = await import('@/store/editor')
+      const state = useEditor.getState
+      const wait = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms))
+      const reach = async (target: number) => {
+        for (let i = 0; i < 80 && state().cursor < target; i++) await wait(25)
+        if (state().cursor < target || !state().playing) throw new Error('Воспроизведение остановилось')
+      }
+      const { masterMute, loop } = state()
+      useEditor.setState({ masterMute: true, loop: false })
+      try {
+        if (state().doc.events.filter((e) => e.kind === 'audio').length !== 1) throw new Error('У одного видео должна быть одна звуковая дорожка')
+        player.play()
+        await reach(0.15)
+        setCursor(2)
+        setCursor(0.5)
+        setCursor(1)
+        await reach(1.15)
+        player.pause()
+        const paused = state().cursor
+        await wait(100)
+        if (paused !== state().cursor || state().playing || paused >= 2) throw new Error('Неверный курсор после паузы')
+        player.play()
+        player.stop()
+        await wait(100)
+        if (state().cursor !== paused || state().playing) throw new Error('Отложенный запуск после остановки')
+        await player.prepareRecording()
+        const end = projectEnd()
+        player.playRecording(end)
+        await reach(end + 0.35)
+        player.stop()
+        if (state().cursor !== end) throw new Error('Сброс курсора при записи с конца проекта')
+        step('управление плеером: 1 видео со звуком, 3 перемотки, пауза, быстрый старт/стоп, запись за границей проекта без включения микрофона')
+      } finally {
+        player.stop()
+        useEditor.setState({ masterMute, loop })
+        setCursor(0)
+      }
+    }
     const t1 = performance.now()
     const b = await ejc(
       { preset: 'hevc', quality: 'medium', scale: 0.5, range: { start: 0, end: projectEnd() }, audio: true, signal: new AbortController().signal, onProgress: () => {} },
@@ -199,6 +319,13 @@ export async function runSelfTest(dir: string) {
     const vm = useEditor.getState().media.find((x) => x.id === vp)
     step(`hevc из видеоисточника: ${b.bytes} байт, режим ${b.mode}, за ${Math.round(performance.now() - t1)} мс; vp9 открывается: ${vm?.status}, ${vm?.duration?.toFixed(2)} с, звук ${vm?.hasAudio}`)
     if (vm?.status !== 'ready') throw new Error('VP9 не открывается')
+    {
+      const { decodeWithWebCodecs } = await import('@/engine/audio')
+      const audio = await decodeWithWebCodecs(new OfflineAudioContext(2, 1, 48000), vm.url!, 1.25, 0.5)
+      const peak = audio && Math.max(...audio.getChannelData(0).subarray(0, 24000))
+      step(`звук WebM: резервный декодер, пик ${peak?.toFixed(4)}`)
+      if (!peak || peak < 0.1) throw new Error('Не декодируется звук WebM')
+    }
     {
       // jurasCodec: тот же таймлайн → MP4 через нативный кодировщик → повторный импорт
       const { exportJurasCodec } = await import('@/engine/export')
@@ -510,7 +637,7 @@ export async function runSelfTest(dir: string) {
         if (r4.frames !== Math.round(sh.shortLength(c4) * 30)) throw new Error(`плашка рекламы: кадров ${r4.frames}, пауза видео не сработала`)
         const fr = sh.pickFragments([...Array(300)].map((_, i) => (i % 100 < 8 ? 0.001 : 0.3)), 0.1, 30, 3)
         step(`Студия Shorts 2–5: авто-кадр ${track.length} ключей за ${(msT / 1000).toFixed(1)} с, субтитры «${tr.text}» (${tr.phrases.length} фраз), событий в ролике ${d3.events.length}, кадров ${r3.frames} (ждём ${Math.round(sh.shortLength(c3) * 30)}), фрагменты ${JSON.stringify(fr.map((f) => [+f.start.toFixed(1), +f.end.toFixed(1)]))}`)
-        if (Math.abs(r3.frames - Math.round(sh.shortLength(c3) * 30)) > 1 || !d3.events.some((e) => e.rate === 1e-4) || (spk && !tr.phrases.length) || !fr.length) throw new Error('Студия Shorts 2–5 работает неверно')
+        if (Math.abs(r3.frames - Math.round(sh.shortLength(c3) * 30)) > 1 || !d3.events.some((e) => e.rate === 1e-6) || (spk && !tr.phrases.length) || !fr.length) throw new Error('Студия Shorts 2–5 работает неверно')
       }
       // окно цветокоррекции: пресеты заменяют друг друга, а не накладываются
       {
@@ -518,7 +645,7 @@ export async function runSelfTest(dir: string) {
         placeGenerator({ type: 'gradient', color: '#c0392b', color2: '#2980b9', text: '' }, 'Цвет', 0)
         const gev = useEditor.getState().doc.events[0]
         useEditor.setState({ selectedIds: [gev.id], cursor: 1 })
-        const cp = await import('@/components/ColorPage')
+        const cp = await import('@/store/colorPage')
         const { GRADE_PRESETS } = await import('@/lib/grade')
         cp.useColorPage.setState({ open: true })
         await new Promise((r) => setTimeout(r, 600))
@@ -720,7 +847,9 @@ export async function runSelfTest(dir: string) {
       }
       newProject()
       await openProjectPath(`${dir}/test.jcproj`, { confirmed: true })
+      for (let i = 0; i < 100 && !mediaById(mid)?.peaks; i++) await new Promise((r) => setTimeout(r, 50))
       const after = useEditor.getState()
+      if (!mediaById(mid)?.peaks?.length || mediaById(mid)?.peaksRate !== 200 || after.dirty) throw new Error('при открытии проекта потеряна волна или изменился документ')
       step(`открытие: событий ${after.doc.events.length}, медиа ${after.media.map((x) => x.status).join(',')}, пропавших ${after.missingMedia.length}`)
       // тест не должен оставлять следов в недавних проектах и автосохранении
       const { removeRecent } = await import("@/lib/projectFile")

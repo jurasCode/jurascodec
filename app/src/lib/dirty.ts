@@ -2,21 +2,27 @@
 import { getCurrentWindow } from '@tauri-apps/api/window'
 import { rootDoc, useEditor, type EditorState } from '@/store/editor'
 
-type Snap = Pick<EditorState, 'doc' | 'project' | 'notes'> & { media: string }
+type Snap = Pick<EditorState, 'doc' | 'project' | 'notes' | 'masterLevel' | 'masterMute'> & { media: string }
 
 let clean: Snap | null = null
 const mediaKey = (s: EditorState) => s.media.map((m) => `${m.id}:${m.path ?? ''}`).join('|')
-const snap = (s: EditorState): Snap => ({ doc: rootDoc(), project: s.project, notes: s.notes, media: mediaKey(s) })
+const snap = (s: EditorState): Snap => ({ doc: rootDoc(s), masterLevel: s.masterLevel, masterMute: s.masterMute, project: s.project, notes: s.notes, media: mediaKey(s) })
 
 /** Текущее состояние проекта — «сохранённое» (после создания, открытия, сохранения). */
-export function markClean() {
-  clean = snap(useEditor.getState())
-  useEditor.setState({ dirty: false })
+export function markClean(saved = useEditor.getState()) {
+  clean = snap(saved)
+  useEditor.setState({ dirty: isDirty(useEditor.getState()) })
+}
+
+/** Восстановленное автосохранение ещё не записано в файл проекта. */
+export function markRecovered() {
+  clean = null
+  useEditor.setState({ dirty: true })
 }
 
 function isDirty(s: EditorState) {
-  if (!clean) return false
-  return rootDoc() !== clean.doc || s.project !== clean.project || s.notes !== clean.notes || mediaKey(s) !== clean.media
+  if (!clean) return s.dirty
+  return rootDoc(s) !== clean.doc || s.masterLevel !== clean.masterLevel || s.masterMute !== clean.masterMute || s.project !== clean.project || s.notes !== clean.notes || mediaKey(s) !== clean.media
 }
 
 function updateTitle(s: EditorState) {
@@ -28,7 +34,7 @@ function updateTitle(s: EditorState) {
 
 export function startDirtyTracking() {
   useEditor.subscribe((s, prev) => {
-    if (s.doc !== prev.doc || s.project !== prev.project || s.notes !== prev.notes || s.media !== prev.media) {
+    if (s.masterLevel !== prev.masterLevel || s.masterMute !== prev.masterMute || s.doc !== prev.doc || s.project !== prev.project || s.notes !== prev.notes || s.media !== prev.media) {
       const d = isDirty(s)
       if (d !== s.dirty) useEditor.setState({ dirty: d })
     }
@@ -57,7 +63,7 @@ export async function confirmDiscard(action: string): Promise<boolean> {
   if (answer === 'cancel') return false
   if (answer === 'discard') return true
   const { saveProject } = await import('@/lib/projectFile')
-  return saveProject()
+  return (await saveProject()) && !useEditor.getState().dirty
 }
 
 /** Закрытие окна и ⌘Q: выход только после ответа на вопрос о сохранении. */

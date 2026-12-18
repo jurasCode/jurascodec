@@ -57,7 +57,7 @@ export function FxChain({ e }: { e: TLEvent }) {
                 className="mt-1 w-full rounded border px-2 py-1 text-[11px] hover:bg-accent"
                 onClick={() => {
                   useEditor.setState({ selectedIds: [e.id] })
-                  void import('@/components/ColorPage').then((m) => m.useColorPage.setState({ open: true }))
+                  void import('@/store/colorPage').then((m) => m.useColorPage.setState({ open: true }))
                 }}
               >
                 Открыть окно цветокоррекции (⌥G)
@@ -102,7 +102,7 @@ export function EventFxPanel() {
                   addFx([e.id], f.type)
                   if (f.type === 'grade') {
                     useEditor.setState({ selectedIds: [e.id] })
-                    void import('@/components/ColorPage').then((m) => m.useColorPage.setState({ open: true }))
+                    void import('@/store/colorPage').then((m) => m.useColorPage.setState({ open: true }))
                   }
                 }}>
                 {f.label}

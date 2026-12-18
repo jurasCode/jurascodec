@@ -122,7 +122,7 @@ function MediaTab() {
         </ToolBtn>
         <ToolBtn
           tip="Добавить на таймлайн в позицию курсора"
-          disabled={!sel}
+          disabled={!media.some((m) => m.id === sel && m.status === 'ready')}
           onClick={() => sel && placeMedia(sel, useEditor.getState().cursor, useEditor.getState().selectedTrackId)}
         >
           <Plus />

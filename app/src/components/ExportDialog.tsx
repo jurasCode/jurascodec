@@ -119,10 +119,15 @@ function ExportForm({ busy, setBusy }: { busy: boolean; setBusy: (b: boolean) =>
         const dir = await open({ directory: true, title: 'Папка для файлов регионов' })
         if (typeof dir !== 'string') return
         const safe = (x: string) => x.replace(/[\\/:*?"<>|]/g, '_').trim()
+        const used = new Set<string>()
         let done = 0
         for (const [i, g] of regionList.entries()) {
           if (abort.current.signal.aborted) throw new DOMException('Отменено', 'AbortError')
-          const file = `${dir}/${safe(name || 'render')} — ${safe(g.label || `Регион ${i + 1}`)}.${ext}`
+          const base = safe(g.label || '') || `Регион ${i + 1}`
+          let label = base
+          for (let n = 2; used.has(label.normalize().toLowerCase()); n++) label = `${base} (${n})`
+          used.add(label.normalize().toLowerCase())
+          const file = `${dir}/${safe(name || 'render')} — ${label}.${ext}`
           const part = g.end - g.start
           const o = {
             ...opts,

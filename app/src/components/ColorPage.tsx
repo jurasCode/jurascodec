@@ -4,12 +4,13 @@
 
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { create } from 'zustand'
+import { useColorPage } from '@/store/colorPage'
 import { toast } from 'sonner'
 import { ClipboardCopy, ClipboardPaste, Copy, RotateCcw, Save, SplitSquareHorizontal, Trash2, X } from 'lucide-react'
 import { Slider } from '@/components/ui/slider'
 import { ColorWheel } from '@/components/ColorWheel'
 import { CurveEditor } from '@/components/CurveEditor'
-import { draw as drawScope, MODES, type Mode } from '@/components/Scopes'
+import { draw as drawScope, MODES, type Mode } from '@/lib/scopes'
 import { player } from '@/engine/player'
 import { applyGradeData, GRADE_DEF, GRADE_INPUTS, GRADE_PRESETS, type GradeInput, type GradeKey, type GradeParams } from '@/lib/grade'
 import { lutSample } from '@/lib/curves'
@@ -20,9 +21,6 @@ import { formatTimecode } from '@/lib/time'
 import { cn } from '@/lib/utils'
 import { beginGesture, endGesture, liveUpdate, mediaById, setCursor, uid, updateEvents, useEditor } from '@/store/editor'
 import type { Fx, TLEvent } from '@/store/types'
-
-export const useColorPage = create<{ open: boolean }>(() => ({ open: false }))
-export const toggleColorPage = () => useColorPage.setState((s) => ({ open: !s.open }))
 
 let clipboard: Record<string, number | string> | null = null
 

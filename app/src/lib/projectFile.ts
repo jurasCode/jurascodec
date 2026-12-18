@@ -3,7 +3,7 @@ import { invoke } from '@tauri-apps/api/core'
 import { open, save } from '@tauri-apps/plugin-dialog'
 import { toast } from 'sonner'
 import { reconnectProjectMedia } from '@/engine/media'
-import { confirmDiscard, markClean } from '@/lib/dirty'
+import { confirmDiscard, markClean, markRecovered } from '@/lib/dirty'
 import { getSetting, readAppFile, setSetting, writeAppFile, type RecentProject } from '@/lib/settings'
 import { appVersion } from '@/lib/updates'
 import { load, PROJECT_EXT, serialize, useEditor, type ProjectFile } from '@/store/editor'
@@ -44,30 +44,41 @@ export const BACKUPS_KEEP = 2
  * Перед перезаписью предыдущая версия уходит в резервную копию «Имя.backup1.jcproj»
  * (хранится 2 копии: при появлении новой самая старая удаляется).
  */
-export async function saveProject(saveAs = false, opts: { auto?: boolean } = {}): Promise<boolean> {
-  const file = serialize(await appVersion())
+export function saveProject(saveAs = false, opts: { auto?: boolean } = {}): Promise<boolean> {
+  const sessionId = useEditor.getState().sessionId
+  const next = saving.then(() => writeProject(sessionId, saveAs, opts))
+  saving = next
+  return next
+}
+
+let saving = Promise.resolve(true)
+
+async function writeProject(sessionId: number, saveAs: boolean, opts: { auto?: boolean }) {
   try {
-    let path = useEditor.getState().projectPath
+    const version = await appVersion()
+    const initial = useEditor.getState()
+    if (initial.sessionId !== sessionId) return false
+    let path = initial.projectPath
     if (!path || saveAs) {
       const picked = await save({
-        defaultPath: `${file.project.name || 'Проект'}.${PROJECT_EXT}`,
+        defaultPath: `${initial.project.name || 'Проект'}.${PROJECT_EXT}`,
         filters: [{ name: 'Проект JurasCodec', extensions: [PROJECT_EXT] }],
       })
-      if (!picked) return false
+      if (!picked || useEditor.getState().sessionId !== sessionId) return false
       path = picked.endsWith(`.${PROJECT_EXT}`) ? picked : `${picked}.${PROJECT_EXT}`
       const name = baseName(path)
       useEditor.setState((s) => ({ project: { ...s.project, name } }))
-      file.project = { ...file.project, name }
     }
     const saved = useEditor.getState()
+    const file = serialize(version)
     await invoke('rotate_backups', { path, keep: BACKUPS_KEEP })
     await invoke('save_file', new TextEncoder().encode(JSON.stringify(file, null, 2)), {
       headers: { 'x-path': encodeURIComponent(path) },
     })
     // «чистым» считается именно то состояние, что записано (правки во время записи остаются несохранёнными)
-    const now = useEditor.getState()
+    if (useEditor.getState().sessionId !== sessionId) return false
     useEditor.setState({ projectPath: path, lastAction: opts.auto ? 'Автосохранение' : 'Проект сохранён' })
-    if (now.doc === saved.doc && now.project.name === saved.project.name) markClean()
+    markClean(saved)
     addRecent(path, file)
     if (opts.auto) toast('Проект автосохранён', { description: path, duration: 2000 })
     else toast.success('Проект сохранён', { description: path })
@@ -82,11 +93,14 @@ export async function saveProject(saveAs = false, opts: { auto?: boolean } = {})
 
 /** Подключить медиа после загрузки; отсутствующие — окно с вариантами. */
 async function afterLoad() {
+  const sessionId = useEditor.getState().sessionId
   const missing = await reconnectProjectMedia()
+  if (useEditor.getState().sessionId !== sessionId) return
   if (missing.length) useEditor.setState({ missingMedia: missing })
   // пропавшие файлы LUT: без них ролик выйдет без цветокоррекции — предупреждаем сразу
   const { missingLuts } = await import('@/lib/curves')
   const luts = await missingLuts(useEditor.getState().doc)
+  if (useEditor.getState().sessionId !== sessionId) return
   if (luts.length) {
     const { toast } = await import('sonner')
     toast.warning(`Не найдены файлы LUT: ${luts.length}`, {
@@ -107,14 +121,17 @@ async function afterLoad() {
 
 export async function openProjectPath(path: string, opts: { confirmed?: boolean } = {}): Promise<boolean> {
   if (!opts.confirmed && !(await confirmDiscard('открыть другой проект'))) return false
+  const sessionId = useEditor.getState().sessionId
   try {
     const file = JSON.parse(await invoke<string>('read_text', { path })) as ProjectFile
+    if (useEditor.getState().sessionId !== sessionId) return false
     load(file, path)
     addRecent(path, file)
     useEditor.setState({ startOpen: false, startCancelable: false })
     markClean()
+    const opened = useEditor.getState().sessionId
     await afterLoad()
-    return true
+    return useEditor.getState().sessionId === opened
   } catch (e) {
     toast.error(`Не удалось открыть проект: ${String(e).replace(/^Error: /, '')}`)
     return false
@@ -141,7 +158,7 @@ export async function loadAutosave() {
 export function startAutosave() {
   let timer = 0
   useEditor.subscribe((s, prev) => {
-    if (s.doc === prev.doc && s.project === prev.project && s.notes === prev.notes && s.media === prev.media) return
+    if (s.masterLevel === prev.masterLevel && s.masterMute === prev.masterMute && s.doc === prev.doc && s.project === prev.project && s.notes === prev.notes && s.media === prev.media) return
     if (s.startOpen) return
     clearTimeout(timer)
     timer = window.setTimeout(() => {
@@ -168,9 +185,7 @@ export async function restoreAutosave(): Promise<boolean> {
     const file = JSON.parse(autosaveText) as ProjectFile & { path?: string | null }
     load(file, file.path ?? null)
     useEditor.setState({ startOpen: false, startCancelable: false })
-    markClean()
-    // восстановленная работа не сохранена в файл проекта
-    useEditor.setState({ dirty: true })
+    markRecovered()
     await afterLoad()
     return true
   } catch {

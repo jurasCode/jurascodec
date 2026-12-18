@@ -192,6 +192,7 @@ function Waveform({
   const ref = useRef<HTMLCanvasElement>(null)
   const w = Math.max(1, Math.round(e.length * pps))
   const cw = Math.min(w, 8192)
+  const { offset, length, rate: speed, speedEnv, reverse } = e
   useEffect(() => {
     const c = ref.current
     if (!c) return
@@ -203,11 +204,14 @@ function Waveform({
     ctx.clearRect(0, 0, cw, h)
     ctx.fillStyle = 'rgba(190, 255, 215, 0.85)'
     const mid = h / 2
-    const secPerPx = e.length / cw
+    const clip = { offset, length, rate: speed, speedEnv, reverse }
+    const secPerPx = length / cw
+    let prev = srcTime(clip, 0) * rate
     for (let x = 0; x < cw; x++) {
-      const sp = e.rate ?? 1
-      const a = Math.floor((e.offset + x * secPerPx * sp) * rate)
-      const b = Math.max(a + 1, Math.floor((e.offset + (x + 1) * secPerPx * sp) * rate))
+      const next = srcTime(clip, (x + 1) * secPerPx) * rate
+      const a = Math.max(0, Math.floor(Math.min(prev, next)))
+      const b = Math.max(a + 1, Math.floor(Math.max(prev, next)))
+      prev = next
       let m = 0
       for (let i = a; i < b && i < peaks.length; i++) if (peaks[i] > m) m = peaks[i]
       const amp = Math.min(1, m * level) * (mid - 1)
@@ -215,7 +219,7 @@ function Waveform({
     }
     ctx.fillStyle = 'rgba(255,255,255,0.15)'
     ctx.fillRect(0, mid, cw, 1)
-  }, [peaks, rate, e.offset, e.length, e.rate, cw, h, level])
+  }, [peaks, rate, offset, length, speed, speedEnv, reverse, cw, h, level])
   return <canvas ref={ref} className="absolute inset-0" style={{ width: w, height: h }} />
 }
 

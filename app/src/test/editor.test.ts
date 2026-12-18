@@ -145,3 +145,74 @@ describe('normalizeDoc', () => {
     expect(() => E.normalizeDoc(undefined)).toThrow(/повреждён/)
   })
 })
+
+describe('переходы между проектами', () => {
+  beforeEach(setup)
+
+  it('открытие и создание проекта останавливают транспорт и очищают старое выделение', () => {
+    const file = E.serialize()
+    for (const change of [() => E.load(file), () => E.newProject()]) {
+      useEditor.setState({ playing: true, playRate: 2, playOrigin: 8, loop: true, trimmer: { mediaId: 'old', in: 1, out: 9 }, missingMedia: ['old'], selectedTrackId: 'old' })
+      change()
+      expect(st()).toMatchObject({ playing: false, playRate: 1, playOrigin: 0, loop: false, trimmer: null, missingMedia: [], selectedTrackId: null })
+    }
+  })
+
+  it('громкость мастера и отключение звука восстанавливаются только у своего проекта', () => {
+    useEditor.setState({ masterLevel: 0.6, masterMute: true })
+    const file = E.serialize()
+    E.newProject()
+    expect(st()).toMatchObject({ masterLevel: 1, masterMute: false })
+    E.load(file)
+    expect(st()).toMatchObject({ masterLevel: 0.6, masterMute: true })
+  })
+
+  it('битые настройки не заменяют текущую работу', () => {
+    const before = st()
+    const file = E.serialize()
+    expect(() => E.load({ ...file, project: { ...file.project, fps: 0 } })).toThrow(/повреждён/)
+    expect(st()).toBe(before)
+  })
+
+  it('отмена вставки не оставляет выделенным несуществующий клип', () => {
+    E.undo()
+    expect(st().selectedIds).toEqual([])
+    E.splitAt(2)
+    expect(st().doc.events).toHaveLength(2)
+  })
+})
+
+describe('обрезка исходника', () => {
+  beforeEach(setup)
+
+  it.each([true, false])('разрезание с кривой скорости и reverse=%s не меняет ни одну позицию исходника', (reverse) => {
+    const e = st().doc.events[0]
+    E.selectEvents([e.id])
+    E.updateEvents([e.id], (x) => ({ ...x, reverse, offset: 2, rate: 1.5, speedEnv: [{ t: 0, v: 1 }, { t: 3, v: 2 }, { t: 5, v: 0.75 }] }), 'скорость')
+    const original = st().doc.events[0]
+    E.splitAt(2.5)
+    for (const part of st().doc.events.filter((x) => x.name === 'A')) {
+      for (const t of [0, 0.1, 0.5, 1, 2.5]) expect(E.srcTime(part, t)).toBeCloseTo(E.srcTime(original, part.start + t))
+    }
+  })
+
+  it('обрезка реверса сохраняет правый край исходника и положение ключей', () => {
+    const e = st().doc.events[0]
+    E.selectEvents([e.id])
+    E.updateEvents([e.id], (x) => ({ ...x, reverse: true, offset: 7, panCrop: [{ t: 2, x: 0.5 }] }), 'реверс')
+    E.setTimeSel(1, 4)
+    E.trimToSelection()
+    expect(st().doc.events[0]).toMatchObject({ start: 1, length: 3, offset: 8, panCrop: [{ t: 1, x: 0.5 }] })
+  })
+
+  it('после удаления диапазона у левой и правой частей независимые группы видео и звука', () => {
+    const doc = st().doc
+    const events = doc.tracks.map((t) => E.makeEvent({ trackId: t.id, kind: t.kind, groupId: 'linked', start: 0, length: 10, reverse: true }))
+    useEditor.setState({ doc: { ...doc, events } })
+    E.deleteTimeRange(2, 5)
+    const parts = st().doc.events
+    expect(parts.map((e) => e.offset)).toEqual([8, 0, 8, 0])
+    expect(E.expandGroups([parts[0].id])).toEqual([parts[0].id, parts[2].id])
+    expect(E.expandGroups([parts[1].id])).toEqual([parts[1].id, parts[3].id])
+  })
+})
