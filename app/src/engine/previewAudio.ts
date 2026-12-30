@@ -1,7 +1,9 @@
+import { eventBuffer } from './eventAudio'
 import { effectiveFades } from '@/lib/fades'
+import { eventsIn, trackEvents } from '@/lib/trackEvents'
 import { mediaById, rateOf, srcTime, useEditor } from '@/store/editor'
 import type { Doc, MediaItem, TLEvent, Track } from '@/store/types'
-import { decodeWithWebCodecs, nativeAudio, scheduleAudio } from './audio'
+import { decodeWithWebCodecs, nativeAudio, scheduleAudio, type LiveMix } from './audio'
 
 // Окна привязаны к началу события, а не к кадру превью. При 48 кГц стерео кэш занимает до ~55 МБ.
 const WINDOW = 6
@@ -9,7 +11,7 @@ const CACHE_SIZE = 24
 const LOOKAHEAD = 1
 const MAX_READS = 3
 
-interface Voice {
+interface Voice extends LiveMix {
   event: TLEvent
   track: Track
   input: AudioNode
@@ -18,8 +20,21 @@ interface Voice {
   fadeIn: number
   fadeOut: number
   source?: AudioBufferSourceNode
+  retryAt?: number
+  retries: number
 }
 
+function sameSource(a:TLEvent,b:TLEvent) {
+  return a===b || (a.mediaId===b.mediaId && a.trackId===b.trackId && a.offset===b.offset &&
+    a.rate===b.rate && a.start===b.start && a.length===b.length && a.reverse===b.reverse &&
+    a.pitch===b.pitch && a.channels===b.channels && a.invertPhase===b.invertPhase && a.preservePitch===b.preservePitch &&
+    a.speedEnv===b.speedEnv && a.fadeInCurve===b.fadeInCurve && a.fadeOutCurve===b.fadeOutCurve)
+}
+function adjust(param:AudioParam|undefined,value:number,when:number){
+  if(!param)return
+  if(param.setTargetAtTime)param.setTargetAtTime(value,when,.005)
+  else param.value=value
+}
 function stopVoice(v: Voice) {
   v.source?.stop()
   v.source?.disconnect()
@@ -28,7 +43,7 @@ function stopVoice(v: Voice) {
 function* windows(doc: Doc, time: number, ahead: number, limit: number) {
   const solo = doc.tracks.some((t) => t.kind === 'audio' && t.solo)
   const tracks = new Map(doc.tracks.filter((t) => t.kind === 'audio' && !t.mute && (!solo || t.solo)).map((t) => [t.id, t]))
-  for (const e of doc.events) {
+  for (const e of eventsIn(doc.events,time,time+ahead)) {
     if (e.kind !== 'audio' || e.mute || e.start > time + ahead || e.start + e.length <= time) continue
     const tr = tracks.get(e.trackId)
     const m = mediaById(e.mediaId)
@@ -98,7 +113,8 @@ export class PreviewAudio {
   }
 
   prime(doc: Doc, time: number) {
-    return Promise.all(Array.from(windows(doc, time, 0, Infinity), (w) => this.read(w.m, w.from, w.dur)))
+    return Promise.all(Array.from(windows(doc, time, 0, Infinity), (w) =>
+      this.read(w.m, w.from, w.dur).then(buf=>buf&&eventBuffer(this.ctx,buf,w.e))))
   }
 
   stop(clearCache = false) {
@@ -118,23 +134,42 @@ export class PreviewAudio {
       const input = bus(tr)
       if (!input) continue
       alive.add(id)
-      const fades = effectiveFades(e, doc.events.filter((x) => x.trackId === tr.id), auto)
+      const fades = effectiveFades(e, trackEvents(doc.events, tr.id), auto)
       const old = this.voices.get(id)
+      let retries=0
       if (old) {
-        if (old.event === e && old.track === tr && old.input === input && old.url === m.url &&
-          old.until === until && old.fadeIn === fades.fadeIn && old.fadeOut === fades.fadeOut) continue
+        if (sameSource(old.event,e) && old.track.levelEnv===tr.levelEnv && old.track.panEnv===tr.panEnv && old.input === input && old.url === m.url &&
+          old.until === until && old.fadeIn === fades.fadeIn && old.fadeOut === fades.fadeOut) {
+          if(old.track!==tr || old.event!==e){
+            if(old.track.level*old.event.level!==tr.level*e.level)adjust(old.gain,tr.level*e.level,ctx.currentTime)
+            if(old.track.pan!==tr.pan)adjust(old.pan,tr.pan,ctx.currentTime)
+            old.event=e
+            old.track=tr
+          }
+          // Ошибка чтения — не готовый голос. Оставляем до двух повторов в пределах
+          // данного окна. Отдельных таймеров нет, Stop и перемотка удаляют запись.
+          if(old.retryAt===undefined || ctx.currentTime<old.retryAt) continue
+          retries=old.retries+1
+        }
         stopVoice(old)
       }
-      const voice: Voice = { event: e, track: tr, input, url: m.url!, until, fadeIn: fades.fadeIn, fadeOut: fades.fadeOut }
+      const voice: Voice = { event: e, track: tr, input, retries, url: m.url!, until, fadeIn: fades.fadeIn, fadeOut: fades.fadeOut }
       this.voices.set(id, voice)
       pending.push(this.read(m, from, dur).then((buf) => {
         // Пока декодировался кусок, пользователь мог нажать Stop, перемотать или заменить клип.
-        if (!buf || this.voices.get(id) !== voice) return
+        if (this.voices.get(id) !== voice) return
+        if (!buf) {
+          if (voice.retries<2) voice.retryAt=ctx.currentTime+(voice.retries === 0 ? 0.125 : 0.5)
+          return
+        }
+        // Подготовить обработанный буфер до чтения часов. Время вычислений
+        // не сместит начало следующего окна при изменении тона.
+        eventBuffer(ctx,buf,voice.event)
         const start = Math.max(a, time + Math.max(0, ctx.currentTime - clock) * rate)
         if (start >= until) return
         const when = clock + (start - time) / rate
         const offset = srcTime(e, (e.reverse ? until : start) - e.start) - from
-        voice.source = scheduleAudio(ctx, input, buf, e, tr, fades, start, until, when, offset, rate) ?? undefined
+        voice.source = scheduleAudio(ctx,input,buf,voice.event,voice.track,fades,start,until,when,offset,rate,voice) ?? undefined
       }))
     }
     for (const [id, voice] of this.voices) {

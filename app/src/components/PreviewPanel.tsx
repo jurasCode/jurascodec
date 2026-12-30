@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
-import { Activity, Camera, Grid3x3, Pause, Play, Repeat, Settings2, Snowflake, Square } from 'lucide-react'
+import { Activity, Maximize, Minimize, Camera, Grid3x3, Pause, Play, Repeat, Settings2, Snowflake, Square } from 'lucide-react'
 import { ScopesPanel } from '@/components/Scopes'
 import { insertFreezeFrame } from '@/lib/freeze'
 import { toast } from 'sonner'
@@ -27,6 +27,12 @@ export function PreviewPanel() {
   const [box, setBox] = useState({ w: 0, h: 0 })
   const [res, setRes] = useState({ w: 0, h: 0 })
   const [scopes, setScopes] = useState(false)
+  const [expanded,setExpanded] = useState(false)
+  useEffect(()=>{
+    const toggle=()=>setExpanded(v=>!v)
+    window.addEventListener('jc:expand-preview',toggle)
+    return ()=>window.removeEventListener('jc:expand-preview',toggle)
+  },[])
 
   useEffect(() => {
     player.attach(canvasRef.current)
@@ -44,12 +50,13 @@ export function PreviewPanel() {
   }, [])
 
   useEffect(() => {
-    const id = setInterval(() => {
-      const c = canvasRef.current
-      if (c && (c.width !== res.w || c.height !== res.h)) setRes({ w: c.width, h: c.height })
-    }, 500)
-    return () => clearInterval(id)
-  }, [res])
+    const c=canvasRef.current!
+    const update=()=>setRes(prev=>prev.w===c.width&&prev.h===c.height ? prev : {w:c.width,h:c.height})
+    const observer=new MutationObserver(update)
+    observer.observe(c,{attributes:true,attributeFilter:['width','height']})
+    update()
+    return ()=>observer.disconnect()
+  },[])
 
   // вписываем кадр проекта в доступную область с сохранением пропорций
   const k = Math.min(box.w / project.width, box.h / project.height) || 0
@@ -58,22 +65,25 @@ export function PreviewPanel() {
 
   // снимок кадра в полном разрешении проекта → PNG через диалог macOS
   const snapshot = async () => {
-    const c = document.createElement('canvas')
-    player.render(c, { size: { w: project.width, h: project.height } })
-    const blob = await new Promise<Blob | null>((r) => c.toBlob(r, 'image/png'))
-    if (!blob) return
-    const name = `${project.name}-кадр-${timeToFrame(useEditor.getState().cursor, project.fps)}.png`
-    const saved = await saveBlob(blob, name, 'png').catch((e) => (toast.error(String(e)), null))
-    if (saved) toast.success('Кадр сохранён', { description: saved })
+    const state=useEditor.getState()
+    try {
+      const {renderStill}=await import('@/engine/export')
+      const blob=await renderStill(state)
+      const name=state.project.name+'-кадр-'+timeToFrame(state.cursor,state.project.fps)+'.png'
+      const saved=await saveBlob(blob,name,'png')
+      if(saved)toast.success('Кадр сохранён',{description:saved})
+    } catch (e) {
+      toast.error('Не удалось сохранить кадр',{description:e instanceof Error?e.message:String(e)})
+    }
   }
 
   return (
-    <div className="flex h-full flex-col bg-card">
-      <div className="flex h-7 shrink-0 items-center gap-0.5 border-b px-1">
-        <ToolBtn tip="Свойства проекта" cmd="project.props" onClick={() => commandById('project.props').run()}>
+    <div className="jc-preview flex h-full flex-col bg-[#1d2025]" data-expanded={expanded||undefined}>
+      <div className="jc-strip flex h-9 shrink-0 items-center gap-0.5 border-b px-1.5">
+        <ToolBtn className="jc-monitor-small" tip="Свойства проекта" cmd="project.props" onClick={() => commandById('project.props').run()}>
           <Settings2 />
         </ToolBtn>
-        <ToolSep />
+        <div className="jc-monitor-small"><ToolSep /></div>
         <Select
           value={`${quality}:${size}`}
           onValueChange={(v) => {
@@ -107,54 +117,43 @@ export function PreviewPanel() {
         <ToolBtn tip="Сохранить кадр как PNG…" onClick={snapshot}>
           <Camera />
         </ToolBtn>
-        <ToolBtn tip="Стоп-кадр: вставить текущий кадр на таймлайн" onClick={() => void insertFreezeFrame()}>
+        <ToolBtn className="jc-monitor-small" tip="Стоп-кадр: вставить текущий кадр на таймлайн" onClick={() => void insertFreezeFrame()}>
           <Snowflake />
         </ToolBtn>
-        <ToolSep />
         <ToolBtn tip="Видеоскопы" active={scopes} onClick={() => setScopes(!scopes)}>
           <Activity />
+        </ToolBtn>
+        <div className="flex-1"/>
+        <ToolBtn cmd="win.expand" tip={expanded?'Вернуть панели':'Развернуть предпросмотр'} active={expanded} onClick={()=>setExpanded(!expanded)}>
+          {expanded?<Minimize/>:<Maximize/>}
         </ToolBtn>
       </div>
 
       <div ref={boxRef} className="relative min-h-0 flex-1 bg-neutral-950">
         <canvas
           ref={canvasRef}
+          onDoubleClick={()=>setExpanded(!expanded)}
+          title="Двойной щелчок — развернуть или свернуть просмотр"
           className="absolute top-1/2 left-1/2 -translate-x-1/2 -translate-y-1/2 bg-black"
           style={{ width: dispW, height: dispH }}
         />
         {scopes && <ScopesPanel onClose={() => setScopes(false)} />}
       </div>
 
-      <div className="flex h-7 shrink-0 items-center justify-center gap-0.5 border-t">
+      <div className="jc-strip flex h-9 shrink-0 items-center justify-center gap-0.5 border-t px-2">
+        <FrameNumber />
         <ToolBtn tip="Циклическое воспроизведение" cmd="play.loop" active={loop} onClick={() => useEditor.setState({ loop: !loop })}>
           <Repeat />
         </ToolBtn>
-        <ToolBtn tip="Воспроизведение" cmd="play.toggle" active={playing} onClick={() => player.play()}>
-          <Play />
-        </ToolBtn>
-        <ToolBtn tip="Пауза" cmd="play.pause" onClick={() => player.pause()}>
-          <Pause />
+        <ToolBtn tip={playing?"Пауза":"Воспроизведение"} cmd="play.toggle" active={playing} onClick={() => player.togglePause()}>
+          {playing?<Pause fill="currentColor"/>:<Play fill="currentColor"/>}
         </ToolBtn>
         <ToolBtn tip="Стоп" cmd="play.stop" onClick={() => player.stop()}>
           <Square />
         </ToolBtn>
-      </div>
-
-      <div className="grid shrink-0 grid-cols-[auto_1fr_auto_auto] gap-x-2 border-t px-2 py-1 text-[10.5px] leading-4 text-muted-foreground">
-        <span>Проект:</span>
-        <span className="tabular text-foreground/80">
-          {project.width}×{project.height}; {project.fps.toFixed(3).replace('.', ',')}p
-        </span>
-        <span>Кадр:</span>
-        <FrameNumber />
-        <span>Превью:</span>
-        <span className="tabular text-foreground/80">
-          {res.w}×{res.h}
-        </span>
-        <span>Экран:</span>
-        <span className="tabular text-foreground/80">
-          {dispW}×{dispH}
-        </span>
+        <div className="min-w-0 flex-1 truncate text-right text-[11px] tabular text-slate-400" title={'Предпросмотр '+res.w+'×'+res.h+' · Экран '+dispW+'×'+dispH}>
+          <span className="jc-monitor-detail">{project.width}×</span>{project.height}p <span className="jc-monitor-detail">· </span>{Number(project.fps.toFixed(3)).toLocaleString('ru-RU')}<span className="jc-monitor-detail"> кадр/с</span>
+        </div>
       </div>
     </div>
   )
@@ -164,8 +163,9 @@ function FrameNumber() {
   const cursor = useEditor((s) => s.cursor)
   const fps = useEditor((s) => s.project.fps)
   return (
-    <span className="tabular text-foreground/80" title={formatTimecode(cursor, fps)}>
-      {timeToFrame(cursor, fps)}
-    </span>
+    <div className="flex min-w-0 flex-1 items-baseline gap-2">
+      <span className="font-tc text-[12px] text-sky-200" title={'Кадр '+timeToFrame(cursor,fps)}>{formatTimecode(cursor,fps)}</span>
+      <span className="jc-monitor-detail truncate text-[10px] tabular text-slate-400">№ {timeToFrame(cursor,fps)}</span>
+    </div>
   )
 }

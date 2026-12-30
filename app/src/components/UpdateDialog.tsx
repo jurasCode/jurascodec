@@ -28,16 +28,18 @@ type Phase =
 /** Окно «Обновления»: проверка, примечания к выпуску, загрузка с прогрессом, перезапуск. */
 export function UpdateDialog() {
   const open = useEditor((s) => s.updateOpen)
+  const [busy, setBusy] = useState(false)
   return (
-    <Dialog open={open} onOpenChange={(v) => useEditor.setState({ updateOpen: v })}>
-      <DialogContent className="sm:max-w-md">{open && <UpdatePanel />}</DialogContent>
+    <Dialog open={open} onOpenChange={(v) => !busy && useEditor.setState({ updateOpen: v })}>
+      <DialogContent className="sm:max-w-md">{open && <UpdatePanel setBusy={setBusy} />}</DialogContent>
     </Dialog>
   )
 }
 
-function UpdatePanel() {
+function UpdatePanel({ setBusy }: { setBusy: (busy: boolean) => void }) {
   const preset = useEditor((s) => s.updateFound)
-  const [phase, setPhase] = useState<Phase>(() => (preset ? { k: 'available', info: preset } : { k: 'idle' }))
+  const installed = useEditor((s) => s.updateInstalled)
+  const [phase, setPhase] = useState<Phase>(() => installed ? { k: 'ready', info: installed } : preset ? { k: 'available', info: preset } : { k: 'idle' })
   const [version, setVersion] = useState('')
   const [url, setUrl] = useState(getUpdateUrl)
   const [auto, setAuto] = useState(getAutoCheck)
@@ -47,26 +49,37 @@ function UpdatePanel() {
   }, [])
 
   const check = async () => {
-    setUpdateUrl(url)
+    setBusy(true)
     setPhase({ k: 'checking' })
     try {
       const info = await checkForUpdate(url)
+      setUpdateUrl(url)
+      setUrl(getUpdateUrl())
+      useEditor.setState({ updateFound: info })
       setPhase(info ? { k: 'available', info } : { k: 'none' })
     } catch (e) {
       setPhase({ k: 'error', msg: String(e) })
+    } finally {
+      setBusy(false)
     }
   }
 
   const install = async (info: UpdateInfo) => {
+    setBusy(true)
     setPhase({ k: 'downloading', info, p: 0, bytes: 0 })
     try {
       // проверка выполняется заново: найденное при старте обновление могло устареть
-      if (!(await checkForUpdate(url))) return setPhase({ k: 'none' })
-      await installUpdate((p, bytes) => setPhase({ k: 'downloading', info, p, bytes }))
-      useEditor.setState({ updateFound: null })
+      const current = await checkForUpdate(url)
+      useEditor.setState({ updateFound: current })
+      if (!current) return setPhase({ k: 'none' })
+      if (current.version !== info.version) return setPhase({ k: 'available', info: current })
+      await installUpdate(info.version, url, (p, bytes) => setPhase({ k: 'downloading', info, p, bytes }))
+      useEditor.setState({ updateFound: null, updateInstalled: info })
       setPhase({ k: 'ready', info })
     } catch (e) {
       setPhase({ k: 'error', msg: String(e) })
+    } finally {
+      setBusy(false)
     }
   }
 
@@ -97,7 +110,7 @@ function UpdatePanel() {
         {(phase.k === 'available' || phase.k === 'downloading' || phase.k === 'ready') && (
           <div className="space-y-2">
             <div className="flex items-center gap-2 font-medium">
-              <Download className="size-4 text-primary" /> Доступна версия {phase.info.version}
+              <Download className="size-4 text-primary" /> {phase.k === 'ready' ? 'Установлена версия' : 'Доступна версия'} {phase.info.version}
             </div>
             {phase.info.notes && <p className="whitespace-pre-wrap text-muted-foreground">{phase.info.notes}</p>}
             {phase.k === 'downloading' && (
@@ -124,7 +137,8 @@ function UpdatePanel() {
         <div className="mt-2 space-y-2">
           <label className="block space-y-1">
             <span className="text-muted-foreground">Адрес манифеста (latest.json)</span>
-            <Input value={url} onChange={(e) => setUrl(e.target.value)} className="h-8 font-mono text-[11px]" />
+            <Input value={url} disabled={phase.k === 'checking' || phase.k === 'downloading' || phase.k === 'ready'}
+              onChange={(e) => { setUrl(e.target.value); setPhase({ k: 'idle' }) }} className="h-8 font-mono text-[11px]" />
           </label>
           <label className="flex items-center gap-2">
             <input

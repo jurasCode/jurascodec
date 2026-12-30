@@ -33,7 +33,7 @@ export function removeRecent(path: string) {
   setSetting('recents', getRecents().filter((x) => x.path !== path))
 }
 
-const baseName = (p: string) => (p.split('/').pop() ?? p).replace(new RegExp(`\\.${PROJECT_EXT}$`), '')
+const baseName = (p: string) => (p.split('/').pop() ?? p).replace(new RegExp(`\\.${PROJECT_EXT}$`, 'i'), '')
 
 // ---------------------------------------------------------------- сохранение
 
@@ -59,26 +59,32 @@ async function writeProject(sessionId: number, saveAs: boolean, opts: { auto?: b
     const initial = useEditor.getState()
     if (initial.sessionId !== sessionId) return false
     let path = initial.projectPath
+    let newName: string | undefined
     if (!path || saveAs) {
       const picked = await save({
         defaultPath: `${initial.project.name || 'Проект'}.${PROJECT_EXT}`,
         filters: [{ name: 'Проект JurasCodec', extensions: [PROJECT_EXT] }],
       })
       if (!picked || useEditor.getState().sessionId !== sessionId) return false
-      path = picked.endsWith(`.${PROJECT_EXT}`) ? picked : `${picked}.${PROJECT_EXT}`
-      const name = baseName(path)
-      useEditor.setState((s) => ({ project: { ...s.project, name } }))
+      path = picked.toLowerCase().endsWith(`.${PROJECT_EXT}`) ? picked : `${picked}.${PROJECT_EXT}`
+      newName = baseName(path)
     }
     const saved = useEditor.getState()
     const file = serialize(version)
+    if (newName) file.project = { ...file.project, name: newName }
     await invoke('rotate_backups', { path, keep: BACKUPS_KEEP })
     await invoke('save_file', new TextEncoder().encode(JSON.stringify(file, null, 2)), {
       headers: { 'x-path': encodeURIComponent(path) },
     })
     // «чистым» считается именно то состояние, что записано (правки во время записи остаются несохранёнными)
     if (useEditor.getState().sessionId !== sessionId) return false
-    useEditor.setState({ projectPath: path, lastAction: opts.auto ? 'Автосохранение' : 'Проект сохранён' })
-    markClean(saved)
+    const current = useEditor.getState()
+    useEditor.setState({
+      projectPath: path,
+      project: current.project === saved.project ? file.project : current.project,
+      lastAction: opts.auto ? 'Автосохранение' : 'Проект сохранён',
+    })
+    markClean({ ...saved, project: file.project })
     addRecent(path, file)
     if (opts.auto) toast('Проект автосохранён', { description: path, duration: 2000 })
     else toast.success('Проект сохранён', { description: path })
@@ -157,21 +163,51 @@ export async function loadAutosave() {
 /** Автосохранение несохранённой работы в файл программы (на случай сбоя). */
 export function startAutosave() {
   let timer = 0
-  useEditor.subscribe((s, prev) => {
-    if (s.masterLevel === prev.masterLevel && s.masterMute === prev.masterMute && s.doc === prev.doc && s.project === prev.project && s.notes === prev.notes && s.media === prev.media) return
-    if (s.startOpen) return
+  let due:number|undefined
+  let writing = Promise.resolve()
+  let notified = false
+  const unsubscribe = useEditor.subscribe((s, prev) => {
+    if (s.sessionId !== prev.sessionId || s.startOpen || !useEditor.getState().dirty) {
+      clearTimeout(timer)
+      due=undefined
+      return
+    }
+    // Загрузка волны, кадров и прокси не должна постоянно отодвигать запись черновика.
+    if (s.autoCrossfade===prev.autoCrossfade && s.masterLevel === prev.masterLevel && s.masterMute === prev.masterMute && s.doc === prev.doc && s.project === prev.project &&
+        s.notes === prev.notes && (s.media === prev.media || (s.media.length === prev.media.length &&
+          s.media.every((m, i) => m.id === prev.media[i].id && m.path === prev.media[i].path && m.status === prev.media[i].status)))) return
+    // Быстрые непрерывные правки не могут откладывать черновик бесконечно.
+    due??=Date.now()+30_000
     clearTimeout(timer)
-    timer = window.setTimeout(() => {
-      autosaveText = JSON.stringify({ ...serialize(), path: useEditor.getState().projectPath })
-      void writeAppFile(AUTOSAVE_FILE, autosaveText).catch(() => {})
-    }, 1500)
+    const snapshot=()=>{
+      due=undefined
+      const current = useEditor.getState()
+      if (current.sessionId !== s.sessionId || !current.dirty) return
+      if(current.gestureStart){timer=window.setTimeout(snapshot,500);return}
+      writing = writing.then(async () => {
+        const latest=useEditor.getState()
+        if(latest.sessionId!==s.sessionId||!latest.dirty||latest.gestureStart)return
+        const text = JSON.stringify({ ...serialize(), path: latest.projectPath })
+        await writeAppFile(AUTOSAVE_FILE, text)
+        autosaveText = text
+        notified = false
+      }).catch((error) => {
+        if (!notified) toast.error('Не удалось записать копию для восстановления', { description: String(error) })
+        notified = true
+      })
+    }
+    timer=window.setTimeout(snapshot,Math.max(0,Math.min(1500,due-Date.now())))
   })
+  return () => {
+    clearTimeout(timer)
+    unsubscribe()
+  }
 }
 
 export function autosaveInfo(): { name: string; modified: string; events: number } | null {
   try {
     const f = JSON.parse(autosaveText ?? 'null') as ProjectFile | null
-    if (!f || (!f.doc.events.length && !f.media.length)) return null
+    if (!f || (!f.doc.events.length && !f.media.length && !f.notes?.trim() && !f.doc.markers?.length && !f.doc.regions?.length && !f.doc.shorts?.length)) return null
     return { name: f.project.name, modified: f.modified ?? '', events: f.doc.events.length }
   } catch {
     return null

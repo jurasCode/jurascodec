@@ -1,4 +1,6 @@
+import { useShortcutChanges } from '@/lib/hotkeys'
 import {
+  ArrowUpFromLine, Clapperboard, PanelsTopLeft, SlidersVertical, Palette, Smartphone,
   ClipboardPaste,
   Copy,
   FilePlus2,
@@ -16,12 +18,20 @@ import {
   WrapText,
 } from 'lucide-react'
 import { ToolBtn, ToolSep } from '@/components/ToolBtn'
-import { commandById } from '@/lib/hotkeys'
+import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger } from './ui/dropdown-menu'
+import { commandById, shortcutOf } from '@/lib/hotkeys'
 import { useEditor } from '@/store/editor'
 
+const modes=[
+  {id:'win.media',label:'Монтаж',icon:Clapperboard},
+  {id:'win.mixer',label:'Микшер',icon:SlidersVertical},
+  {id:'win.color',label:'Цвет',icon:Palette},
+  {id:'win.shorts',label:'Shorts',icon:Smartphone},
+]
 const run = (id: string) => () => commandById(id).run()
 
-export function MainToolbar() {
+export function MainToolbar({profiles}:{profiles:import('@/lib/workspace').SavedWorkspace[]}) {
+  useShortcutChanges()
   const canUndo = useEditor((s) => s.past.length > 0)
   const canRedo = useEditor((s) => s.future.length > 0)
   const hasSel = useEditor((s) => s.selectedIds.length > 0)
@@ -29,10 +39,12 @@ export function MainToolbar() {
   const snap = useEditor((s) => s.snap)
   const ripple = useEditor((s) => s.autoRipple)
   const name = useEditor((s) => s.project.name)
+  const dirty = useEditor(s=>s.dirty)
+  const mixer = useEditor(s=>s.dockTab==='mixer')
   const last = useEditor((s) => s.lastAction)
 
   return (
-    <div className="flex h-8 shrink-0 items-center gap-0.5 border-b bg-card px-1.5">
+    <div className="jc-topbar jc-strip flex h-10 shrink-0 items-center gap-0.5 border-b px-2">
       <ToolBtn tip="Новый проект" cmd="project.new" onClick={run('project.new')}>
         <FilePlus2 />
       </ToolBtn>
@@ -82,10 +94,31 @@ export function MainToolbar() {
       <ToolBtn tip="Горячие клавиши" cmd="help.shortcuts" onClick={run('help.shortcuts')}>
         <Keyboard />
       </ToolBtn>
-      <div className="ml-auto flex items-center gap-3 truncate pr-1 text-[11px] text-muted-foreground">
-        {last && <span className="truncate">{last}</span>}
-        <span className="font-medium text-foreground/80">{name}</span>
+      <div className="mx-3 flex min-w-0 flex-1 items-center justify-center gap-2 text-[12px]" title={name+(last?' · '+last:'')}>
+        {dirty && <span className="size-1.5 shrink-0 rounded-full bg-[#f6bb62]" title="Есть несохранённые изменения"/>}
+        <span className="truncate font-medium text-slate-200">{name}</span>
       </div>
+      <nav className="jc-modes" aria-label="Рабочие панели">
+        {modes.map(({id,icon:Icon,label})=><button key={id} type="button" onClick={run(id)} title={label+'  '+shortcutOf(id)} aria-label={label} aria-pressed={id===(mixer?'win.mixer':'win.media')}><Icon size={14}/><span>{label}</span></button>)}
+      </nav>
+      <DropdownMenu>
+        <DropdownMenuTrigger asChild><button type="button" title="Расположение панелей" aria-label="Расположение панелей" className="mx-1 grid size-7 shrink-0 place-items-center rounded text-slate-300 hover:bg-white/10"><PanelsTopLeft size={15}/></button></DropdownMenuTrigger>
+        <DropdownMenuContent align="end" className="w-60">
+          {['default','monitor','timeline','mix','save','restore','manage'].map(id=>{
+            const cmd=commandById('layout.'+id)
+            return <div key={id}>
+              {id==='save'&&<DropdownMenuSeparator/>}
+              <DropdownMenuItem className="text-xs" onSelect={()=>cmd.run()}>{cmd.label}<span className="ml-auto text-[11px] text-muted-foreground">{shortcutOf(cmd.id)}</span></DropdownMenuItem>
+            </div>
+          })}
+          {!!profiles.length&&<DropdownMenuSeparator/>}
+          {profiles.map(item=><DropdownMenuItem key={item.slot} className="text-xs" onSelect={run('layout.slot'+item.slot)}>
+            <span className="min-w-0 flex-1 truncate">{item.slot} · {item.name}</span>
+            <span className="text-[11px] text-muted-foreground">{shortcutOf('layout.slot'+item.slot)}</span>
+          </DropdownMenuItem>)}
+        </DropdownMenuContent>
+      </DropdownMenu>
+      <button className="jc-export" type="button" title={'Рендер как…  '+shortcutOf('project.render')} onClick={run('project.render')}><ArrowUpFromLine size={14} strokeWidth={2.25}/>Экспорт</button>
     </div>
   )
 }

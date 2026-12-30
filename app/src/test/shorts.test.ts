@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { focusFor, newShort, pickFragments, shortDoc, shortLength, smoothPath, subGen, subItems, wordTimes } from '@/lib/shorts'
+import { shortToSource, sourceToShort, focusFor, newShort, pickFragments, shortDoc, shortLength, smoothPath, subGen, subItems, wordTimes } from '@/lib/shorts'
 import { karaokeAt } from '@/lib/titles'
 
 describe('Студия Shorts', () => {
@@ -185,4 +185,21 @@ it('размытие и стоп-кадр не дублируют звук вн�
   const short = { ...newShort(0, 10, 1), mode: 'blur' as const, banner: { at: 4, dur: 2, freeze: true, title: 'A', subtitle: '', cta: '', paid: false } }
   const audio = flatDoc(shortDoc(base, short, 1920, 1080)).events.filter((e) => e.kind === 'audio')
   expect(audio.map((e) => [e.start, e.length, e.offset])).toEqual([[0, 4, 0], [6, 6, 4]])
+})
+
+
+describe('Часы готового ролика',()=>{
+  it('останавливает только исходный таймкод и возвращается к оригиналу после рекламы',()=>{
+    const c={...newShort(10,18,1),banner:{at:3,dur:2,freeze:true,paid:false,title:'',subtitle:'',cta:''}}
+    expect([0,2,3,4,5,6,9,10].map(t=>shortToSource(c,t))).toEqual([10,12,13,13,13,14,17,18])
+    expect([9,10,12,13,14,18,19].map(t=>sourceToShort(c,t))).toEqual([0,0,2,3,6,10,10])
+  })
+  it('начало и конец ролика не теряют длительность при сдвиге баннера к границе',()=>{
+    for(const at of [0,5]){
+      const c={...newShort(4,9,1),banner:{at,dur:1,freeze:true,paid:false,title:'',subtitle:'',cta:''}}
+      expect(shortToSource(c,at+.5)).toBe(4+at)
+      expect(shortToSource(c,6)).toBe(9)
+      expect(sourceToShort(c,4)).toBe(0)
+    }
+  })
 })

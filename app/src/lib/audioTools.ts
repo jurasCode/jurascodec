@@ -31,7 +31,12 @@ export async function analyzeLoudness() {
           ? {
               label: 'Привести к −14',
               onClick: () => {
-                const g = Math.min(4, useEditor.getState().masterLevel * Math.pow(10, delta / 20))
+                const current = useEditor.getState()
+                if (current.sessionId !== s.sessionId || current.doc !== s.doc || current.masterLevel !== s.masterLevel || current.masterMute !== s.masterMute) {
+                  toast.info('Микс изменился. Измерьте громкость ещё раз.')
+                  return
+                }
+                const g = Math.min(4, s.masterLevel * Math.pow(10, delta / 20))
                 useEditor.setState({ masterLevel: g })
                 toast.success(`Мастер: ${(20 * Math.log10(g)).toFixed(1)} дБ`)
               },
@@ -69,6 +74,8 @@ export async function normalizeSelected() {
     if (peak > 1e-4) levels.set(e.id, Math.min(8, Math.pow(10, -1 / 20) / peak))
   }
   if (!levels.size) return toast.info('В выделенных событиях нет звука')
+  const current = useEditor.getState()
+  if (s.sessionId !== current.sessionId || evs.some((e) => !current.doc.events.includes(e))) return toast.info('Клипы изменились во время анализа. Повторите нормализацию.')
   updateEvents([...levels.keys()], (e) => ({ ...e, level: levels.get(e.id)! }), 'Нормализация')
   toast.success(`Нормализовано: ${levels.size} соб. (пик −1 dBFS)`)
 }

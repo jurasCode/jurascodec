@@ -1,0 +1,840 @@
+{
+  "base": "v1.0.1 (ec2691b)",
+  "tested": "2026-12-18",
+  "platform": "macOS 27.2.1 arm64",
+  "before": {
+    "passed": 96,
+    "failed": 42,
+    "total": 138
+  },
+  "after": {
+    "passed": 146,
+    "failed": 0,
+    "total": 146
+  },
+  "reports": [
+    {
+      "id": "01",
+      "file": "timelineIntegrity.test.ts",
+      "name": "согласованность выделения, риппла и истории удаление дорожки снимает выделение её событий и самой дорожки",
+      "status": "passed",
+      "before": "failed"
+    },
+    {
+      "id": "02",
+      "file": "timelineIntegrity.test.ts",
+      "name": "согласованность выделения, риппла и истории после обрезки выделены только оставшиеся клипы",
+      "status": "passed",
+      "before": "failed"
+    },
+    {
+      "id": "03",
+      "file": "timelineIntegrity.test.ts",
+      "name": "согласованность выделения, риппла и истории вставка после удаления исходной дорожки сохраняет клип и действительное выделение",
+      "status": "passed",
+      "before": "failed"
+    },
+    {
+      "id": "04",
+      "file": "timelineIntegrity.test.ts",
+      "name": "согласованность выделения, риппла и истории сдвиг группы к нулю не меняет интервал между клипами",
+      "status": "passed",
+      "before": "failed"
+    },
+    {
+      "id": "05",
+      "file": "timelineIntegrity.test.ts",
+      "name": "согласованность выделения, риппла и истории автосдвиг не считает пересечение двух удалённых клипов дважды",
+      "status": "passed",
+      "before": "failed"
+    },
+    {
+      "id": "06",
+      "file": "timelineIntegrity.test.ts",
+      "name": "согласованность выделения, риппла и истории вырезка времени сдвигает регионы и сохраняет порядок точек огибающей",
+      "status": "passed",
+      "before": "failed"
+    },
+    {
+      "id": "07",
+      "file": "timelineIntegrity.test.ts",
+      "name": "согласованность выделения, риппла и истории команда риппла всех дорожек переносит регионы вместе с маркерами",
+      "status": "passed",
+      "before": "failed"
+    },
+    {
+      "id": "08",
+      "file": "timelineIntegrity.test.ts",
+      "name": "вложенный монтаж сворачивание не применяет уровень и движение родительской дорожки дважды",
+      "status": "passed",
+      "before": "failed"
+    },
+    {
+      "id": "09",
+      "file": "timelineIntegrity.test.ts",
+      "name": "вложенный монтаж Solo родительской дорожки не скрывает её вложенный клип",
+      "status": "passed",
+      "before": "failed"
+    },
+    {
+      "id": "10",
+      "file": "timelineIntegrity.test.ts",
+      "name": "вложенный монтаж вложенная сцена сохраняет маркеры, регионы и Shorts в файле и при выходе",
+      "status": "passed",
+      "before": "failed"
+    },
+    {
+      "id": "11",
+      "file": "timelineIntegrity.test.ts",
+      "name": "вложенный монтаж изменение микшерной шины во вложенной сцене переживает выход и отменяется одним шагом",
+      "status": "passed",
+      "before": "failed"
+    },
+    {
+      "id": "12",
+      "file": "timelineIntegrity.test.ts",
+      "name": "вложенный монтаж переход внутрь ускоренной сцены переносит курсор по времени источника и останавливает плеер",
+      "status": "passed",
+      "before": "failed"
+    },
+    {
+      "id": "13",
+      "file": "timelineIntegrity.test.ts",
+      "name": "вложенный монтаж время ключей внутреннего эффекта меняется вместе со скоростью сцены",
+      "status": "passed",
+      "before": "failed"
+    },
+    {
+      "id": "14",
+      "file": "timelineIntegrity.test.ts",
+      "name": "вложенный монтаж сворачивание и разворачивание сохраняют связь сгруппированных событий",
+      "status": "passed",
+      "before": "failed"
+    },
+    {
+      "id": "15",
+      "file": "mediaIntegrity.test.ts",
+      "name": "источники и экспорт отмена правок вложенного монтажа возвращает удалённый источник",
+      "status": "passed",
+      "before": "failed"
+    },
+    {
+      "id": "16",
+      "file": "mediaIntegrity.test.ts",
+      "name": "источники и экспорт файл, используемый в монтаже, нельзя случайно убрать из медиатеки",
+      "status": "passed",
+      "before": "failed"
+    },
+    {
+      "id": "17",
+      "file": "mediaIntegrity.test.ts",
+      "name": "источники и экспорт ссылка на исходник внутри сцены также защищена",
+      "status": "passed",
+      "before": "failed"
+    },
+    {
+      "id": "18",
+      "file": "mediaIntegrity.test.ts",
+      "name": "источники и экспорт удаление клипа и файла можно отменить и повторить по шагам",
+      "status": "passed",
+      "before": "failed"
+    },
+    {
+      "id": "19",
+      "file": "mediaIntegrity.test.ts",
+      "name": "источники и экспорт MP4 останавливается до кодирования при отсутствующем источнике",
+      "status": "passed",
+      "before": "failed"
+    },
+    {
+      "id": "20",
+      "file": "mediaIntegrity.test.ts",
+      "name": "источники и экспорт WebM останавливается до кодирования при отсутствующем источнике",
+      "status": "passed",
+      "before": "failed"
+    },
+    {
+      "id": "21",
+      "file": "mediaIntegrity.test.ts",
+      "name": "источники и экспорт экспорт WAV не подменяет необработанный офлайн-клип тишиной",
+      "status": "passed",
+      "before": "failed"
+    },
+    {
+      "id": "22",
+      "file": "mediaIntegrity.test.ts",
+      "name": "фоновая работа запоздавшая расшифровка не попадает в другой проект",
+      "status": "passed",
+      "before": "failed"
+    },
+    {
+      "id": "23",
+      "file": "mediaIntegrity.test.ts",
+      "name": "фоновая работа автосубтитры не выходят за конец исходного клипа",
+      "status": "passed",
+      "before": "failed"
+    },
+    {
+      "id": "24",
+      "file": "mediaIntegrity.test.ts",
+      "name": "фоновая работа старая прокси-копия не прикрепляется к заменённому файлу",
+      "status": "passed",
+      "before": "failed"
+    },
+    {
+      "id": "25",
+      "file": "projectFile.test.ts",
+      "name": "запись проектов и рендера ошибка «Сохранить как» не переименовывает открытый проект",
+      "status": "passed",
+      "before": "failed"
+    },
+    {
+      "id": "26",
+      "file": "projectFile.test.ts",
+      "name": "запись проектов и рендера черновик с заметками без клипов доступен для восстановления",
+      "status": "passed",
+      "before": "failed"
+    },
+    {
+      "id": "27",
+      "file": "projectFile.test.ts",
+      "name": "запись проектов и рендера второе действие при открытом вопросе о сохранении отменяется, первый ответ сохраняется",
+      "status": "passed",
+      "before": "failed"
+    },
+    {
+      "id": "28",
+      "file": "projectFile.test.ts",
+      "name": "запись проектов и рендера таймер старого проекта не перезаписывает черновик чистым новым проектом",
+      "status": "passed",
+      "before": "failed"
+    },
+    {
+      "id": "29",
+      "file": "studio.test.ts",
+      "name": "обработка и экспорт роликов пакет не затирает ни предыдущую выгрузку, ни одноимённый ролик",
+      "status": "passed",
+      "before": "failed"
+    },
+    {
+      "id": "30",
+      "file": "studio.test.ts",
+      "name": "обработка и экспорт роликов быстрый повторный запуск не начинает второй экспорт",
+      "status": "passed",
+      "before": "failed"
+    },
+    {
+      "id": "31",
+      "file": "studio.test.ts",
+      "name": "обработка и экспорт роликов смена проекта при выборе папки останавливает пакет",
+      "status": "passed",
+      "before": "failed"
+    },
+    {
+      "id": "32",
+      "file": "studio.test.ts",
+      "name": "обработка и экспорт роликов отмена распознавания не добавляет поздно пришедшие субтитры",
+      "status": "passed",
+      "before": "failed"
+    },
+    {
+      "id": "33",
+      "file": "studio.test.ts",
+      "name": "обработка и экспорт роликов ошибку распознавания не считают успешной обработкой",
+      "status": "passed",
+      "before": "failed"
+    },
+    {
+      "id": "34",
+      "file": "studio.test.ts",
+      "name": "обработка и экспорт роликов поиск лица пропускает приглушённый клип",
+      "status": "passed",
+      "before": "failed"
+    },
+    {
+      "id": "35",
+      "file": "studio.test.ts",
+      "name": "обработка и экспорт роликов путь проекта защищён также при другом регистре и разложенных символах",
+      "status": "passed",
+      "before": "failed"
+    },
+    {
+      "id": "36",
+      "file": "exchangeIntegrity.test.ts",
+      "name": "обмен субтитрами сохраняет границы строк с одиночным CR",
+      "status": "passed",
+      "before": "failed"
+    },
+    {
+      "id": "37",
+      "file": "exchangeIntegrity.test.ts",
+      "name": "обмен субтитрами отбрасывает некорректное время",
+      "status": "passed",
+      "before": "failed"
+    },
+    {
+      "id": "38",
+      "file": "exchangeIntegrity.test.ts",
+      "name": "обмен субтитрами сохраняет знаки сравнения внутри текста",
+      "status": "passed",
+      "before": "failed"
+    },
+    {
+      "id": "39",
+      "file": "exchangeIntegrity.test.ts",
+      "name": "обмен субтитрами учитывает титры во вложенном монтаже",
+      "status": "passed",
+      "before": "failed"
+    },
+    {
+      "id": "40",
+      "file": "exchangeIntegrity.test.ts",
+      "name": "обмен субтитрами исключает отключённую дорожку",
+      "status": "passed",
+      "before": "failed"
+    },
+    {
+      "id": "41",
+      "file": "updates.test.ts",
+      "name": "пустой адрес при ручной проверке использует стандартный канал",
+      "status": "passed",
+      "before": "failed"
+    },
+    {
+      "id": "42",
+      "file": "updates.test.ts",
+      "name": "проверяет именно тот адрес, который будет сохранён в настройках",
+      "status": "passed",
+      "before": "failed"
+    }
+  ],
+  "control": [
+    {
+      "file": "renderGuard.test.ts",
+      "name": "границы экспорта и восстановление потерю диска после успешного импорта обнаруживает одним запросом для пары аудио и видео",
+      "status": "passed"
+    },
+    {
+      "file": "renderGuard.test.ts",
+      "name": "границы экспорта и восстановление пустой файл и неверные границы не попадают в кодировщик",
+      "status": "passed"
+    },
+    {
+      "file": "renderGuard.test.ts",
+      "name": "границы экспорта и восстановление отключённый клип или материал вне диапазона не мешают экспорту",
+      "status": "passed"
+    },
+    {
+      "file": "renderGuard.test.ts",
+      "name": "границы экспорта и восстановление Solo для видео не отключает звук, mute на шине исключает его",
+      "status": "passed"
+    },
+    {
+      "file": "renderGuard.test.ts",
+      "name": "границы экспорта и восстановление явное удаление офлайн-медиа из сцены и баннера можно отменить",
+      "status": "passed"
+    },
+    {
+      "file": "renderGuard.test.ts",
+      "name": "границы экспорта и восстановление при добавлении исходника в процессе рендера он остаётся защищён",
+      "status": "passed"
+    },
+    {
+      "file": "renderGuard.test.ts",
+      "name": "границы экспорта и восстановление пакет учитывает регистр, диакритику и готовые суффиксы",
+      "status": "passed"
+    },
+    {
+      "file": "renderGuard.test.ts",
+      "name": "границы экспорта и восстановление установка передаёт показанные версию и канал, при ошибке снимается подписка",
+      "status": "passed"
+    }
+  ],
+  "existing": [
+    {
+      "file": "automation.test.ts",
+      "name": "Pan/Crop: ключи по группам каждый параметр интерполируется по своим ключам",
+      "status": "passed"
+    },
+    {
+      "file": "automation.test.ts",
+      "name": "Pan/Crop: ключи по группам старые ключи со всеми полями работают как раньше",
+      "status": "passed"
+    },
+    {
+      "file": "automation.test.ts",
+      "name": "Pan/Crop: ключи по группам маска: фигура ступенчато, геометрия плавно",
+      "status": "passed"
+    },
+    {
+      "file": "automation.test.ts",
+      "name": "Pan/Crop: ключи по группам добавление, удаление и перенос ключа группы",
+      "status": "passed"
+    },
+    {
+      "file": "curves.test.ts",
+      "name": "кривые прямая кривая не меняет цвет",
+      "status": "passed"
+    },
+    {
+      "file": "curves.test.ts",
+      "name": "кривые S-кривая монотонна и проходит через точки",
+      "status": "passed"
+    },
+    {
+      "file": "curves.test.ts",
+      "name": "3D LUT разбор и трилинейная интерполяция",
+      "status": "passed"
+    },
+    {
+      "file": "curves.test.ts",
+      "name": "3D LUT битый файл — понятная ошибка",
+      "status": "passed"
+    },
+    {
+      "file": "curves.test.ts",
+      "name": "цветовые колёса нейтральные колёса не меняют цвет",
+      "status": "passed"
+    },
+    {
+      "file": "curves.test.ts",
+      "name": "цветовые колёса света к красному поднимают красный и опускают синий",
+      "status": "passed"
+    },
+    {
+      "file": "curves.test.ts",
+      "name": "анимация титров появление и исчезновение",
+      "status": "passed"
+    },
+    {
+      "file": "editor.test.ts",
+      "name": "монтаж разрезание в позиции курсора и отмена/повтор",
+      "status": "passed"
+    },
+    {
+      "file": "editor.test.ts",
+      "name": "монтаж разрезание учитывает скорость события: смещение исходника = время × скорость",
+      "status": "passed"
+    },
+    {
+      "file": "editor.test.ts",
+      "name": "монтаж удаление с автосдвигом закрывает дыру",
+      "status": "passed"
+    },
+    {
+      "file": "editor.test.ts",
+      "name": "монтаж post-edit ripple (F) после удаления без автосдвига",
+      "status": "passed"
+    },
+    {
+      "file": "editor.test.ts",
+      "name": "монтаж обрезка по выделению времени",
+      "status": "passed"
+    },
+    {
+      "file": "editor.test.ts",
+      "name": "монтаж группировка: удаление выделенного события удаляет всю группу",
+      "status": "passed"
+    },
+    {
+      "file": "editor.test.ts",
+      "name": "монтаж маркеры: вставка и переход",
+      "status": "passed"
+    },
+    {
+      "file": "editor.test.ts",
+      "name": "формат проекта сохранение → загрузка сохраняет дорожки, события, скорость и пути к медиа",
+      "status": "passed"
+    },
+    {
+      "file": "editor.test.ts",
+      "name": "формат проекта открывает проекты версии 1 (без путей, без регионов)",
+      "status": "passed"
+    },
+    {
+      "file": "editor.test.ts",
+      "name": "формат проекта отказывается открывать чужие файлы и проекты из будущих версий",
+      "status": "passed"
+    },
+    {
+      "file": "editor.test.ts",
+      "name": "normalizeDoc дополняет недостающие поля и отбрасывает битые записи",
+      "status": "passed"
+    },
+    {
+      "file": "editor.test.ts",
+      "name": "normalizeDoc без таймлайна — понятная ошибка",
+      "status": "passed"
+    },
+    {
+      "file": "editor.test.ts",
+      "name": "переходы между проектами открытие и создание проекта останавливают транспорт и очищают старое выделение",
+      "status": "passed"
+    },
+    {
+      "file": "editor.test.ts",
+      "name": "переходы между проектами громкость мастера и отключение звука восстанавливаются только у своего проекта",
+      "status": "passed"
+    },
+    {
+      "file": "editor.test.ts",
+      "name": "переходы между проектами битые настройки не заменяют текущую работу",
+      "status": "passed"
+    },
+    {
+      "file": "editor.test.ts",
+      "name": "переходы между проектами отмена вставки не оставляет выделенным несуществующий клип",
+      "status": "passed"
+    },
+    {
+      "file": "editor.test.ts",
+      "name": "обрезка исходника разрезание с кривой скорости и reverse=true не меняет ни одну позицию исходника",
+      "status": "passed"
+    },
+    {
+      "file": "editor.test.ts",
+      "name": "обрезка исходника разрезание с кривой скорости и reverse=false не меняет ни одну позицию исходника",
+      "status": "passed"
+    },
+    {
+      "file": "editor.test.ts",
+      "name": "обрезка исходника обрезка реверса сохраняет правый край исходника и положение ключей",
+      "status": "passed"
+    },
+    {
+      "file": "editor.test.ts",
+      "name": "обрезка исходника после удаления диапазона у левой и правой частей независимые группы видео и звука",
+      "status": "passed"
+    },
+    {
+      "file": "exchange.test.ts",
+      "name": "SRT разбирает время, многострочный текст, теги и BOM",
+      "status": "passed"
+    },
+    {
+      "file": "exchange.test.ts",
+      "name": "SRT сборка и разбор обратно дают то же",
+      "status": "passed"
+    },
+    {
+      "file": "exchange.test.ts",
+      "name": "кривые фейдов все кривые идут от 0 к 1",
+      "status": "passed"
+    },
+    {
+      "file": "fxkeys.test.ts",
+      "name": "ключи эффектов без ключей значение не меняется",
+      "status": "passed"
+    },
+    {
+      "file": "fxkeys.test.ts",
+      "name": "ключи эффектов два ключа — плавный переход, за краями — крайние значения",
+      "status": "passed"
+    },
+    {
+      "file": "fxkeys.test.ts",
+      "name": "ключи эффектов параметры: числа интерполируются, строки — ступенькой",
+      "status": "passed"
+    },
+    {
+      "file": "fxkeys.test.ts",
+      "name": "ключи эффектов удаление последнего ключа оставляет значение под курсором",
+      "status": "passed"
+    },
+    {
+      "file": "grade.test.ts",
+      "name": "цветокоррекция (grade) без настроек — тождественная таблица",
+      "status": "passed"
+    },
+    {
+      "file": "grade.test.ts",
+      "name": "цветокоррекция (grade) насыщенность 0 даёт серый, сила 0 — исходник",
+      "status": "passed"
+    },
+    {
+      "file": "grade.test.ts",
+      "name": "цветокоррекция (grade) S-Log3 и Apple Log: 18 % серого → средний серый на экране",
+      "status": "passed"
+    },
+    {
+      "file": "grade.test.ts",
+      "name": "цветокоррекция (grade) все пресеты дают цвета в пределах 0..1",
+      "status": "passed"
+    },
+    {
+      "file": "loudness.test.ts",
+      "name": "громкость BS.1770 синус 997 Гц 0 dBFS в обоих каналах ≈ 0 LUFS (эталон стандарта для стерео)",
+      "status": "passed"
+    },
+    {
+      "file": "loudness.test.ts",
+      "name": "громкость BS.1770 −20 дБ по амплитуде → на 20 LU тише, тишина отсекается порогом",
+      "status": "passed"
+    },
+    {
+      "file": "loudness.test.ts",
+      "name": "громкость по окнам LoudnessMeter по кускам совпадает с измерением целиком",
+      "status": "passed"
+    },
+    {
+      "file": "loudness.test.ts",
+      "name": "WAV по частям заголовок и PCM 24 бит",
+      "status": "passed"
+    },
+    {
+      "file": "nest.test.ts",
+      "name": "вложенные таймлайны свернуть: одно событие на месте выделения, содержимое разворачивается для плеера",
+      "status": "passed"
+    },
+    {
+      "file": "nest.test.ts",
+      "name": "вложенные таймлайны обрезка вложенного события обрезает содержимое, эффекты события переходят на содержимое",
+      "status": "passed"
+    },
+    {
+      "file": "nest.test.ts",
+      "name": "вложенные таймлайны правка внутри и возврат — один шаг отмены; сохранение видит правку",
+      "status": "passed"
+    },
+    {
+      "file": "nest.test.ts",
+      "name": "вложенные таймлайны развернуть возвращает обычные события на новых дорожках",
+      "status": "passed"
+    },
+    {
+      "file": "nest.test.ts",
+      "name": "мультикамера создание, ракурсы и переключение с разрезом при воспроизведении",
+      "status": "passed"
+    },
+    {
+      "file": "nest.test.ts",
+      "name": "синхронизация по звуку находит сдвиг огибающей",
+      "status": "passed"
+    },
+    {
+      "file": "previewAudio.test.ts",
+      "name": "планирование звука превью один клип имеет один голос при повторной синхронизации, пропуске кадров и обновлении волны",
+      "status": "passed"
+    },
+    {
+      "file": "previewAudio.test.ts",
+      "name": "планирование звука превью запоздавшее декодирование не запускает звук после остановки",
+      "status": "passed"
+    },
+    {
+      "file": "previewAudio.test.ts",
+      "name": "планирование звука превью поздний старт догоняет курсор, при 2× и цикле учитывает границу выделения",
+      "status": "passed"
+    },
+    {
+      "file": "previewAudio.test.ts",
+      "name": "планирование звука превью перемещение, выключение и удаление клипа освобождают прежние источники",
+      "status": "passed"
+    },
+    {
+      "file": "previewAudio.test.ts",
+      "name": "планирование звука превью разные события одного файла микшируются независимо, декодирование общее",
+      "status": "passed"
+    },
+    {
+      "file": "previewAudio.test.ts",
+      "name": "планирование звука превью быстрые перемотки отменяют ожидающее чтение и не запускают устаревшие фрагменты",
+      "status": "passed"
+    },
+    {
+      "file": "projectFile.test.ts",
+      "name": "запись проектов и рендера правки во время записи не помечаются сохранёнными",
+      "status": "passed"
+    },
+    {
+      "file": "projectFile.test.ts",
+      "name": "запись проектов и рендера одновременные сохранения выполняются последовательно вместе с резервными копиями",
+      "status": "passed"
+    },
+    {
+      "file": "projectFile.test.ts",
+      "name": "запись проектов и рендера завершение записи старого проекта не меняет путь и состояние нового",
+      "status": "passed"
+    },
+    {
+      "file": "projectFile.test.ts",
+      "name": "запись проектов и рендера восстановление черновика сохраняет отметку о несохранённых изменениях",
+      "status": "passed"
+    },
+    {
+      "file": "projectFile.test.ts",
+      "name": "запись проектов и рендера поздно прочитанный файл не подменяет вновь созданный проект",
+      "status": "passed"
+    },
+    {
+      "file": "projectFile.test.ts",
+      "name": "запись проектов и рендера отмена записи удаляет только временный файл",
+      "status": "passed"
+    },
+    {
+      "file": "projectFile.test.ts",
+      "name": "запись проектов и рендера экспорт не перезаписывает исходный файл проекта",
+      "status": "passed"
+    },
+    {
+      "file": "shorts.test.ts",
+      "name": "Студия Shorts авто-кадр: дрожание сглаживается, склейка — сразу",
+      "status": "passed"
+    },
+    {
+      "file": "shorts.test.ts",
+      "name": "Студия Shorts фокус по точке в кадре",
+      "status": "passed"
+    },
+    {
+      "file": "shorts.test.ts",
+      "name": "Студия Shorts фрагменты режутся в паузах и не пересекаются",
+      "status": "passed"
+    },
+    {
+      "file": "shorts.test.ts",
+      "name": "Студия Shorts стоп-кадр баннера удлиняет ролик, субтитры сдвигаются",
+      "status": "passed"
+    },
+    {
+      "file": "shorts.test.ts",
+      "name": "Студия Shorts «Крупно по слову» делит фразу на слова",
+      "status": "passed"
+    },
+    {
+      "file": "shorts.test.ts",
+      "name": "Студия Shorts караоке: текущее слово по времени и подскок",
+      "status": "passed"
+    },
+    {
+      "file": "shorts.test.ts",
+      "name": "Студия Shorts распознанные слова держатся, пока текст не правили; после правки — поровну",
+      "status": "passed"
+    },
+    {
+      "file": "shorts.test.ts",
+      "name": "вложенный клип со скоростью стоп-кадр (скорость ≈ 0) держит кадр всю длину события",
+      "status": "passed"
+    },
+    {
+      "file": "shorts.test.ts",
+      "name": "вложенный клип со скоростью Студия Shorts сохраняет вертикальное заполнение 9:16 и авто-кадр на стабилизированном клипе с Pan/Crop",
+      "status": "passed"
+    },
+    {
+      "file": "shorts.test.ts",
+      "name": "вложенный клип со скоростью рекламное видео 9:16 ложится поверх стоп-кадра, а его звук приглушается под диктора",
+      "status": "passed"
+    },
+    {
+      "file": "shorts.test.ts",
+      "name": "размытие и стоп-кадр не дублируют звук внутри вложенного клипа",
+      "status": "passed"
+    },
+    {
+      "file": "speed.test.ts",
+      "name": "скорость и реверс без кривой — обычное время, с реверсом — с конца",
+      "status": "passed"
+    },
+    {
+      "file": "speed.test.ts",
+      "name": "скорость и реверс кривая скорости: интеграл и время исходника",
+      "status": "passed"
+    },
+    {
+      "file": "speed.test.ts",
+      "name": "фразы субтитров разрыв на точке и паузе, перенос длинной фразы на 2 строки",
+      "status": "passed"
+    },
+    {
+      "file": "stabilize.test.ts",
+      "name": "стабилизация сглаживание убирает дрожание, но сохраняет плавное движение",
+      "status": "passed"
+    },
+    {
+      "file": "stabilize.test.ts",
+      "name": "стабилизация ключи компенсируют дрожание и увеличивают кадр",
+      "status": "passed"
+    },
+    {
+      "file": "time.test.ts",
+      "name": "таймкод 29,97 drop-frame пропускает кадры 0 и 1 каждую минуту, кроме десятой",
+      "status": "passed"
+    },
+    {
+      "file": "time.test.ts",
+      "name": "таймкод целые частоты — без пропусков и с двоеточием",
+      "status": "passed"
+    },
+    {
+      "file": "time.test.ts",
+      "name": "таймкод разбор таймкода и секунд",
+      "status": "passed"
+    },
+    {
+      "file": "time.test.ts",
+      "name": "таймкод квантование по кадрам",
+      "status": "passed"
+    },
+    {
+      "file": "time.test.ts",
+      "name": "автоматизация огибающая: линейная интерполяция и крайние значения",
+      "status": "passed"
+    },
+    {
+      "file": "time.test.ts",
+      "name": "автоматизация Pan/Crop: сглаженная интерполяция ключей",
+      "status": "passed"
+    },
+    {
+      "file": "time.test.ts",
+      "name": "обратное преобразование таймкода возвращает исходный кадр при 23.976 к/с",
+      "status": "passed"
+    },
+    {
+      "file": "time.test.ts",
+      "name": "обратное преобразование таймкода возвращает исходный кадр при 25 к/с",
+      "status": "passed"
+    },
+    {
+      "file": "time.test.ts",
+      "name": "обратное преобразование таймкода возвращает исходный кадр при 29.97 к/с",
+      "status": "passed"
+    },
+    {
+      "file": "time.test.ts",
+      "name": "обратное преобразование таймкода возвращает исходный кадр при 30 к/с",
+      "status": "passed"
+    },
+    {
+      "file": "time.test.ts",
+      "name": "обратное преобразование таймкода возвращает исходный кадр при 59.94 к/с",
+      "status": "passed"
+    },
+    {
+      "file": "time.test.ts",
+      "name": "обратное преобразование таймкода принимает минуты и секунды и отклоняет несуществующие номера кадров",
+      "status": "passed"
+    },
+    {
+      "file": "voice.test.ts",
+      "name": "запись голоса без подключения микрофона при отказе в доступе не создаётся пустая дорожка",
+      "status": "passed"
+    },
+    {
+      "file": "voice.test.ts",
+      "name": "запись голоса без подключения микрофона двойное нажатие не запускает два процесса и не вставляет дубль",
+      "status": "passed"
+    },
+    {
+      "file": "voice.test.ts",
+      "name": "запись голоса без подключения микрофона закрытие проекта останавливает микрофон и не добавляет запись в другой проект",
+      "status": "passed"
+    }
+  ],
+  "rust": [
+    "test encoder::tests::batch_export_preserves_a_file_created_during_render ... ok",
+    "test encoder::tests::cancelled_and_incomplete_renders_preserve_previous_file ... ok",
+    "test encoder::tests::proxy_is_only_visible_after_success ... ok"
+  ]
+}

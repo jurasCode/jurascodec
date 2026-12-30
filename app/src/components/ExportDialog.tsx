@@ -8,8 +8,10 @@ import { Input } from '@/components/ui/input'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import { defaultRange, exportJurasCodec, exportProject, PRESETS, supportedPresets, videoBitrate, type ExportPreset, type ExportQuality } from '@/engine/export'
 import { formatTimecode } from '@/lib/time'
+import { batchPaths } from '@/lib/saveFile'
 import { cn } from '@/lib/utils'
-import { projectEnd, useEditor } from '@/store/editor'
+import { importPaths } from '@/engine/media'
+import { addRenderedTrack, projectEnd, useEditor } from '@/store/editor'
 
 const QUALITY_LABEL: Record<ExportQuality, string> = {
   low: 'Низкое',
@@ -19,7 +21,7 @@ const QUALITY_LABEL: Record<ExportQuality, string> = {
 }
 
 const CARDS: Record<ExportPreset, { title: string; sub: string }> = {
-  jurascodec: { title: 'jurasCodec', sub: 'MP4 · лучшее качество и скорость' },
+  jurascodec: { title: 'JurasCodec', sub: 'MP4 · HEVC' },
   h264: { title: 'H.264', sub: 'MP4 · совместимость' },
   hevc: { title: 'HEVC', sub: 'MP4 · под заданный размер' },
   prores: { title: 'ProRes 422', sub: 'MOV · для монтажа' },
@@ -46,7 +48,7 @@ export function ExportDialog() {
   const [busy, setBusy] = useState(false)
   return (
     <Dialog open={open} onOpenChange={(v) => !busy && useEditor.setState({ renderOpen: v })}>
-      <DialogContent className="gap-0 p-0 sm:max-w-[560px]">
+      <DialogContent className="max-h-[94vh] gap-0 overflow-y-auto p-0 sm:max-w-[560px]">
         {/* форма монтируется при каждом открытии и берёт актуальные имя проекта и выделение */}
         <ExportForm busy={busy} setBusy={setBusy} />
       </DialogContent>
@@ -64,6 +66,7 @@ function ExportForm({ busy, setBusy }: { busy: boolean; setBusy: (b: boolean) =>
   const [range, setRange] = useState<'all' | 'sel' | 'regions'>(() => (useEditor.getState().timeSel ? 'sel' : 'all'))
   const regions = useEditor((s) => s.doc.regions)
   const [audio, setAudio] = useState(true)
+  const [toTrack,setToTrack]=useState(()=>useEditor.getState().renderToTrack)
   const [hdr, setHdr] = useState(false)
   const hasHdr = useEditor((s) => s.media.some((m) => m.hdr))
   const hdrOk = preset === 'jurascodec' || preset === 'hevc'
@@ -94,6 +97,12 @@ function ExportForm({ busy, setBusy }: { busy: boolean; setBusy: (b: boolean) =>
   const ext = PRESETS[preset].ext
 
   const run = async () => {
+    if (abort.current) return
+    const initial = useEditor.getState()
+    const checkProject = () => {
+      const next = useEditor.getState()
+      if (next.sessionId !== initial.sessionId || initial.doc !== next.doc) throw new Error('Проект изменился во время экспорта')
+    }
     if (dur <= 0) return toast.error('Нечего рендерить: таймлайн пуст')
     setBusy(true)
     abort.current = new AbortController()
@@ -119,18 +128,17 @@ function ExportForm({ busy, setBusy }: { busy: boolean; setBusy: (b: boolean) =>
         const dir = await open({ directory: true, title: 'Папка для файлов регионов' })
         if (typeof dir !== 'string') return
         const safe = (x: string) => x.replace(/[\\/:*?"<>|]/g, '_').trim()
-        const used = new Set<string>()
+        const names = regionList.map((g, i) => `${safe(name || 'render')} — ${safe(g.label || '') || 'Регион ' + (i + 1)}.${ext}`)
+        const paths = await batchPaths(dir, names, opts.signal)
         let done = 0
         for (const [i, g] of regionList.entries()) {
           if (abort.current.signal.aborted) throw new DOMException('Отменено', 'AbortError')
-          const base = safe(g.label || '') || `Регион ${i + 1}`
-          let label = base
-          for (let n = 2; used.has(label.normalize().toLowerCase()); n++) label = `${base} (${n})`
-          used.add(label.normalize().toLowerCase())
-          const file = `${dir}/${safe(name || 'render')} — ${label}.${ext}`
+          checkProject()
+          const file = paths[i]
           const part = g.end - g.start
           const o = {
             ...opts,
+            exclusive: true,
             range: { start: g.start, end: g.end },
             onProgress: (p: number, frame: number, total: number) => opts.onProgress((done + p * part) / dur, frame, total),
           }
@@ -147,6 +155,7 @@ function ExportForm({ busy, setBusy }: { busy: boolean; setBusy: (b: boolean) =>
       const { save } = await import('@tauri-apps/plugin-dialog')
       const path = await save({ defaultPath: `${name || 'render'}.${ext}`, filters: [{ name: ext.toUpperCase(), extensions: [ext] }] })
       if (!path) return
+      checkProject()
       if (PRESETS[preset].native) {
         const res = await exportJurasCodec(opts, path)
         const secs = (nowMs() - t0) / 1000
@@ -156,11 +165,19 @@ function ExportForm({ busy, setBusy }: { busy: boolean; setBusy: (b: boolean) =>
         const secs = ((nowMs() - t0) / 1000).toFixed(1)
         notifyRendered(`Готово за ${secs} с — ${(bytes / 1048576).toFixed(1)} МБ`, path)
       }
-      useEditor.setState({ renderOpen: false })
+      if(toTrack) {
+        checkProject()
+        const [id]=await importPaths([path])
+        checkProject()
+        if(!id || !addRenderedTrack(id,r.start,r.end-r.start))toast.warning('Видео сохранено, но импорт на дорожку не удался')
+        else if(useEditor.getState().media.find(m=>m.id===id)?.hasAudio)toast.info('Микс на новой дорожке выключен, чтобы звук не дублировался')
+      }
+      useEditor.setState({ renderOpen: false,renderToTrack:false })
     } catch (e) {
       if ((e as Error).name === 'AbortError') toast.info('Рендер отменён')
-      else toast.error(`Ошибка рендера: ${(e as Error).message}`)
+      else toast.error(`Ошибка рендера: ${e instanceof Error ? e.message : String(e)}`)
     } finally {
+      abort.current = null
       setBusy(false)
       setProgress({ p: 0, frame: 0, total: 0, eta: '' })
     }
@@ -169,7 +186,7 @@ function ExportForm({ busy, setBusy }: { busy: boolean; setBusy: (b: boolean) =>
   return (
     <>
         <DialogHeader className="border-b px-5 pt-4 pb-3">
-          <DialogTitle>Рендер как…</DialogTitle>
+          <DialogTitle>{toTrack && range!=='regions'?'Рендер на новую дорожку':'Экспорт видео'}</DialogTitle>
           <DialogDescription className="text-xs">
             Проект {project.width}×{project.height}, {project.fps.toFixed(3).replace('.', ',')} к/с
           </DialogDescription>
@@ -188,15 +205,12 @@ function ExportForm({ busy, setBusy }: { busy: boolean; setBusy: (b: boolean) =>
             <img src="/favicon.png" alt="" className="mt-0.5 size-8 rounded-md" draggable={false} />
             <div className="min-w-0 flex-1">
               <div className="flex items-center gap-2 text-sm font-semibold">
-                jurasCodec
-                <span className="rounded bg-amber-400/15 px-1.5 py-0.5 text-[10px] font-semibold tracking-wide text-amber-300 uppercase">бета</span>
+                JurasCodec
+                <span className="rounded bg-emerald-400/15 px-1.5 py-0.5 text-[10px] font-medium tracking-wide text-emerald-300">HEVC · MP4</span>
                 <Zap className="ml-auto size-3.5 text-amber-400" aria-label="быстро" />
               </div>
               <p className="mt-0.5 text-[11px] leading-snug text-muted-foreground">
-                Новейшая собственная разработка JurasCodec: максимальное качество при наивысшей скорости рендера.
-                Умный рендер — куски без эффектов кодируются прямо из исходника, в разы быстрее и без потерь цвета;
-                адаптивное качество, ключевые кадры на склейках, чистый звук.
-                Файл MP4 открывается везде. Кодек находится в бета-тестировании.
+                Аппаратное кодирование с адаптивным качеством. Для подходящих фрагментов без обработки кадры читаются прямо из исходника.
               </p>
             </div>
           </button>
@@ -306,6 +320,12 @@ function ExportForm({ busy, setBusy }: { busy: boolean; setBusy: (b: boolean) =>
                 </label>
               </Row>
             )}
+            <Row label="Монтаж">
+              <label className="flex items-center gap-2" title="Оригиналы остаются на месте. Дорожка готового микса добавляется с выключенным звуком.">
+                <input type="checkbox" className="accent-primary" checked={range!=='regions'&&toTrack} disabled={busy||range==='regions'} onChange={ev=>setToTrack(ev.target.checked)}/>
+                Добавить результат на новую дорожку
+              </label>
+            </Row>
             <Row label="Звук">
               <label className="flex h-8 items-center gap-2">
                 <input type="checkbox" className="accent-primary" checked={audio} disabled={busy} onChange={(e) => setAudio(e.target.checked)} />

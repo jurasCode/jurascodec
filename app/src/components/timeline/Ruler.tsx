@@ -1,8 +1,9 @@
-import { memo } from 'react'
-import { formatRuler } from '@/lib/time'
-import { useEditor } from '@/store/editor'
-
-import { MARKER_BAR_H, RULER_H, rulerSteps } from "./rulerMath"
+import { memo, useEffect, useRef } from 'react'
+import { formatRuler, formatTimecode } from '@/lib/time'
+import { watchPointer } from '@/lib/pointer'
+import { beginGesture, cancelGesture, endGesture, liveUpdate, q, setCursor, setTimeSel, useEditor } from '@/store/editor'
+import type { Marker, Region } from '@/store/types'
+import { MARKER_BAR_H, TIME_RULER_H, rulerHeight, rulerTicks } from './rulerMath'
 
 interface Props {
   width: number
@@ -12,97 +13,118 @@ interface Props {
   onMarkerBarDown: (e: React.PointerEvent) => void
   onRulerDown: (e: React.PointerEvent) => void
 }
+const get = useEditor.getState
+
+function PlayHead({ pps }: { pps:number }) {
+  const x = useEditor(s => Math.round(s.cursor * pps))
+  return <div className="jc-head" style={{ left:x }} />
+}
 
 export const Ruler = memo(function Ruler({ width, pps, viewLeft, viewRight, onMarkerBarDown, onRulerDown }: Props) {
-  const fps = useEditor((s) => s.project.fps)
-  const markers = useEditor((s) => s.doc.markers)
-  const regions = useEditor((s) => s.doc.regions)
-  const timeSel = useEditor((s) => s.timeSel)
-  const loop = useEditor((s) => s.loop)
-  const cache = useEditor((s) => s.previewCache)
-  const { major, minor } = rulerSteps(pps, fps)
-  const withFrames = major < 1
-
-  const ticks = []
-  const t0 = Math.max(0, Math.floor(viewLeft / pps / minor) * minor)
-  const t1 = viewRight / pps
-  for (let i = 0, t = t0; t <= t1 && i < 2000; i++, t = t0 + i * minor) {
-    const isMajor = Math.abs(t / major - Math.round(t / major)) < 1e-6
-    const x = t * pps
-    ticks.push(
-      <div
-        key={t.toFixed(5)}
-        className={isMajor ? 'absolute bottom-0 h-2.5 w-px bg-foreground/50' : 'absolute bottom-0 h-1 w-px bg-foreground/25'}
-        style={{ left: x }}
-      />,
-    )
-    if (isMajor)
-      ticks.push(
-        <span key={`l${t.toFixed(5)}`} className="absolute top-1 pl-1 text-[10px] text-muted-foreground tabular" style={{ left: x }}>
-          {formatRuler(t, fps, withFrames)}
-        </span>,
-      )
+  const fps = useEditor(s => s.project.fps)
+  const markers = useEditor(s => s.doc.markers)
+  const regions = useEditor(s => s.doc.regions)
+  const timeSel = useEditor(s => s.timeSel)
+  const loop = useEditor(s => s.loop)
+  const cache = useEditor(s => s.previewCache)
+  const pending = useRef<(()=>void)|null>(null)
+  useEffect(() => () => pending.current?.(), [])
+  const height = rulerHeight({ regions })
+  const choose = (item:Marker|Region) => {
+    if ('time' in item) setCursor(item.time)
+    else { setTimeSel(item.start,item.end); setCursor(item.start,{ keepSel:true }) }
   }
-
-  return (
-    <div className="relative shrink-0 bg-[oklch(0.215_0.005_265)]" style={{ width, height: RULER_H }}>
-      {cache && (
-        <div
-          className="pointer-events-none absolute bottom-0 h-[3px]"
-          title="Кэш превью"
-          style={{ left: cache.start * pps, width: Math.max(1, (cache.target - cache.start) * pps) }}
-        >
-          <div className="absolute inset-0 bg-emerald-400/20" />
-          <div className="absolute inset-y-0 left-0 bg-emerald-400" style={{ width: Math.max(1, (cache.end - cache.start) * pps) }} />
-        </div>
-      )}
-      {/* полоса маркеров и регионов; перетаскивание по ней задаёт цикл */}
-      <div
-        className="absolute inset-x-0 top-0 cursor-default border-b border-black/40 bg-[oklch(0.25_0.006_265)]"
-        style={{ height: MARKER_BAR_H }}
-        onPointerDown={onMarkerBarDown}
-      >
-        {timeSel && (
-          <div
-            className={loop ? 'absolute inset-y-0 bg-amber-400/70' : 'absolute inset-y-0 bg-foreground/25'}
-            style={{ left: timeSel.start * pps, width: (timeSel.end - timeSel.start) * pps }}
-          />
-        )}
-        {regions.map((r, i) => (
-          <div key={r.id} className="pointer-events-none absolute inset-y-0" style={{ left: r.start * pps, width: (r.end - r.start) * pps }}>
-            <div className="absolute inset-y-0 left-0 w-px" style={{ background: r.color ?? '#34d399' }} />
-            <div className="absolute inset-y-0 right-0 w-px" style={{ background: r.color ?? '#34d399' }} />
-            <span
-              className="pointer-events-auto absolute top-0.5 left-0 cursor-pointer truncate rounded-r-sm px-1 text-[9px] leading-3 font-bold text-black"
-              style={{ background: r.color ?? '#10b981', maxWidth: Math.max(14, (r.end - r.start) * pps) }}
-              title="Двойной щелчок — имя и цвет"
-              onPointerDown={(ev) => ev.stopPropagation()}
-              onDoubleClick={() => useEditor.setState({ markerEdit: { kind: 'region', id: r.id } })}
-            >
-              {i + 1}
-              {r.label && ` ${r.label}`}
-            </span>
-          </div>
-        ))}
-        {markers.map((m, i) => (
-          <div key={m.id} className="pointer-events-none absolute inset-y-0" style={{ left: m.time * pps }}>
-            <div className="absolute inset-y-0 w-px" style={{ background: m.color ?? '#fb923c' }} />
-            <span
-              className="pointer-events-auto absolute top-0.5 left-0 cursor-pointer rounded-r-sm px-1 text-[9px] leading-3 font-bold whitespace-nowrap text-black"
-              style={{ background: m.color ?? '#fb923c' }}
-              title="Двойной щелчок — имя и цвет"
-              onPointerDown={(ev) => ev.stopPropagation()}
-              onDoubleClick={() => useEditor.setState({ markerEdit: { kind: 'marker', id: m.id } })}
-            >
-              {i + 1}
-              {m.label && ` ${m.label}`}
-            </span>
-          </div>
-        ))}
-      </div>
-      <div className="absolute inset-x-0 bottom-0 cursor-col-resize" style={{ top: MARKER_BAR_H }} onPointerDown={onRulerDown}>
-        {ticks}
-      </div>
+  const edit = (item:Marker|Region) => useEditor.setState({markerEdit:{kind:'time' in item ? 'marker':'region',id:item.id}})
+  const drag = (down:React.PointerEvent, item:Marker|Region, side?:'start'|'end') => {
+    down.stopPropagation()
+    if (down.button !== 0 || get().gestureStart || pending.current) return
+    const { doc } = get()
+    const frame = 1/fps
+    let moving = false
+    beginGesture()
+    pending.current = watchPointer(down,{
+      move(pe) {
+        if (get().gestureStart !== doc || (!moving && Math.abs(pe.clientX-down.clientX)<3)) return
+        moving = true
+        const dt = (pe.clientX-down.clientX)/pps
+        if ('time' in item) {
+          const time = Math.max(0,q(item.time+dt))
+          liveUpdate(() => ({ ...doc, markers:doc.markers.map(m => m.id===item.id ? {...m,time}:m).sort((a,b)=>a.time-b.time) }))
+          return
+        }
+        const start = side==='end' ? item.start : Math.max(0, Math.min(side ? item.end-frame : Infinity, q(item.start+dt)))
+        const end = side==='start' ? item.end : side==='end' ? Math.max(start+frame,q(item.end+dt)) : item.end+(start-item.start)
+        liveUpdate(() => ({ ...doc, regions:doc.regions.map(r => r.id===item.id ? {...r,start,end}:r) }))
+      },
+      end() {
+        pending.current=null
+        if (get().gestureStart !== doc) return
+        endGesture('time' in item ? 'Перемещение маркера' : 'Изменение региона')
+        if (!moving) choose(item)
+      },
+      cancel(){ pending.current=null; cancelGesture(doc) },
+    })
+  }
+  const adjustSelection = (ev:React.PointerEvent, start:boolean) => {
+    if (!timeSel || ev.button !== 0 || pending.current) return
+    ev.stopPropagation()
+    const fixed = start ? timeSel.end : timeSel.start
+    const edge = start ? timeSel.start : timeSel.end
+    const session = get().sessionId
+    pending.current = watchPointer(ev,{
+      move(pe){ if (get().sessionId===session) setTimeSel(fixed,edge+(pe.clientX-ev.clientX)/pps) },
+      end(){pending.current=null},
+      cancel(){ pending.current=null; if (get().sessionId===session) useEditor.setState({timeSel}) },
+    })
+  }
+  const tc = (t:number) => formatTimecode(t,fps)
+  return <div className="jc-ruler" style={{width,height}}>
+    <div className="jc-flag-bar" onPointerDown={onMarkerBarDown} style={{height:MARKER_BAR_H}}>
+      {markers.map((m,i)=>{
+        const x = m.time*pps
+        if (x < viewLeft-240 || x>viewRight+2) return null
+        const distance = (markers[i+1]?.time ?? Infinity)*pps-x
+        return <button key={m.id} data-marker={m.id} className="jc-marker"
+          style={{left:x, maxWidth:Math.min(230,Math.max(14,distance-2)), '--flag':m.color ?? '#ffb165'} as React.CSSProperties}
+          title={(m.label||'Маркер '+(i+1))+' · '+tc(m.time)+'\nПотяните для перемещения · Двойной щелчок для правки'}
+          onPointerDown={ev=>drag(ev,m)} onDoubleClick={()=>edit(m)} onClick={ev=>{if(ev.detail===0)choose(m)}}>
+          <b>{i+1}</b>{m.label && <span className="truncate">{m.label}</span>}
+        </button>
+      })}
     </div>
-  )
+    {!!regions.length && <div className="jc-flag-bar" style={{ height:MARKER_BAR_H }} onPointerDown={onMarkerBarDown}>
+      {regions.map((r,i)=>{
+        const w = Math.max(3,(r.end-r.start)*pps)
+        if(r.end*pps<viewLeft || r.start*pps>viewRight) return null
+        return <button key={r.id} data-region={r.id} className="jc-region"
+          style={{ left:r.start*pps,width:w,'--flag':r.color??'#58dbb1'} as React.CSSProperties}
+          title={(r.label||'Регион '+(i+1))+' · '+tc(r.start)+' – '+tc(r.end)+'\nЩелчок для выделения · Двойной щелчок для правки'}
+          onPointerDown={ev=>drag(ev,r)} onDoubleClick={()=>edit(r)} onClick={ev=>{if(ev.detail===0)choose(r)}}>
+          <span className="truncate">{i+1} {r.label}</span>
+          {w>22 && <><i data-edge="start" onPointerDown={ev=>drag(ev,r,'start')}/><i data-edge="end" onPointerDown={ev=>drag(ev,r,'end')}/></>}
+        </button>
+      })}
+    </div>}
+    <div className="jc-scale" style={{height:TIME_RULER_H}} onPointerDown={onRulerDown}>
+      {timeSel && <div className="jc-selection" data-loop={loop||undefined} style={{ left:timeSel.start*pps, width:(timeSel.end-timeSel.start)*pps }}>
+        <i data-edge="start" title="Начало выделения" onPointerDown={e=>adjustSelection(e,true)}/>
+        <i data-edge="end" title="Конец выделения" onPointerDown={e=>adjustSelection(e,false)}/>
+      </div>}
+      {rulerTicks(viewLeft,viewRight,pps,fps).map(t =>
+        <div key={t.index} className="jc-tick" data-major={t.major||undefined} style={{left:t.x,height:t.major?11:t.middle?8:4}}>
+          {t.major && <span className="font-tc">{formatRuler(t.t,fps,t.withFrames)}</span>}
+        </div>)}
+      {cache && <div className="pointer-events-none absolute bottom-0 h-[3px] bg-emerald-400/20"
+        style={{left:cache.start*pps,width:Math.max(1,(cache.target-cache.start)*pps)}}>
+        <div className="h-full bg-emerald-400" style={{width:Math.max(1,(cache.end-cache.start)*pps)}}/>
+      </div>}
+      <PlayHead pps={pps} />
+    </div>
+  </div>
+})
+
+export const LaneGrid = memo(function LaneGrid({ pps,viewLeft,viewRight }:Pick<Props,'pps'|'viewLeft'|'viewRight'>){
+  const fps = useEditor(s=>s.project.fps)
+  return <div className="jc-lane-grid">{rulerTicks(viewLeft,viewRight,pps,fps).filter(t=>t.major).map(t=>
+    <div key={t.index} className="absolute inset-y-0 w-px bg-white/[.06]" style={{left:t.x}}/>)}</div>
 })

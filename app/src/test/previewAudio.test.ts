@@ -66,6 +66,78 @@ describe('планирование звука превью', () => {
     expect(sources[1].disconnect).toHaveBeenCalledOnce()
   })
 
+  it('после разового сбоя декодера догоняет курсор одним источником',async()=>{
+    decode.mockRejectedValueOnce(new Error('временный сбой чтения'))
+    const {ctx,sync,sources}=audioHarness()
+    await sync(0)
+    expect(sources).toHaveLength(0)
+    ctx.currentTime=.05
+    await sync(.05)
+    expect(decode).toHaveBeenCalledOnce()
+    ctx.currentTime=.2
+    await Promise.all([sync(.2),sync(.2)])
+    expect(decode).toHaveBeenCalledTimes(2)
+    expect(sources).toHaveLength(1)
+    expect(sources[0].start).toHaveBeenCalledWith(.2,expect.closeTo(.2,10))
+    expect(sources[0].stop).toHaveBeenCalledWith(6)
+  })
+
+  it('при постоянном сбое ограничивает число чтений и отменяет их при Stop',async()=>{
+    decode.mockRejectedValue(new Error('нет диска'))
+    const {ctx,sync,sources,player}=audioHarness()
+    for(let i=0;i<80;i++){
+      ctx.currentTime=i/20
+      await sync(ctx.currentTime)
+    }
+    expect(decode).toHaveBeenCalledTimes(3)
+    expect(sources).toHaveLength(0)
+    player.stop()
+    decode.mockResolvedValue(buffer)
+    await sync(4)
+    expect(sources).toHaveLength(1)
+    expect(sources[0].start).toHaveBeenCalledWith(4,4)
+  })
+
+  it('под нагрузкой один длинный клип имеет непрерывные интервалы без второго запуска',async()=>{
+    for(const speed of [0.5,1,1.25,2,4]){
+      const {ctx,sync,sources,player}=audioHarness()
+      const doc=state().doc
+      useEditor.setState({doc:{...doc,events:[{...doc.events[0],length:48}]}})
+      let step=0
+      for(let t=0;t<48;t+=[.017,.041,.08,.134,.223][step++%5]){
+        ctx.currentTime=t/speed
+        if(step%17===0){
+          const d=state().doc
+          useEditor.setState({doc:{...d,events:[{...d.events[0],level:(step%11+1)/12}],
+            tracks:d.tracks.map(tr=>({...tr,pan:(step%7-3)/3}))}})
+        }
+        await sync(t,speed)
+        if(step%7===0)await sync(t,speed)
+      }
+      expect(sources).toHaveLength(8)
+      for(const [i,s] of sources.entries()){
+        expect(s.start).toHaveBeenCalledOnce()
+        expect(s.start.mock.calls[0][0]).toBeCloseTo(6*i/speed,8)
+        expect(s.stop.mock.calls[0][0]).toBeCloseTo(6*(i+1)/speed,8)
+      }
+      player.stop()
+      expect(sources.every(src=>src.disconnect.mock.calls.length===1)).toBe(true)
+    }
+  })
+
+  it('фейдер, панорама, переименование и изменение высоты не перезапускают источник',async()=>{
+    const {sources,sync}=audioHarness()
+    await sync(0)
+    for(let i=1;i<=30;i++){
+      const d=state().doc
+      useEditor.setState({doc:{...d,events:d.events.map(e=>({...e,name:'клип '+i,level:i/30})),
+        tracks:d.tracks.map(t=>({...t,level:i/30,pan:1-i/15,height:50+i}))}})
+      await sync(i/30)
+    }
+    expect(sources).toHaveLength(1)
+    expect(sources[0].disconnect).not.toHaveBeenCalled()
+  })
+
   it('запоздавшее декодирование не запускает звук после остановки', async () => {
     const { sources, player, sync } = audioHarness()
     const pending = sync(0)

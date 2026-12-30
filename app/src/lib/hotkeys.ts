@@ -1,9 +1,13 @@
+import { getSetting, setSetting } from './settings'
+import { useSyncExternalStore } from 'react'
 import { toast } from 'sonner'
 // Реестр команд и горячих клавиш. Клавиши задаются через KeyboardEvent.code,
 // поэтому работают при любой раскладке (в т.ч. русской).
 // «mod» — ⌘ на macOS и Ctrl на других системах; «alt» — ⌥ Option.
 
 import { pickAndImport } from "@/engine/media"
+import { applyLayout, slots } from '@/lib/workspace'
+import { cycleEditTool } from '@/lib/editTools'
 import { player } from '@/engine/player'
 import { saveProject, openProject } from '@/lib/projectFile'
 import * as E from '@/store/editor'
@@ -31,6 +35,7 @@ export interface Command {
   run: () => void
   /** Повтор при удержании клавиши. */
   repeat?: boolean
+  multicamOnly?: boolean
 }
 
 const st = () => useEditor.getState()
@@ -44,6 +49,15 @@ function nextTake(dir: 1 | -1) {
   const i = (((e.takeIndex ?? 0) + dir) % n + n) % n
   const tk = e.takes![i]
   E.updateEvents([e.id], (x) => ({ ...x, takeIndex: i, mediaId: tk.mediaId, offset: tk.offset + (x.start - tk.start), name: `Мультикамера: ${tk.name}` }), `Дубль ${i + 1}`)
+}
+function pitchChange(step:number){
+  const s=st()
+  const ids=new Set(E.expandGroups(s.selectedIds))
+  const selected=s.doc.events.filter(e=>ids.has(e.id)&&e.kind==='audio')
+  if(!selected.length){toast.info('Выделите аудиоклип или связанное с ним видео');return}
+  const value=(p=0)=>step===0?0:Math.min(24,Math.max(-24,p+step))
+  if(selected.every(e=>value(e.pitch)===(e.pitch??0)))return
+  E.updateEvents(selected.map(e=>e.id),e=>({...e,pitch:value(e.pitch)}),'Высота звука')
 }
 const fr = () => 1 / st().project.fps
 
@@ -88,9 +102,11 @@ export const commands: Command[] = [
     run: () => void pickAndImport(),
   },
   { id: "project.exportWav", label: "Экспорт звука (WAV)…", group: "Проект", keys: [], run: () => void import("@/lib/exchange").then((m) => m.exportAudioWav()) },
-  { id: "project.importSrt", label: "Импорт субтитров (SRT)…", group: "Проект", keys: [], run: () => void import("@/lib/exchange").then((m) => m.importSrt()) },
+  { id: "project.importSrt", label: "Импорт субтитров (SRT, WebVTT)…", group: "Проект", keys: [], run: () => void import("@/lib/exchange").then((m) => m.importSrt()) },
+  { id:'project.exportVtt',label:'Экспорт субтитров (WebVTT)…',group:'Проект',keys:[],run:()=>void import('@/lib/exchange').then(m=>m.exportCaptions('vtt')) },
   { id: "project.exportSrt", label: "Экспорт субтитров (SRT)…", group: "Проект", keys: [], run: () => void import("@/lib/exchange").then((m) => m.exportSrt()) },
-  { id: "project.render", label: "Рендер как…", group: "Проект", keys: ["mod+shift+KeyR"], run: () => useEditor.setState({ renderOpen: true }) },
+  { id: "project.render", label: "Рендер как…", group: "Проект", keys: ["mod+shift+KeyR"], run: () => useEditor.setState({ renderOpen: true, renderToTrack:false }) },
+  { id:'project.renderToTrack',label:'Рендер на новую дорожку…',group:'Проект',keys:['mod+shift+KeyM'],run:()=>useEditor.setState({renderOpen:true,renderToTrack:true}) },
   {
     id: 'project.props',
     label: 'Свойства проекта…',
@@ -103,9 +119,20 @@ export const commands: Command[] = [
   { id: 'win.timeline', label: 'Фокус на таймлайн', group: 'Окна', keys: ['alt+Digit0'], run: () => useEditor.setState({ focusedArea: 'timeline' }) },
   { id: "win.trimmer", label: "Trimmer", group: "Окна", keys: ["alt+Digit2"], run: () => useEditor.setState({ dockTab: "trimmer" }) },
   { id: 'win.color', label: 'Цветокоррекция', group: 'Окна', keys: ['alt+KeyG'], run: () => void import('@/store/colorPage').then((m) => m.toggleColorPage()) },
-  { id: 'win.shorts', label: 'Студия Shorts', group: 'Окна', keys: ['alt+KeyV'], run: () => void import('@/lib/studio').then((m) => m.toggleStudio()) },
+  { id: 'win.shorts', label: 'Студия Shorts', group: 'Окна', keys: ['alt+KeyV'], run: () => void import('@/store/studio').then((m) => m.toggleStudio()) },
   { id: 'win.explorer', label: 'Проводник', group: 'Окна', keys: ['alt+Digit1'], run: () => useEditor.setState({ dockTab: 'explorer' }) },
+  { id:'layout.default',label:'Монтаж',group:'Вид',keys:['mod+alt+Digit1'],run:()=>applyLayout('default') },
+  { id:'layout.monitor',label:'Большой просмотр',group:'Вид',keys:['mod+alt+Digit2'],run:()=>applyLayout('monitor') },
+  { id:'layout.timeline',label:'Расширенный таймлайн',group:'Вид',keys:['mod+alt+Digit3'],run:()=>applyLayout('timeline') },
+  { id:'layout.mix',label:'Сведение звука',group:'Вид',keys:['mod+alt+Digit4'],run:()=>applyLayout('mix') },
+  { id:'layout.manage',label:'Мои раскладки…',group:'Вид',keys:[],run:()=>applyLayout('manage') },
+  ...slots.map(n=>({id:'layout.slot'+n,label:'Моя раскладка '+n,group:'Вид' as const,keys:['mod+alt+shift+Digit'+n],run:()=>applyLayout(`slot${n}`)})),
+  { id:'layout.save',label:'Сохранить размеры панелей',group:'Вид',keys:[],run:()=>applyLayout('save') },
+  { id:'layout.restore',label:'Восстановить мою раскладку',group:'Вид',keys:['mod+alt+Digit0'],run:()=>applyLayout('restore') },
+  { id:'win.expand',label:'Развернуть предпросмотр',group:'Вид',keys:['F11'],run:()=>window.dispatchEvent(new CustomEvent('jc:expand-preview')) },
+  { id:'win.mixer',label:'Микшерный пульт',group:'Окна',keys:['mod+alt+Digit5'],run:()=>useEditor.setState({dockTab:'mixer'}) },
   { id: 'win.media', label: 'Медиа проекта', group: 'Окна', keys: ['alt+Digit5'], run: () => useEditor.setState({ dockTab: 'media' }) },
+  { id:'win.details',label:'Монтажный список',group:'Окна',keys:['mod+alt+Digit6'],run:()=>useEditor.setState({dockTab:'details'}) },
   { id: 'win.notes', label: 'Заметки проекта', group: 'Окна', keys: ['alt+Digit6'], run: () => useEditor.setState({ dockTab: 'notes' }) },
   { id: 'win.transitions', label: 'Переходы', group: 'Окна', keys: ['alt+Digit7'], run: () => useEditor.setState({ dockTab: 'transitions' }) },
   { id: 'win.fx', label: 'Видеоэффекты', group: 'Окна', keys: ['alt+Digit8'], run: () => useEditor.setState({ dockTab: 'fx' }) },
@@ -124,7 +151,7 @@ export const commands: Command[] = [
   { id: 'play.cacheClear', label: 'Очистить кэш превью', group: 'Воспроизведение', keys: [], run: () => void import('@/lib/previewCache').then((m) => m.clearPreviewCache()) },
   { id: 'app.clearProxies', label: 'Очистить кэш прокси на диске', group: 'Воспроизведение', keys: [], run: () => void import('@/lib/proxy').then((m) => m.clearProxyCache()) },
   { id: 'play.pause', label: 'Воспроизведение / пауза', group: 'Воспроизведение', keys: ['Enter', 'NumpadEnter'], run: () => player.togglePause() },
-  { id: 'play.stop', label: 'Стоп', group: 'Воспроизведение', keys: ['Escape'], run: () => player.stop() },
+  { id: 'play.stop', label: 'Стоп', group: 'Воспроизведение', keys: ['Escape'], run: () => st().playing ? player.stop() : useEditor.setState({editTool:'normal'}) },
   { id: 'play.fromStart', label: 'Воспроизвести с начала', group: 'Воспроизведение', keys: ['shift+Space'], run: () => player.playFromStart() },
   { id: 'play.record', label: 'Запись голоса с микрофона', group: 'Воспроизведение', keys: ['mod+KeyR'], run: () => void import('@/lib/voice').then((m) => m.toggleRecording()) },
   { id: 'play.loop', label: 'Циклическое воспроизведение', group: 'Воспроизведение', keys: ['KeyQ'], run: () => useEditor.setState((s) => ({ loop: !s.loop })) },
@@ -188,6 +215,10 @@ export const commands: Command[] = [
   { id: 'edit.redo', label: 'Повторить', group: 'Правка', keys: ['mod+shift+KeyZ', 'mod+KeyY'], repeat: true, run: E.redo },
   { id: 'edit.cut', label: 'Вырезать', group: 'Правка', keys: ['mod+KeyX', 'shift+Delete'], run: () => E.copySelection(true) },
   { id: 'edit.copy', label: 'Копировать', group: 'Правка', keys: ['mod+KeyC'], run: () => E.copySelection() },
+  { id:'edit.attributes',label:'Вставить атрибуты…',group:'Правка',keys:['mod+shift+KeyV'],run:()=>{
+    if(!st().clipboard||!st().selectedIds.length){toast.info('Скопируйте клип и выделите другие клипы для вставки атрибутов');return}
+    useEditor.setState({pasteOptionsOpen:true})
+  }},
   { id: 'edit.paste', label: 'Вставить', group: 'Правка', keys: ['mod+KeyV'], run: E.paste },
   { id: 'edit.delete', label: 'Удалить', group: 'Правка', keys: ['Delete', 'Backspace'], run: E.deleteSelection },
   { id: 'edit.selectAll', label: 'Выделить всё', group: 'Правка', keys: ['mod+KeyA'], run: E.selectAll },
@@ -205,6 +236,15 @@ export const commands: Command[] = [
       if (id) useEditor.setState({ eventPropsId: id })
     },
   },
+  { id:'edit.tool', label:'Следующий инструмент редактирования', group:'Правка', keys:['KeyD'], run:()=>useEditor.setState({ editTool:cycleEditTool(st().editTool) }) },
+  { id:'edit.prevTool', label:'Предыдущий инструмент редактирования', group:'Правка', keys:['shift+KeyD'], run:()=>useEditor.setState({ editTool:cycleEditTool(st().editTool,-1) }) },
+  { id:'view.fitRange', label:'Масштаб по выделению', group:'Вид', keys:['mod+alt+KeyZ'], run:()=>window.dispatchEvent(new CustomEvent('jc:zoom-selection')) },
+  { id:'ev.sceneCuts',label:'Разрезать по смене сцен',group:'События',keys:[],run:()=>void import('@/lib/scenes').then(m=>m.detectScenes('split')) },
+  { id:'ev.sceneMarks',label:'Расставить маркеры сцен',group:'События',keys:[],run:()=>void import('@/lib/scenes').then(m=>m.detectScenes('markers')) },
+  { id:'ev.closeFade',label:'Вырезать с коротким наплывом',group:'События',keys:['alt+KeyS'],run:()=>void import('@/lib/scenes').then(m=>m.closeGapWithFade()) },
+  { id:'audio.pitchUp',label:'Повысить тон на полутон',group:'События',keys:['Equal'],run:()=>pitchChange(1) },
+  { id:'audio.pitchDown',label:'Понизить тон на полутон',group:'События',keys:['Minus'],run:()=>pitchChange(-1) },
+  { id:'audio.pitchReset',label:'Сбросить высоту звука',group:'События',keys:['alt+Equal'],run:()=>pitchChange(0) },
   { id: 'ev.split', label: 'Разрезать в позиции курсора', group: 'События', keys: ['KeyS'], run: () => E.splitAt() },
   { id: 'ev.trimStart', label: 'Обрезать начало по курсору', group: 'События', keys: ['alt+BracketLeft'], run: () => E.trimToCursor('start') },
   { id: 'ev.trimEnd', label: 'Обрезать конец по курсору', group: 'События', keys: ['alt+BracketRight'], run: () => E.trimToCursor('end') },
@@ -228,7 +268,8 @@ export const commands: Command[] = [
   { id: 'mc.mode', label: 'Режим мультикамеры', group: 'События', keys: ['mod+shift+KeyD'], run: () => useEditor.setState({ multicamMode: !st().multicamMode }) },
   ...[1, 2, 3, 4, 5, 6, 7, 8, 9].map((n) => ({
     id: `mc.take${n}`,
-    label: `Ракурс ${n}`,
+    multicamOnly: true,
+    label: `Ракурс ${n} в режиме мультикамеры`,
     group: 'События' as const,
     keys: [`Digit${n}`],
     run: () => {
@@ -246,8 +287,9 @@ export const commands: Command[] = [
   },
 
   // ---------------------------------------------------------------- дорожки
-  { id: 'tr.audio', label: 'Вставить аудиодорожку', group: 'Дорожки', keys: ['mod+KeyQ'], run: () => E.insertTrack('audio') },
-  { id: 'tr.video', label: 'Вставить видеодорожку', group: 'Дорожки', keys: ['mod+shift+KeyQ'], run: () => E.insertTrack('video') },
+  { id: 'tr.audio', label: 'Вставить аудиодорожку', group: 'Дорожки', keys: ['alt+shift+KeyA'], run: () => E.insertTrack('audio') },
+  { id: 'tr.adjustment', label: 'Корректирующий слой', group: 'Дорожки', keys: [], run: () => E.insertAdjustment() },
+  { id: 'tr.video', label: 'Вставить видеодорожку', group: 'Дорожки', keys: ['alt+shift+KeyV'], run: () => E.insertTrack('video') },
   { id: 'tr.mute', label: 'Заглушить дорожку', group: 'Дорожки', keys: ['KeyZ'], run: () => E.toggleTrackFlag('mute') },
   { id: 'tr.muteEx', label: 'Заглушить только эту дорожку', group: 'Дорожки', keys: ['shift+KeyZ'], run: () => E.toggleTrackFlag('mute', true) },
   { id: 'tr.solo', label: 'Соло дорожки', group: 'Дорожки', keys: ['KeyX'], run: () => E.toggleTrackFlag('solo') },
@@ -258,7 +300,7 @@ export const commands: Command[] = [
   { id: 'tr.xfade', label: 'Автоматические кроссфейды', group: 'Дорожки', keys: ['mod+shift+KeyX'], run: () => useEditor.setState((s) => ({ autoCrossfade: !s.autoCrossfade })) },
   { id: 'tr.taller', label: 'Увеличить высоту дорожек', group: 'Дорожки', keys: ['mod+shift+ArrowUp'], repeat: true, run: () => E.setAllTrackHeights(12) },
   { id: 'tr.shorter', label: 'Уменьшить высоту дорожек', group: 'Дорожки', keys: ['mod+shift+ArrowDown'], repeat: true, run: () => E.setAllTrackHeights(-12) },
-  { id: 'tr.resetHeight', label: 'Стандартная высота дорожек', group: 'Дорожки', keys: ['mod+Backquote'], run: () => E.setAllTrackHeights('reset') },
+  { id: 'tr.resetHeight', label: 'Стандартная высота дорожек', group: 'Дорожки', keys: ['alt+Backquote'], run: () => E.setAllTrackHeights('reset') },
 
   { id: 'env.level', label: 'Огибающая громкости / уровня дорожки', group: 'Дорожки', keys: ['KeyV'], run: () => E.toggleEnvelope('levelEnv') },
   { id: 'env.levelRemove', label: 'Удалить огибающую громкости', group: 'Дорожки', keys: ['shift+KeyV'], run: () => E.toggleEnvelope('levelEnv', true) },
@@ -332,11 +374,66 @@ export function eventToCombo(e: KeyboardEvent) {
   return parts.join('+')
 }
 
-const comboIndex = new Map<string, Command>()
-for (const c of commands) for (const k of c.keys) comboIndex.set(k, c)
-
+export type ShortcutOverrides=Record<string,string[]>
+// Эти клавиши обрабатывает главное меню macOS, даже когда WebView не в фокусе.
+const nativeKeys=new Set([
+  'mod+KeyN','mod+KeyO','mod+KeyS','mod+shift+KeyS','mod+KeyI','mod+shift+KeyR','alt+Enter','F1',
+  'mod+KeyZ','mod+shift+KeyZ','mod+KeyX','mod+KeyC','mod+KeyV','mod+KeyA',
+])
+const systemKeys=new Set(['mod+KeyQ','mod+shift+KeyQ','mod+KeyM','mod+KeyW','mod+KeyH','mod+alt+KeyH','mod+Space','mod+Tab','mod+alt+Escape','mod+Backquote'])
+export function fixedShortcut(combo:string) {
+  return nativeKeys.has(combo)||systemKeys.has(combo)
+}
+export function validShortcut(combo:string) {
+  if(typeof combo!=='string'||combo.length>55||systemKeys.has(combo))return false
+  const code=combo.split('+').at(-1)!
+  return /^(mod\+)?(ctrl\+)?(alt\+)?(shift\+)?[A-Za-z][A-Za-z0-9]*$/.test(combo)
+    && !/^(Meta|Alt|Control|Shift|Fn|CapsLock|Unidentified)/.test(code)
+}
+export function buildShortcuts(overrides:ShortcutOverrides={}){
+  const index=new Map<string,Command>()
+  const multicam=new Map<string,Command>()
+  const keys=new Map<string,string[]>()
+  function set(c:Command,combo:string){
+    if(!validShortcut(combo))return
+    const map=c.multicamOnly?multicam:index
+    if(map.has(combo))return
+    // В режиме мультикамеры цифры переключают ракурсы вместо перехода к маркеру.
+    const other=c.multicamOnly?index:multicam
+    if(other.has(combo) && !((c.multicamOnly?other.get(combo):c)?.id.startsWith('mk.goto') && /^Digit[1-9]$/.test(combo)))return
+    keys.get(c.id)!.push(combo)
+    map.set(combo,c)
+  }
+  for(const c of commands) {
+    keys.set(c.id,[])
+    for(const k of c.keys)if(nativeKeys.has(k))set(c,k)
+  }
+  for(const c of commands) {
+    const list=overrides?.[c.id]
+    for(const k of Array.isArray(list)?list:c.keys)set(c,k)
+  }
+  return {index,keys,multicam}
+}
+const listeners=new Set<()=>void>()
+const subscribe=(fn:()=>void)=>{listeners.add(fn);return ()=>{listeners.delete(fn)}}
+export function useShortcutChanges(){
+  return useSyncExternalStore(subscribe,()=>getSetting('shortcuts'))
+}
+let previous:ShortcutOverrides|undefined
+let current=buildShortcuts()
+function active(){
+  const data=getSetting('shortcuts')
+  if(previous!==data){current=buildShortcuts(data);previous=data}
+  return current
+}
+export function saveShortcuts(data:ShortcutOverrides){
+  setSetting('shortcuts',data)
+  listeners.forEach(fn=>fn())
+}
 export function findCommand(e: KeyboardEvent) {
-  return comboIndex.get(eventToCombo(e))
+  const combo=eventToCombo(e)
+  const map=active()
+  return (st().multicamMode && map.multicam.get(combo))||map.index.get(combo)
 }
 
 export const commandById = (id: string) => commands.find((c) => c.id === id)!
@@ -385,15 +482,6 @@ export function formatCombo(combo: string) {
 }
 
 export const shortcutOf = (id: string) => {
-  const c = commands.find((x) => x.id === id)
-  return c?.keys[0] ? formatCombo(c.keys[0]) : ''
+  const key=active().keys.get(id)?.[0]
+  return key ? formatCombo(key) : ''
 }
-
-/** Сочетания, которые запланированы, но ещё не реализованы (показываются в справке). */
-export const plannedShortcuts: { keys: string; label: string; group: string }[] = [
-  { keys: 'mod+KeyM', label: 'Рендер в новую дорожку', group: 'Правка' },
-  { keys: 'KeyD', label: 'Следующий инструмент редактирования', group: 'Правка' },
-  { keys: 'alt+KeyS', label: 'Умное разрезание', group: 'События' },
-  { keys: 'Equal', label: 'Повысить тон на полутон', group: 'События' },
-  { keys: 'mod+alt+Digit5', label: 'Микшерный пульт', group: 'Окна' },
-]

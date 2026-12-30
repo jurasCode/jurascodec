@@ -1,3 +1,4 @@
+import { useShortcutChanges } from '@/lib/hotkeys'
 import {
   Menubar,
   MenubarCheckboxItem,
@@ -119,6 +120,7 @@ function AutosaveMenu() {
 }
 
 export function AppMenuBar() {
+  useShortcutChanges()
   const canUndo = useEditor((s) => s.past.length > 0)
   const canRedo = useEditor((s) => s.future.length > 0)
   const undoLabel = useEditor((s) => s.past[s.past.length - 1]?.label)
@@ -137,9 +139,11 @@ export function AppMenuBar() {
           <MenubarSeparator />
           <Item cmd="project.import" />
           <Item cmd="project.render" />
+          <Item cmd="project.renderToTrack" />
           <Item cmd="project.exportWav" />
           <Item cmd="project.importSrt" />
           <Item cmd="project.exportSrt" />
+          <Item cmd="project.exportVtt"/>
           <MenubarSeparator />
           <Item cmd="project.props" />
         </MenubarContent>
@@ -155,10 +159,12 @@ export function AppMenuBar() {
           <Item cmd="edit.cut" />
           <Item cmd="edit.copy" />
           <Item cmd="edit.paste" />
+          <Item cmd="edit.attributes"/>
           <Item cmd="edit.delete" />
           <MenubarSeparator />
           <Item cmd="ev.props" />
           <Item cmd="ev.split" />
+          <Item cmd="ev.closeFade" />
           <Item cmd="edit.trimSel" />
           <Item cmd="ev.trimStart" />
           <Item cmd="ev.trimEnd" />
@@ -198,11 +204,28 @@ export function AppMenuBar() {
       <MenubarMenu>
         <MenubarTrigger className="px-2 py-0.5 text-xs">Вид</MenubarTrigger>
         <MenubarContent>
+          <MenubarSub>
+            <MenubarSubTrigger>Расположение панелей</MenubarSubTrigger>
+            <MenubarSubContent>
+              <Item cmd="layout.default" />
+              <Item cmd="layout.monitor" />
+              <Item cmd="layout.timeline" />
+              <Item cmd="layout.mix" />
+              <MenubarSeparator/>
+              <Item cmd="layout.save" />
+              <Item cmd="layout.restore" />
+              <Item cmd="layout.manage" />
+            </MenubarSubContent>
+          </MenubarSub>
+          <Item cmd="win.expand" />
+          <MenubarSeparator />
           <Item cmd="win.trimmer" />
           <Item cmd="win.color" />
           <Item cmd="win.shorts" />
           <Item cmd="win.explorer" />
           <Item cmd="win.media" />
+          <Item cmd="win.mixer" />
+          <Item cmd="win.details" />
           <Item cmd="win.notes" />
           <Item cmd="win.transitions" />
           <Item cmd="win.fx" />
@@ -227,6 +250,7 @@ export function AppMenuBar() {
         <MenubarContent>
           <Item cmd="tr.audio" />
           <Item cmd="tr.video" />
+          <Item cmd="tr.adjustment" />
           <MenubarSeparator />
           <Item cmd="mk.marker" />
           <Item cmd="mk.region" />
@@ -280,6 +304,8 @@ export function AppMenuBar() {
           <Item cmd="mc.mode" />
           <MenubarSeparator />
           <Item cmd="ev.stabilize" />
+          <Item cmd="ev.sceneCuts" />
+          <Item cmd="ev.sceneMarks" />
           <Item cmd="ev.autosubs" />
         </MenubarContent>
       </MenubarMenu>

@@ -1,6 +1,9 @@
+import { useShortcutChanges } from '@/lib/hotkeys'
 import { memo, useState } from 'react'
-import { AudioLines, Film } from 'lucide-react'
-import { Slider } from '@/components/ui/slider'
+import { watchPointer } from '@/lib/pointer'
+import { levelText } from '@/lib/eventControls'
+import { AudioLines, Film, Move, GripVertical, Layers2 } from 'lucide-react'
+import { HistorySlider } from '@/components/HistorySlider'
 import {
   ContextMenu,
   ContextMenuContent,
@@ -18,31 +21,34 @@ import { BLEND_MODES } from '@/lib/blend'
 import { cn } from '@/lib/utils'
 import {
   beginGesture,
+  cancelGesture,
+  moveTrack,
+  duplicateTrack,
   deleteTrack,
   endGesture,
   insertTrack,
   updateTrack,
   useEditor,
 } from '@/store/editor'
-import type { Track } from '@/store/types'
+import type { Track, BlendMode } from '@/store/types'
 
 export const HEADER_W = 236
 
 const TRACK_SWATCHES = ['#6b8afd', '#3fae7a', '#e0a33c', '#d4576b', '#9b6bdf', '#3bb8c4', '#c27c4e', '#8a8f98']
 
-const fmtDb = (g: number) => (g <= 0.0001 ? '-Inf' : (20 * Math.log10(g)).toFixed(1)) + ' dB'
 const fmtPan = (p: number) => (Math.abs(p) < 0.005 ? 'Центр' : p < 0 ? `${Math.round(-p * 100)}% Л` : `${Math.round(p * 100)}% П`)
 
-function FlagBtn({ on, label, title, onClick, tone }: { on: boolean; label: string; title: string; onClick: () => void; tone: string }) {
+function FlagBtn({ on, label, title, onClick, tone }: { on: boolean; label: React.ReactNode; title: string; onClick: () => void; tone: string }) {
   return (
     <button
       title={title}
+      aria-label={title} aria-pressed={on}
       onClick={(e) => {
         e.stopPropagation()
         onClick()
       }}
       className={cn(
-        'h-4 w-5 rounded-[3px] border text-[9px] font-bold leading-none',
+        'grid h-[19px] w-[22px] shrink-0 place-items-center rounded-[4px] border text-[10px] font-semibold leading-none',
         on ? tone : 'border-white/10 bg-white/5 text-muted-foreground hover:text-foreground',
       )}
     >
@@ -54,8 +60,10 @@ function FlagBtn({ on, label, title, onClick, tone }: { on: boolean; label: stri
 const NO_BUSES: import('@/store/types').Bus[] = []
 
 export const TrackHeader = memo(function TrackHeader({ track, index }: { track: Track; index: number }) {
+  useShortcutChanges()
   const selected = useEditor((s) => s.selectedTrackId === track.id)
   const buses = useEditor((s) => s.doc.buses ?? NO_BUSES)
+  const last = useEditor(s=>s.doc.tracks.length-1===index)
   const [editing, setEditing] = useState(false)
   const isVideo = track.kind === 'video'
   const Icon = isVideo ? Film : AudioLines
@@ -63,39 +71,55 @@ export const TrackHeader = memo(function TrackHeader({ track, index }: { track: 
   const startResize = (e: React.PointerEvent) => {
     e.stopPropagation()
     e.preventDefault()
-    const y0 = e.clientY
-    const h0 = track.height
+    const {doc,gestureStart}=useEditor.getState()
+    if(gestureStart || e.button!==0)return
     beginGesture()
-    const move = (ev: PointerEvent) =>
-      updateTrack(track.id, { height: Math.min(260, Math.max(36, h0 + ev.clientY - y0)) })
-    const up = () => {
-      window.removeEventListener('pointermove', move)
-      window.removeEventListener('pointerup', up)
-      endGesture('Высота дорожки')
-    }
-    window.addEventListener('pointermove', move)
-    window.addEventListener('pointerup', up)
+    watchPointer(e,{
+      move:ev=>{
+        if(useEditor.getState().gestureStart===doc)updateTrack(track.id,{height:Math.min(300,Math.max(36,track.height+ev.clientY-e.clientY))})
+      },
+      end:()=>{if(useEditor.getState().gestureStart===doc)endGesture('Высота дорожки')},
+      cancel:()=>cancelGesture(doc),
+    })
+  }
+  const reorder = (ev:React.PointerEvent)=>{
+    const {doc,gestureStart}=useEditor.getState()
+    if(ev.button!==0 || gestureStart)return
+    const start=ev.currentTarget.getBoundingClientRect().top-doc.tracks.slice(0,index).reduce((a,t)=>a+t.height,0)
+    ev.preventDefault()
+    beginGesture()
+    watchPointer(ev,{
+      move:pe=>{
+        if(Math.abs(pe.clientY-ev.clientY)<4||useEditor.getState().gestureStart!==doc)return
+        let y=pe.clientY-start
+        let i=0
+        while(i<doc.tracks.length-1 && y>doc.tracks[i].height) y-=doc.tracks[i++].height
+        moveTrack(track.id,i,true)
+      },
+      end:()=>{if(useEditor.getState().gestureStart===doc)endGesture('Перемещение дорожки')},
+      cancel:()=>cancelGesture(doc),
+    })
   }
 
   return (
     <ContextMenu>
       <ContextMenuTrigger asChild>
         <div
+          data-track-id={track.id}
           onPointerDown={() => useEditor.setState({ selectedTrackId: track.id, focusedArea: 'tracklist' })}
           className={cn(
-            'sticky left-0 z-10 flex shrink-0 border-r border-b border-black/40',
+            'jc-track-header sticky left-0 z-10 flex shrink-0 overflow-hidden border-r border-b border-black/50',
             selected ? 'bg-[oklch(0.3_0.02_260)]' : 'bg-[oklch(0.235_0.006_265)]',
           )}
           style={{ width: HEADER_W, height: track.height }}
         >
-          <div
-            className="flex w-6 shrink-0 flex-col items-center gap-1 pt-1 text-[10px] font-bold text-black/80"
-            style={{ background: track.color }}
-          >
-            <span>{index + 1}</span>
-            <Icon className="size-3" />
-          </div>
-          <div className="flex min-w-0 flex-1 flex-col gap-1 px-1.5 pt-1">
+          <button type="button" className="jc-track-handle" onPointerDown={reorder}
+            style={{'--track':track.color} as React.CSSProperties} aria-label={'Дорожка '+(index+1)} title="Перетащите для изменения порядка · Двойной щелчок для сворачивания"
+            onDoubleClick={()=>updateTrack(track.id,{height:track.height>40?36:isVideo?76:68},'Размер дорожки')}
+            onKeyDown={e=>{ if(e.key==='ArrowUp'||e.key==='ArrowDown'){e.preventDefault();moveTrack(track.id,index+(e.key==='ArrowUp'?-1:1))}}}>
+            <span>{index+1}</span><Icon size={14}/>{track.height>56&&<GripVertical size={12}/>}
+          </button>
+          <div className="flex min-w-0 flex-1 flex-col gap-0.5 px-1.5 pt-1">
             <div className="flex items-center gap-1">
               {editing ? (
                 <input
@@ -103,17 +127,18 @@ export const TrackHeader = memo(function TrackHeader({ track, index }: { track: 
                   defaultValue={track.name}
                   className="h-4 min-w-0 flex-1 rounded-sm border border-primary bg-background px-1 text-[11px] outline-none"
                   onBlur={(e) => {
-                    updateTrack(track.id, { name: e.target.value }, 'Переименование дорожки')
+                    if(e.target.value!==track.name)updateTrack(track.id, { name: e.target.value }, 'Переименование дорожки')
                     setEditing(false)
                   }}
                   onKeyDown={(e) => {
                     e.stopPropagation()
+                    if(e.key === 'Escape') e.currentTarget.value=track.name
                     if (e.key === 'Enter' || e.key === 'Escape') (e.target as HTMLInputElement).blur()
                   }}
                 />
               ) : (
                 <span
-                  className="min-w-0 flex-1 truncate text-[11px] text-foreground/85"
+                  className="min-w-0 flex-1 truncate text-[11px] font-medium text-foreground/95"
                   onDoubleClick={() => setEditing(true)}
                   title="Двойной щелчок — переименовать"
                 >
@@ -123,12 +148,15 @@ export const TrackHeader = memo(function TrackHeader({ track, index }: { track: 
               {isVideo && (
                 <FlagBtn
                   on={!!track.motion && (track.motion.x !== 0 || track.motion.y !== 0 || track.motion.scale !== 1 || track.motion.rotation !== 0)}
-                  label="⤧"
+                  label={<Move size={13}/>}
                   title="Движение дорожки (Track Motion)"
                   tone="border-violet-400 bg-violet-400/80 text-black"
                   onClick={() => useEditor.setState({ motionTarget: { kind: "track", id: track.id } })}
                 />
               )}
+              {isVideo && <FlagBtn on={!!track.videoFx?.some(f=>!f.bypass)}
+                label="FX" title="Эффекты клипов видеодорожки" tone="border-sky-400 bg-sky-400/80 text-black"
+                onClick={()=>useEditor.setState({fxTarget:'track:'+track.id})}/>}
               {!isVideo && (
                 <FlagBtn
                   on={!!track.afx?.some((f) => !f.bypass)}
@@ -156,7 +184,7 @@ export const TrackHeader = memo(function TrackHeader({ track, index }: { track: 
             {track.height >= 44 && (
               <Param
                 label={isVideo ? 'Уровень' : 'Громк.'}
-                display={isVideo ? `${Math.round(track.level * 100)}%` : fmtDb(track.level)}
+                display={isVideo ? `${Math.round(track.level * 100)}%` : levelText(track.level,true)}
                 min={0}
                 max={isVideo ? 1 : 2}
                 value={track.level}
@@ -164,6 +192,12 @@ export const TrackHeader = memo(function TrackHeader({ track, index }: { track: 
                 onChange={(v) => updateTrack(track.id, { level: v })}
               />
             )}
+            {isVideo && track.height >= 68 && <label className="jc-track-blend">
+              <Layers2 size={12}/>
+              <select aria-label="Режим наложения" value={track.blend??'normal'} onChange={ev=>updateTrack(track.id,{blend:ev.target.value as BlendMode},'Режим наложения')}>
+                {BLEND_MODES.map(b=><option key={b.id} value={b.id}>{b.label}</option>)}
+              </select>
+            </label>}
             {!isVideo && track.height >= 60 && (
               <Param
                 label="Панор."
@@ -177,7 +211,8 @@ export const TrackHeader = memo(function TrackHeader({ track, index }: { track: 
             )}
           </div>
           <div
-            className="absolute inset-x-0 -bottom-0.5 h-1.5 cursor-row-resize"
+            className="absolute inset-x-0 bottom-0 h-1 cursor-row-resize hover:bg-sky-300/50"
+            onDoubleClick={()=>updateTrack(track.id,{height:isVideo?76:68},'Высота дорожки')}
             onPointerDown={startResize}
             title="Высота дорожки"
           />
@@ -254,6 +289,9 @@ export const TrackHeader = memo(function TrackHeader({ track, index }: { track: 
           </ContextMenuSubContent>
         </ContextMenuSub>
         <ContextMenuItem onSelect={() => setEditing(true)}>Переименовать</ContextMenuItem>
+        <ContextMenuItem onSelect={() => duplicateTrack(track.id)}>Дублировать дорожку</ContextMenuItem>
+        <ContextMenuItem disabled={index===0} onSelect={() => moveTrack(track.id,index-1)}>Переместить выше</ContextMenuItem>
+        <ContextMenuItem disabled={last} onSelect={() => moveTrack(track.id,index+1)}>Переместить ниже</ContextMenuItem>
         <ContextMenuItem variant="destructive" onSelect={() => deleteTrack(track.id)}>
           Удалить дорожку
         </ContextMenuItem>
@@ -282,14 +320,13 @@ function Param({
   return (
     <div className="flex items-center gap-1.5 text-[10px] text-muted-foreground" onPointerDown={(e) => e.stopPropagation()}>
       <span className="w-10 shrink-0">{label}</span>
-      <Slider
+      <HistorySlider
         min={min}
         max={max}
         step={(max - min) / 400}
         value={[value]}
-        onPointerDown={beginGesture}
         onValueChange={([v]) => onChange(v)}
-        onValueCommit={() => endGesture(label)}
+        historyLabel={label}
         onDoubleClick={() => {
           beginGesture()
           onChange(reset)

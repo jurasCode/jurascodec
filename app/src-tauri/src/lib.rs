@@ -98,15 +98,7 @@ fn save_file(request: tauri::ipc::Request<'_>) -> Result<(), String> {
     if let Some(dir) = target.parent() {
         let _ = std::fs::create_dir_all(dir);
     }
-    let tmp = target.with_file_name(format!(
-        ".{}.jc-tmp",
-        target.file_name().map(|n| n.to_string_lossy()).unwrap_or_default()
-    ));
-    std::fs::write(&tmp, data).map_err(|e| format!("не удалось записать файл: {e}"))?;
-    std::fs::rename(&tmp, target).map_err(|e| {
-        let _ = std::fs::remove_file(&tmp);
-        format!("не удалось записать файл: {e}")
-    })
+    files::atomic_write(target, data).map_err(|e| format!("не удалось записать файл: {e}"))
 }
 
 #[tauri::command]
@@ -133,6 +125,8 @@ pub fn run() {
             files::read_text,
             files::grade_cube,
             files::stat_paths,
+            files::read_media_chunk,
+            files::source_versions,
             files::find_files,
             files::take_pending_open,
             files::reveal_in_finder,
@@ -147,6 +141,8 @@ pub fn run() {
             encoder::jc_peaks,
             encoder::jc_peak,
             encoder::jc_stabilize,
+            encoder::jc_scenes,
+            encoder::jc_thumbs,
             encoder::jc_transcribe,
             encoder::jc_record_start,
             encoder::jc_record_stop,

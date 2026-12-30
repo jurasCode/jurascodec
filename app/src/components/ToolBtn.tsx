@@ -1,3 +1,4 @@
+import { useShortcutChanges } from '@/lib/hotkeys'
 import type { ComponentProps, ReactNode } from 'react'
 import { Button } from '@/components/ui/button'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip'
@@ -14,6 +15,7 @@ interface Props extends Omit<ComponentProps<typeof Button>, 'children'> {
 
 /** Маленькая иконка-кнопка с подсказкой и хоткеем. */
 export function ToolBtn({ tip, cmd, active, className, children, ...rest }: Props) {
+  useShortcutChanges()
   const key = cmd ? shortcutOf(cmd) : ''
   return (
     <Tooltip>

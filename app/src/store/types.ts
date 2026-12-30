@@ -81,6 +81,7 @@ export type FxType =
 
 export interface Fx {
   id: string
+  bypass?: boolean
   type: FxType
   amount: number // сила эффекта (у цветокоррекции и хромакея — 0..1, смешивание с исходником)
   params?: Record<string, number | string> // параметры составных эффектов (FX_PARAMS)
@@ -98,18 +99,23 @@ export type TransitionType = 'fade' | 'dip' | 'wipe' | 'iris'
 /** Кривая фейда: линейная, быстрая (резкий старт), медленная (плавный старт), плавная (S-образная), резкая. */
 export type FadeCurve = 'linear' | 'fast' | 'slow' | 'smooth' | 'sharp'
 
+export type ChannelMode='stereo'|'left'|'right'|'mono'|'swap'
 export interface TLEvent {
   id: string
   trackId: string
   kind: TrackKind
   mediaId: string | null
   gen: Generator | null
+  adjustment?: boolean // вход эффекта — уже собранное изображение под событием
   name: string
   start: number // позиция на таймлайне, сек
   length: number // длительность на таймлайне, сек
   offset: number // смещение внутри исходника, сек
   fadeIn: number
   fadeOut: number
+  /** Ползунок может задать фейд короче автоматического перекрытия. */
+  manualFadeIn?: boolean
+  manualFadeOut?: boolean
   fadeInType: TransitionType
   fadeOutType: TransitionType
   fadeInCurve?: FadeCurve
@@ -120,6 +126,10 @@ export interface TLEvent {
   mute: boolean
   rate?: number // скорость воспроизведения события (1 — обычная, 2 — вдвое быстрее, 0,5 — замедление)
   reverse?: boolean // обратное воспроизведение
+  pitch?: number // сдвиг высоты звука в полутонах
+  preservePitch?: boolean // компенсировать постоянный множитель скорости
+  channels?: ChannelMode
+  invertPhase?: boolean
   speedEnv?: EnvPoint[] // кривая скорости: t — время внутри события, v — множитель скорости (0,1…4)
   panCrop?: Keyframe[] // Pan/Crop события: ключевые кадры (пусто — без трансформации)
   nestId?: string // вложенный таймлайн: событие показывает Doc.nests[nestId], offset — время внутри него
@@ -141,6 +151,9 @@ export interface Nest {
   name: string
   tracks: Track[]
   events: TLEvent[]
+  markers?: Marker[]
+  regions?: Region[]
+  shorts?: ShortClip[]
 }
 
 /** Точка огибающей: t — время таймлайна (сек), v — значение. */
@@ -190,6 +203,7 @@ export interface Track {
   levelEnv?: EnvPoint[] | null // огибающая громкости (аудио) или композитного уровня (видео)
   panEnv?: EnvPoint[] | null // огибающая панорамы (аудио)
   motion?: Motion // Track Motion (видео)
+  videoFx?: Fx[] // применяются ко всем клипам дорожки после эффектов события
   afx?: AudioFx[] // цепочка аудиоэффектов дорожки (аудио)
   blend?: BlendMode // режим наложения видеодорожки на нижние (по умолчанию обычный)
   busId?: string | null // аудиодорожка идёт в шину микшера (нет — сразу в мастер)
@@ -247,7 +261,12 @@ export interface Region {
 }
 
 /** Часть состояния, которая попадает в undo/redo и в файл проекта. */
+export interface MediaRange { id:string; mediaId:string; name:string; in:number; out:number }
+export interface MediaBin { id:string; name:string; ids:string[] }
+export interface MediaLibrary { bins:MediaBin[]; favorites:string[]; ranges:MediaRange[] }
+
 export interface Doc {
+  library?: MediaLibrary
   tracks: Track[]
   events: TLEvent[]
   markers: Marker[]
@@ -322,4 +341,4 @@ export interface ProjectSettings {
 export type PreviewQuality = 'draft' | 'preview' | 'good' | 'best'
 export type PreviewSize = 'auto' | 'full' | 'half' | 'quarter'
 
-export type DockTab = 'media' | 'trimmer' | 'explorer' | 'transitions' | 'fx' | 'generators' | 'notes'
+export type DockTab = 'details' | 'mixer' | 'media' | 'trimmer' | 'explorer' | 'transitions' | 'fx' | 'generators' | 'notes'

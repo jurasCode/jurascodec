@@ -1,6 +1,6 @@
 import { useRef } from 'react'
 import { ChevronLeft, ChevronRight, Circle, Diamond, Move, RotateCcw, Square, Trash2, X } from 'lucide-react'
-import { Slider } from '@/components/ui/slider'
+import { HistorySlider } from '@/components/HistorySlider'
 import { Button } from '@/components/ui/button'
 import { ToolBtn } from '@/components/ToolBtn'
 import {
@@ -310,14 +310,13 @@ export function MotionPanel() {
                 s.fields.map((f) => (
                   <div key={f.k} className="flex items-center gap-2 text-[11px]">
                     <span className="w-20 shrink-0 whitespace-nowrap text-muted-foreground">{f.label}</span>
-                    <Slider
+                    <HistorySlider
                       min={f.min}
                       max={f.max}
                       step={f.step}
                       value={[(cur[f.k] as number | undefined) ?? 0]}
-                      onPointerDown={beginGesture}
                       onValueChange={([v]) => patch({ [f.k]: v })}
-                      onValueCommit={() => endGesture(`${PC_GROUPS[s.g].label}: ${f.label.toLowerCase()}`)}
+                      historyLabel={`${PC_GROUPS[s.g].label}: ${f.label.toLowerCase()}`}
                       className="flex-1"
                     />
                     <span className="w-12 shrink-0 text-right tabular">{f.fmt((cur[f.k] as number | undefined) ?? 0)}</span>

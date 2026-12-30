@@ -4,7 +4,7 @@
 import { useEffect, useRef, useState } from 'react'
 import { toast } from 'sonner'
 import { Bot, Captions, ChevronDown, Copy, ExternalLink, Film, FolderOpen, ImagePlus, Loader2, LogIn, LogOut, Megaphone, Mic, RefreshCw, Sparkles, Trash2, Upload, Volume2 } from 'lucide-react'
-import { Slider } from '@/components/ui/slider'
+import { HistorySlider } from '@/components/HistorySlider'
 import { BANNER_LAYOUTS, GEMINI_VOICES, GPT_VOICES, aiKeySet, aiKeyStatus, analyzeTrack, geminiKeySet, geminiKeyStatus, genAdImage, genAdText, genAdVideo, genVoice, newBanner, subGen, SUB_STYLES, transcribeShort } from '@/lib/shorts'
 import { exportShorts, reveal, updShort, useStudio } from '@/lib/studio'
 import { getSetting, setSetting } from '@/lib/settings'
@@ -112,7 +112,7 @@ export function FramePanel({ c, upd }: { c: ShortClip; upd: Upd }) {
       )}
       {c.mode === 'fill' && !c.track?.length && (
         <Section title="Что оставить в кадре">
-          <Slider min={-1} max={1} step={0.01} value={[c.focus]} onValueChange={([v]) => upd({ focus: v }, null)} onValueCommit={() => upd({}, 'Студия: фокус')} />
+          <HistorySlider min={-1} max={1} step={0.01} value={[c.focus]} onValueChange={([v]) => upd({ focus: v }, null)} historyLabel={'Студия: фокус'} />
           <div className="flex justify-between text-[11px] text-zinc-500">
             <span>левее</span>
             <span>центр</span>
@@ -121,11 +121,11 @@ export function FramePanel({ c, upd }: { c: ShortClip; upd: Upd }) {
         </Section>
       )}
       <Section title={`Приблизить: ${Math.round(c.zoom * 100)}%`}>
-        <Slider min={1} max={2.5} step={0.01} value={[c.zoom]} onValueChange={([v]) => upd({ zoom: v }, null)} onValueCommit={() => upd({}, 'Студия: увеличение')} />
+        <HistorySlider min={1} max={2.5} step={0.01} value={[c.zoom]} onValueChange={([v]) => upd({ zoom: v }, null)} historyLabel={'Студия: увеличение'} />
       </Section>
       {c.mode === 'blur' && (
         <Section title="Размытие фона">
-          <Slider min={4} max={40} step={1} value={[c.blur]} onValueChange={([v]) => upd({ blur: v }, null)} onValueCommit={() => upd({}, 'Студия: размытие')} />
+          <HistorySlider min={4} max={40} step={1} value={[c.blur]} onValueChange={([v]) => upd({ blur: v }, null)} historyLabel={'Студия: размытие'} />
         </Section>
       )}
     </div>
@@ -214,7 +214,7 @@ export function TextPanel({ c, upd }: { c: ShortClip; upd: Upd }) {
         </div>
       </Section>
       <Section title={`Размер: ${Math.round(look.size * 100)}%`}>
-        <Slider min={0.7} max={1.6} step={0.05} value={[look.size]} onValueChange={([v]) => upd({ subLook: { ...look, size: v } }, null)} onValueCommit={() => upd({}, 'Студия: размер субтитров')} />
+        <HistorySlider min={0.7} max={1.6} step={0.05} value={[look.size]} onValueChange={([v]) => upd({ subLook: { ...look, size: v } }, null)} historyLabel={'Студия: размер субтитров'} />
         <div className="text-[11px] text-zinc-500">Чтобы сдвинуть текст выше или ниже — потяните его прямо на превью</div>
       </Section>
       <Section title={`Фразы (${subs.length})`}>
@@ -864,4 +864,3 @@ function ApiUpload({ c, title, desc, tags }: { c: ShortClip; title: string; desc
     </div>
   )
 }
-

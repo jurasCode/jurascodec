@@ -1,17 +1,16 @@
 // Окно «Студия Shorts» (⌥V) в духе CapCut: слева ролики и авто-нарезка, по центру большое превью 9:16
 // с полосой ролика (субтитры, реклама, обрезка краёв), справа — панель инструментов: Кадр, Текст, Реклама, Публикация.
 
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useRef, useState, useSyncExternalStore } from 'react'
 import { toast } from 'sonner'
 import { Captions, ChevronDown, Crop, Download, Eye, EyeOff, Megaphone, Pause, Play, Plus, ScanFace, Send, Sparkles, Trash2, Wand2, X } from 'lucide-react'
 import { AdPanel, FramePanel, PublishPanel, TextPanel } from '@/components/StudioTabs'
 import { player } from '@/engine/player'
-import { coverScale, focusAt, newShort, overlayEvents, shortLength, suggestFragments, topVideoAt, SHORT_H, SHORT_W } from '@/lib/shorts'
-import { autoProcess, cancelStudio, exportShorts, reveal, setShorts, updShort, useStudio, type StudioTool } from '@/lib/studio'
-import { drawTitle } from '@/lib/titles'
+import { newShort, shortDoc, shortLength, shortToSource, sourceToShort, topVideoAt, SHORT_H, SHORT_W } from '@/lib/shorts'
+import { autoProcess, cancelStudio, exportShorts, reveal, scanFragments, setShorts, updShort, useStudio, type StudioTool } from '@/lib/studio'
 import { cn } from '@/lib/utils'
-import { mediaById, projectEnd, rateOf, setCursor, useEditor } from '@/store/editor'
-import type { ShortClip, TLEvent } from '@/store/types'
+import { projectEnd, srcTime, setCursor, useEditor } from '@/store/editor'
+import type { ShortClip } from '@/store/types'
 
 const NO_SHORTS: ShortClip[] = []
 
@@ -35,7 +34,6 @@ function StudioInner() {
   const regions = useEditor((s) => s.doc.regions)
   const [addOpen, setAddOpen] = useState(false)
   const [expOpen, setExpOpen] = useState(false)
-  const [hint, setHint] = useState<number | null>(null)
   const c = shorts.find((x) => x.id === selId) ?? shorts[0] ?? null
 
   useEffect(() => {
@@ -45,7 +43,7 @@ function StudioInner() {
       if (ev.code === 'Space' && !typing && c) {
         ev.preventDefault()
         ev.stopPropagation()
-        togglePlay(c)
+        togglePlay()
       }
     }
     window.addEventListener('keydown', onKey, true)
@@ -80,19 +78,12 @@ function StudioInner() {
   }
   /** Авто-нарезка: найти живые фрагменты, сделать из них ролики и сразу проставить слежение за лицом и субтитры. */
   const autoCut = async () => {
-    setHint(0)
-    let made: ShortClip[] = []
-    try {
-      const list = await suggestFragments(new AbortController().signal, setHint)
-      if (!list.length) return toast.info('Подходящих фрагментов 20–60 с не нашлось')
-      made = add(list.map((x, i) => ({ start: x.start, end: x.end, name: `Shorts ${shorts.length + i + 1}` })))
-    } catch (err) {
-      return toast.error(`Авто-нарезка: ${String(err)}`)
-    } finally {
-      setHint(null)
-    }
+    const list = await scanFragments()
+    if (!list) return
+    if (!list.length) return toast.info('Подходящих фрагментов 20–60 с не нашлось')
+    const made = add(list.map((x, i) => ({ start: x.start, end: x.end, name: `Shorts ${shorts.length + i + 1}` })))
     const n = await autoProcess(made.map((x) => x.id))
-    toast.success(`Готово роликов: ${made.length}`, { description: n ? 'С субтитрами и слежением за лицом' : undefined })
+    toast.success(`Создано роликов: ${made.length}`, { description: `Применена автообработка: ${n ?? 0}` })
   }
   const magic = async () => {
     if (!c) return
@@ -106,7 +97,7 @@ function StudioInner() {
   }
 
   return (
-    <div className="fixed inset-0 z-50 flex flex-col bg-[#101012] text-[13px] text-zinc-100 [color-scheme:dark]">
+    <div role="dialog" aria-modal="true" aria-label="Студия Shorts" className="fixed inset-0 z-50 flex flex-col bg-[#101012] text-[13px] text-zinc-100 [color-scheme:dark]">
       {/* шапка */}
       <div className="flex h-12 shrink-0 items-center gap-3 border-b border-white/5 px-4">
         <div className="flex size-7 items-center justify-center rounded-lg bg-gradient-to-br from-cyan-400 to-fuchsia-500">
@@ -158,9 +149,9 @@ function StudioInner() {
         {/* ролики */}
         <div className="flex w-64 shrink-0 flex-col border-r border-white/5">
           <div className="space-y-2 p-3">
-            <button className="flex w-full items-center justify-center gap-2 rounded-xl bg-gradient-to-r from-cyan-500 to-fuchsia-500 px-3 py-2.5 font-semibold text-white shadow-lg shadow-fuchsia-500/20 hover:brightness-110 disabled:opacity-50" disabled={hint !== null || !!busy} onClick={autoCut}>
+            <button className="flex w-full items-center justify-center gap-2 rounded-xl bg-gradient-to-r from-cyan-500 to-fuchsia-500 px-3 py-2.5 font-semibold text-white shadow-lg shadow-fuchsia-500/20 hover:brightness-110 disabled:opacity-50" disabled={!!busy} onClick={autoCut}>
               <Sparkles className="size-4" />
-              {hint !== null ? `Слушаю проект… ${Math.round(hint * 100)}%` : 'Авто-нарезка'}
+              Авто-нарезка
             </button>
             <div className="relative">
               <button className="flex w-full items-center justify-center gap-1.5 rounded-xl bg-white/5 px-3 py-2 hover:bg-white/10" onClick={() => setAddOpen(!addOpen)}>
@@ -265,7 +256,7 @@ function ShortCard({ c, active }: { c: ShortClip; active: boolean }) {
   const thumb = useEditor((s) => {
     const hit = topVideoAt(s.doc, Math.min(c.end - 0.01, c.start + 0.5))
     if (!hit?.m.thumbs.length) return null
-    const src = hit.e.offset + (c.start + 0.5 - hit.e.start) * rateOf(hit.e)
+    const src = srcTime(hit.e,Math.max(0,Math.min(c.end-.01,c.start+.5)-hit.e.start))
     return hit.m.thumbs.reduce((a, b) => (Math.abs(b.t - src) < Math.abs(a.t - src) ? b : a)).src
   })
   const busy = useStudio((s) => s.busy)
@@ -319,114 +310,16 @@ const fmtDur = (s: number) => `${Math.floor(s / 60)}:${String(Math.floor(s % 60)
 
 // ------------------------------------------------------------ превью 9:16
 
-function togglePlay(c: ShortClip) {
-  if (useEditor.getState().playing) return player.stop()
-  const cur = useEditor.getState().cursor
-  if (cur < c.start || cur >= c.end - 0.05) setCursor(c.start)
-  player.play()
-}
-
-const imgCache = new Map<string, HTMLImageElement>()
-function imageOf(url: string) {
-  let im = imgCache.get(url)
-  if (!im) {
-    im = new Image()
-    im.src = url
-    im.onload = () => player.requestRender()
-    imgCache.set(url, im)
-  }
-  return im.complete && im.naturalWidth ? im : null
-}
-
-const vidCache = new Map<string, HTMLVideoElement>()
-function videoOf(url: string, local: number) {
-  let v = vidCache.get(url)
-  if (!v) {
-    v = document.createElement('video')
-    v.src = url
-    v.muted = true
-    v.playsInline = true
-    v.preload = 'auto'
-    v.addEventListener('loadeddata', () => player.requestRender())
-    v.addEventListener('seeked', () => player.requestRender())
-    vidCache.set(url, v)
-  }
-  if (v.readyState >= 2 && v.videoWidth) {
-    const dur = Number.isFinite(v.duration) && v.duration > 0 ? v.duration : 10
-    const want = Math.max(0, Math.min(dur - 0.04, local))
-    if (!v.seeking && Math.abs(v.currentTime - want) > 0.08) v.currentTime = want
-    return v
-  }
-  return null
-}
-
-/** Слои поверх ролика (субтитры, реклама) — те же события, что уйдут в рендер. */
-function drawOverlay(g: CanvasRenderingContext2D, c: ShortClip, t: number, W: number, H: number) {
-  const { tracks, events } = overlayEvents(c, false)
-  for (const tr of [...tracks].reverse()) {
-    for (const e of events) {
-      if (e.trackId !== tr.id || t < e.start || t >= e.start + e.length) continue
-      drawEvent(g, e, t - e.start, W, H)
-    }
-  }
-}
-
-function drawEvent(g: CanvasRenderingContext2D, e: TLEvent, local: number, W: number, H: number) {
-  g.save()
-  g.globalAlpha = e.level * (e.fadeIn > 0 ? Math.min(1, local / e.fadeIn) : 1)
-  if (e.gen?.type === 'text') drawTitle(g, e.gen, W, H, local, e.length)
-  else if (e.gen?.type === 'solid') {
-    g.fillStyle = e.gen.color
-    g.fillRect(0, 0, W, H)
-  } else if (e.gen?.type === 'gradient') {
-    const gr = g.createLinearGradient(0, 0, W, H)
-    gr.addColorStop(0, e.gen.color)
-    gr.addColorStop(1, e.gen.color2)
-    g.fillStyle = gr
-    g.fillRect(0, 0, W, H)
-  } else {
-    const m = mediaById(e.mediaId)
-    const pc = e.panCrop?.[0]
-    if (m && pc) {
-      let src: CanvasImageSource | null = null
-      let sw = 0
-      let sh = 0
-      if (m.kind === 'video' && m.url) {
-        const v = videoOf(m.url, local * (e.rate ?? 1))
-        if (v) {
-          src = v
-          sw = v.videoWidth
-          sh = v.videoHeight
-        } else if (m.thumbs[0]?.src) {
-          const im = imageOf(m.thumbs[0].src)
-          if (im) {
-            src = im
-            sw = im.naturalWidth
-            sh = im.naturalHeight
-          }
-        }
-      } else if (m.url) {
-        const im = imageOf(m.url)
-        if (im) {
-          src = im
-          sw = im.naturalWidth
-          sh = im.naturalHeight
-        }
-      }
-      if (src && sw > 0 && sh > 0) {
-        const k = Math.min(W / sw, H / sh) * (pc.scale ?? 1)
-        const w = sw * k
-        const h = sh * k
-        g.drawImage(src, (W - w) / 2 + (pc.x ?? 0) * W, (H - h) / 2 + (pc.y ?? 0) * H, w, h)
-      }
-    }
-  }
-  g.restore()
+function togglePlay() {
+  if(useStudio.getState().busy?.what.startsWith('Экспорт'))return
+  player.togglePause()
 }
 
 function Preview({ c }: { c: ShortClip }) {
   const view = useRef<HTMLCanvasElement>(null)
   const [safe, setSafe] = useState(false)
+  const doc=useEditor(s=>s.doc)
+  const project=useEditor(s=>s.project)
   const busy = useStudio((s) => s.busy)
   const exporting = !!busy?.what.startsWith('Экспорт')
   const drag = useRef<{ y0: number; v0: number } | null>(null)
@@ -438,52 +331,15 @@ function Preview({ c }: { c: ShortClip }) {
     const W = Math.round((H * SHORT_W) / SHORT_H)
     cv.width = W
     cv.height = H
-    const src = document.createElement('canvas')
-    const small = document.createElement('canvas')
-    let raf = 0
-    const draw = () => {
-      const s = useEditor.getState()
-      const pw = s.project.width
-      const ph = s.project.height
-      const sw = Math.min(1920, Math.round(W * coverScale(pw, ph) * Math.max(1, c.zoom)))
-      const sh = Math.round((sw * ph) / pw)
-      player.render(src, { size: { w: sw, h: sh } })
-      const g = cv.getContext('2d')!
-      g.fillStyle = '#000'
-      g.fillRect(0, 0, W, H)
-      const fitW = W
-      const fitH = (W * ph) / pw
-      const cover = H / fitH
-      g.imageSmoothingQuality = 'high'
-      const t = s.cursor - c.start
-      if (c.mode === 'fill') {
-        const k = cover * Math.max(1, c.zoom)
-        const dw = fitW * k
-        const dh = fitH * k
-        const x = (W - dw) / 2 - focusAt(c, t, pw, ph) * ((dw - W) / 2)
-        g.drawImage(src, x, (H - dh) / 2, dw, dh)
-      } else {
-        if (c.mode === 'blur') {
-          const k = cover * 1.05
-          const f = Math.max(2, c.blur / 3)
-          small.width = Math.max(2, Math.round((fitW * k) / f))
-          small.height = Math.max(2, Math.round((fitH * k) / f))
-          small.getContext('2d')!.drawImage(src, 0, 0, small.width, small.height)
-          g.drawImage(small, (W - fitW * k) / 2, (H - fitH * k) / 2, fitW * k, fitH * k)
-          g.fillStyle = 'rgba(0,0,0,0.25)'
-          g.fillRect(0, 0, W, H)
-        }
-        const z = Math.max(1, c.zoom)
-        g.drawImage(src, (W - fitW * z) / 2, (H - fitH * z) / 2, fitW * z, fitH * z)
-      }
-      drawOverlay(g, c, t, W, H)
-      if (safe) {
-        // безопасные зоны: снизу — подпись и кнопки, справа — лайки и комментарии (Shorts и TikTok)
-        g.fillStyle = 'rgba(255,60,90,0.22)'
-        g.fillRect(0, H * 0.8, W, H * 0.2)
-        g.fillRect(W * 0.85, H * 0.35, W * 0.15, H * 0.45)
-        g.fillRect(0, 0, W, H * 0.07)
-      }
+    const sequence=shortDoc(doc,c,project.width,project.height)
+    const proj={...project,width:SHORT_W,height:SHORT_H}
+    return player.showSequence({
+      duration:shortLength(c),doc:sequence,
+      toSource:t=>shortToSource(c,t),fromSource:t=>sourceToShort(c,t),
+      draw(t){
+        player.render(cv,{doc:sequence,project:proj,time:t,size:{w:W,h:H},preview:true})
+        const g=cv.getContext('2d')!
+        g.save()
       if (drag.current && c.subs?.length) {
         const y = (c.subLook?.y ?? 0.68) * H
         g.strokeStyle = 'rgba(34,211,238,0.9)'
@@ -492,25 +348,10 @@ function Preview({ c }: { c: ShortClip }) {
         g.strokeRect(W * 0.05, y - H * 0.05, W * 0.9, H * 0.1)
         g.setLineDash([])
       }
-    }
-    const run = () => {
-      cancelAnimationFrame(raf)
-      raf = requestAnimationFrame(draw)
-    }
-    run()
-    const un = useEditor.subscribe((s, p) => {
-      if (s.cursor !== p.cursor || s.doc !== p.doc || s.media !== p.media) run()
-      // воспроизведение останавливается в конце ролика
-      if (s.playing && s.cursor >= c.end) {
-        player.stop()
-        setCursor(c.start)
-      }
+        g.restore()
+      },
     })
-    return () => {
-      un()
-      cancelAnimationFrame(raf)
-    }
-  }, [c, safe, exporting])
+  },[doc,project,c,exporting])
 
   // субтитры можно перетащить по высоте прямо на превью
   const onDown = (e: React.PointerEvent<HTMLCanvasElement>) => {
@@ -549,9 +390,16 @@ function Preview({ c }: { c: ShortClip }) {
           onPointerDown={onDown}
           onPointerMove={onMove}
           onPointerUp={onUp}
-          onDoubleClick={() => togglePlay(c)}
+          onLostPointerCapture={onUp}
+          onPointerCancel={onUp}
+          onDoubleClick={() => togglePlay()}
         />
       )}
+      {safe&&<div className="pointer-events-none absolute inset-0">
+        <div className="absolute inset-x-0 top-0 h-[7%] bg-rose-500/25"/>
+        <div className="absolute inset-x-0 bottom-0 h-1/5 bg-rose-500/25"/>
+        <div className="absolute right-0 bottom-1/5 h-[45%] w-[15%] bg-rose-500/25"/>
+      </div>}
       <button className="absolute -right-10 top-0 rounded-lg p-1.5 text-zinc-500 hover:bg-white/10 hover:text-white" title="Безопасные зоны Shorts / TikTok (где кнопки и подпись)" onClick={() => setSafe(!safe)}>
         {safe ? <EyeOff className="size-4" /> : <Eye className="size-4" />}
       </button>
@@ -561,16 +409,17 @@ function Preview({ c }: { c: ShortClip }) {
 
 function Transport({ c }: { c: ShortClip }) {
   const playing = useEditor((s) => s.playing)
-  const cursor = useEditor((s) => s.cursor)
-  const t = Math.max(0, Math.min(c.end, cursor) - c.start)
+  const t=useSyncExternalStore(player.subscribeSequence,player.sequenceTime)
   return (
+    <div className="flex flex-col items-center gap-1">
+    <input aria-label="Просмотр готового ролика" type="range" className="h-2 w-full accent-sky-400" min={0} step={.01} max={shortLength(c)} value={t} onChange={ev=>player.seekSequence(Number(ev.target.value))}/>
     <div className="flex items-center gap-4">
       <span className="font-tc w-20 text-right text-[12px] text-zinc-300">{clock(t)}</span>
-      <button className="flex size-10 items-center justify-center rounded-full bg-white text-black hover:scale-105" title="Играть / пауза (пробел)" onClick={() => togglePlay(c)}>
+      <button className="flex size-10 items-center justify-center rounded-full bg-white text-black hover:scale-105" title="Играть / пауза (пробел)" onClick={() => togglePlay()}>
         {playing ? <Pause className="size-4 fill-black" /> : <Play className="ml-0.5 size-4 fill-black" />}
       </button>
       <span className="font-tc w-20 text-[12px] text-zinc-500">{clock(shortLength(c))}</span>
-    </div>
+    </div></div>
   )
 }
 

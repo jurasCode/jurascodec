@@ -1,10 +1,10 @@
 import { ArrowDown, ArrowUp, AudioLines, Plus, Power, X } from 'lucide-react'
-import { Slider } from '@/components/ui/slider'
+import { HistorySlider } from '@/components/HistorySlider'
 import { Button } from '@/components/ui/button'
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from '@/components/ui/dropdown-menu'
 import { AFX_LIST, AFX_PARAMS, afxLabel, afxParam, defaultParams } from '@/lib/audiofx'
 import { cn } from '@/lib/utils'
-import { beginGesture, commit, endGesture, liveUpdate, uid, updateTrack, useEditor } from '@/store/editor'
+import { commit, liveUpdate, uid, updateTrack, useEditor } from '@/store/editor'
 import type { AudioFx, AudioFxType, Doc } from '@/store/types'
 
 /** Плавающее окно «Аудиоэффекты дорожки»: цепочка по порядку, параметры, обход, перестановка. */
@@ -73,16 +73,15 @@ export function AudioFxPanel() {
             {AFX_PARAMS[f.type].map((p) => (
               <div key={p.k} className="flex items-center gap-2 text-[10px]">
                 <span className="w-28 shrink-0 truncate text-muted-foreground">{p.label}</span>
-                <Slider
+                <HistorySlider
                   min={p.min}
                   max={p.max}
                   step={p.step}
                   value={[afxParam(f, p.k)]}
-                  onPointerDown={beginGesture}
                   onValueChange={([v]) =>
                     write(fx.map((x) => (x.id === f.id ? { ...x, params: { ...x.params, [p.k]: v } } : x)))
                   }
-                  onValueCommit={() => endGesture(`${afxLabel(f.type)}: ${p.label.toLowerCase()}`)}
+                  historyLabel={`${afxLabel(f.type)}: ${p.label.toLowerCase()}`}
                   className="flex-1"
                 />
                 <span className="w-14 shrink-0 text-right tabular">

@@ -1,0 +1,465 @@
+{
+  "version": "1.1.0",
+  "date": "2026-12-30",
+  "tests": {
+    "vitest": 248,
+    "rust": 8,
+    "release": 3
+  },
+  "files": {
+    "marathon1": {
+      "audioDuration": 10800,
+      "expectedPauses": 3928,
+      "expectedSeconds": 10800,
+      "frames": 270000,
+      "height": 360,
+      "invalidPTS": 0,
+      "longestQuietSamples": 15381,
+      "maxAudioGapSeconds": 1.8189894035458565e-12,
+      "ok": true,
+      "pauses": 3928,
+      "samplesPerChannel": 518400000,
+      "trackEndDifference": 0,
+      "unexpectedPauses": 0,
+      "videoDuration": 10800,
+      "width": 640
+    },
+    "hour110": {
+      "audioDuration": 3600,
+      "expectedPauses": 1080,
+      "expectedSeconds": 3600,
+      "frames": 86400,
+      "height": 180,
+      "invalidPTS": 0,
+      "longestQuietSamples": 15381,
+      "maxAudioGapSeconds": 4.547473508864641e-13,
+      "ok": true,
+      "pauses": 1080,
+      "samplesPerChannel": 172800000,
+      "trackEndDifference": 0,
+      "unexpectedPauses": 0,
+      "videoDuration": 3600,
+      "width": 320
+    },
+    "fullhd110": {
+      "audioDuration": 108,
+      "expectedPauses": 39,
+      "expectedSeconds": 108,
+      "frames": 2700,
+      "height": 1080,
+      "invalidPTS": 0,
+      "longestQuietSamples": 15381,
+      "maxAudioGapSeconds": 1.4210854715202004e-14,
+      "ok": true,
+      "pauses": 39,
+      "samplesPerChannel": 5184000,
+      "trackEndDifference": 0,
+      "unexpectedPauses": 0,
+      "videoDuration": 108,
+      "width": 1920
+    },
+    "ultra110": {
+      "audioDuration": 20,
+      "expectedPauses": 6,
+      "expectedSeconds": 20,
+      "frames": 600,
+      "height": 2160,
+      "invalidPTS": 0,
+      "longestQuietSamples": 15381,
+      "maxAudioGapSeconds": 3.552713678800501e-15,
+      "ok": true,
+      "pauses": 6,
+      "samplesPerChannel": 960000,
+      "trackEndDifference": 0,
+      "unexpectedPauses": 0,
+      "videoDuration": 20,
+      "width": 3840
+    },
+    "ultra110copy": {
+      "audioDuration": 12,
+      "expectedPauses": 3,
+      "expectedSeconds": 12,
+      "frames": 360,
+      "height": 2160,
+      "invalidPTS": 0,
+      "longestQuietSamples": 15381,
+      "maxAudioGapSeconds": 1.7763568394002505e-15,
+      "ok": true,
+      "pauses": 3,
+      "samplesPerChannel": 576000,
+      "trackEndDifference": 0,
+      "unexpectedPauses": 0,
+      "videoDuration": 12,
+      "width": 3840
+    }
+  },
+  "checks": {
+    "before3h": {
+      "mount": 123,
+      "plan3h": 3263,
+      "segs": 2651,
+      "worstGap": 3262,
+      "ticks": 3,
+      "openMs": 146,
+      "opened": 80,
+      "historyMs": 30,
+      "undoOK": true,
+      "save": true,
+      "saveMs": 32,
+      "reopen": true,
+      "reopenMs": 501,
+      "clips": 5000,
+      "end": 10800,
+      "missing": 0
+    },
+    "after3h": {
+      "mount": 119,
+      "plan3h": 2067,
+      "segs": 2500,
+      "worstGap": 37,
+      "ticks": 84,
+      "openMs": 0,
+      "opened": 0,
+      "historyMs": 26,
+      "undoOK": true,
+      "save": true,
+      "saveMs": 31,
+      "reopen": true,
+      "reopenMs": 488,
+      "clips": 5000,
+      "end": 10800,
+      "missing": 0
+    },
+    "crashbefore1": {
+      "saves": [
+        true,
+        true,
+        true
+      ],
+      "auto": {
+        "name": "Нагрузочная проверка",
+        "modified": "2026-12-30T02:33:57.105Z",
+        "events": 5000
+      },
+      "checkpoint": {
+        "name": "Нагрузочная проверка",
+        "modified": "2026-12-30T02:33:52.459Z",
+        "events": 5000
+      },
+      "dirty": true
+    },
+    "restored1": {
+      "recovered": true,
+      "backups": [
+        [
+          5000,
+          "версия 2"
+        ],
+        [
+          5000,
+          "версия 1"
+        ],
+        [
+          5000,
+          "версия 0"
+        ]
+      ],
+      "dirty": true,
+      "clips": 5000,
+      "last": "ВОССТАНОВЛЕНО",
+      "notes": "Монтаж 33",
+      "missing": 0
+    },
+    "deep110": {
+      "mount": 33,
+      "version": "1.1.0",
+      "seek": {
+        "max": 1,
+        "stale": 0,
+        "pixelChecks": 80
+      },
+      "abort": "AbortError: Отменено",
+      "cancel": {
+        "progress": 0.0012006172839506173,
+        "ms": 881,
+        "old": "sentinel"
+      },
+      "denseAudio": {
+        "peak": 0.07384023070335388,
+        "length": 384000,
+        "tracks": 32
+      },
+      "backups": [
+        [
+          5000,
+          "версия 2"
+        ],
+        [
+          5000,
+          "версия 1"
+        ],
+        [
+          5000,
+          "версия 0"
+        ]
+      ]
+    },
+    "largeopen110": {
+      "r": true,
+      "tracks": 32,
+      "clips": 5000,
+      "end": 10800,
+      "missing": 0,
+      "segments": 2500,
+      "frames": 270000,
+      "ms": 1733
+    },
+    "marathon1": {
+      "file": {
+        "bytes": 1052713516,
+        "frames": 270000,
+        "mode": "quality"
+      },
+      "back": 0,
+      "minutes": 180,
+      "elapsed": 471600,
+      "maxInterval": 1448,
+      "times": {
+        "plan": 10781,
+        "audio": 116300,
+        "total": 471588
+      },
+      "direct": 270000
+    },
+    "hour110": {
+      "file": {
+        "bytes": 94994809,
+        "frames": 86400,
+        "mode": "quality"
+      },
+      "back": 0,
+      "minutes": 60,
+      "elapsed": 113,
+      "times": {
+        "plan": 2305,
+        "audio": 22748,
+        "total": 112503
+      }
+    },
+    "fullhd110": {
+      "file": {
+        "bytes": 41910171,
+        "frames": 2700,
+        "mode": "quality"
+      },
+      "back": 0,
+      "minutes": 108,
+      "elapsed": 13584,
+      "maxInterval": 106,
+      "times": {
+        "plan": 81,
+        "audio": 935,
+        "total": 13580
+      },
+      "direct": 2700
+    },
+    "ultra110": {
+      "first": {
+        "bytes": 17273564,
+        "frames": 600,
+        "mode": "bitrate",
+        "ms": 15564,
+        "direct": 600
+      },
+      "source": [
+        3840,
+        2160,
+        20,
+        "ready"
+      ],
+      "second": {
+        "bytes": 21623838,
+        "frames": 360,
+        "mode": "quality",
+        "ms": 7055,
+        "direct": 360
+      }
+    }
+  },
+  "memory": {
+    "marathon1": [
+      {
+        "cmd": "jurascodec",
+        "observations": 117,
+        "firstKiB": 162656,
+        "lastKiB": 247264,
+        "maxKiB": 474192
+      },
+      {
+        "cmd": "jcenc",
+        "observations": 116,
+        "firstKiB": 48208,
+        "lastKiB": 254880,
+        "maxKiB": 264384
+      }
+    ],
+    "hour110": [
+      {
+        "cmd": "jurascodec",
+        "observations": 55,
+        "firstKiB": 209376,
+        "lastKiB": 321152,
+        "maxKiB": 549168
+      },
+      {
+        "cmd": "jcenc",
+        "observations": 54,
+        "firstKiB": 48576,
+        "lastKiB": 57168,
+        "maxKiB": 57168
+      }
+    ]
+  },
+  "notes": {
+    "memory": "Выборочные замеры RSS основных процессов без WebContent, GPU и краткоживущих процессов. Первый прогон marathon1 выполнен до последних правок в нативном кодировщике.",
+    "fullhd110": "Значение minutes для этого теста означает количество секунд. Полная длительность 108 с.",
+    "timer": "maxInterval — интервал тестового таймера в том числе в фоновом режиме."
+  },
+  "native": {
+    "ua": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko)",
+    "steps": [
+      "превью звука: один клип, стоп и повторный пуск, стык на 6 с, макс. ошибка 0.000000",
+      "превью музыки: 44100 → 48000 Гц, пик 0.2441, макс. скачок на стыке 0.0142",
+      "аудиочасы: 48000 Гц, пик 0.2441 → 0.2441, после стопа 0.0000",
+      "эффекты: яркость кадра 92.6 → 120.4 (×1.30)",
+      "маска: центр 359, угол 0; инверсия: центр 0, угол 297",
+      "хромакей: зелёный 255 → 0; цветокоррекция −1 ст.: 255 → 128",
+      "вложенный: яркость 120.4 → 120.4",
+      "наложение: умножение на белый 120.4 (было 120.4), разница с белым 134.6",
+      "кэш превью: 2.00 с за 545 мс, кадр 960×540, яркость 120.4 (живой 120.4), сброс при правке true",
+      "аудио: без эффектов -12.9 LUFS, пик -12.2; лимитер +12 дБ с потолком −6 → пик -6.5; цепочка из 6 эффектов → -12.0 LUFS",
+      "проект: 2 событий, конец 5.00 с",
+      "h264 (нативно): 74787 байт, режим quality, за 505 мс",
+      "vp9 (потоково): 218755 байт за 952 мс",
+      "переимпорт: ready, 960×540, 3.00 с, звук true",
+      "защита экспорта: отсутствующий исходник обнаружен, старый файл сохранён, пакет получил номера 2 и 3",
+      "управление плеером: 1 видео со звуком, 3 перемотки, пауза, быстрый старт/стоп, запись за границей проекта без включения микрофона",
+      "hevc из видеоисточника: 154176 байт, режим bitrate, за 703 мс; vp9 открывается: ready, 3.02 с, звук true",
+      "звук WebM: резервный декодер, пик 0.2459",
+      "jurasCodec: 124433 байт, 90 кадров, режим quality, 1174 мс; открывается: ready, 1920×1080, 3.00 с, звук true",
+      "пропавший LUT: Недоступен файл LUT · QA/candidate110/нет-такого.cube",
+      "стабилизация: ключей 120, увеличение 102%, размах дрожания по X 22 → 3.2 пикс.",
+      "реверс и кривая скорости: 2.00 с и 2.00 с за 2.8 с",
+      "автосубтитры: 1 фраз за 0.5 с (ok), начало 1.00 с: «Проверка звука привет это тест монтажа и субтитров»",
+      "HDR 10 бит: 640×360, HDR-пометка true, прямых кадров 30/30 за 0.5 с",
+      "GPU-превью: видеокарта, 3.0 мс против 78.0 мс на процессоре, отличие 0.85 из 255",
+      "Студия Shorts: 1080×1920 (60 кадров) и 1080×1920 (60), за 2.3 с, проект возвращён: true",
+      "озвучка рекламы: 3.04 с, в медиатеке ready",
+      "Студия Shorts 2–5: авто-кадр 2 ключей за 0.7 с, субтитры «Проверка звука привет это тест монтажа и субтитров» (2 фраз), событий в ролике 12, кадров 240 (ждём 240), фрагменты [[0,30]]",
+      "кадр превью после двух пресетов отличается от одного второго на 0.18 из 255",
+      "окно цветокоррекции: кнопок пресетов 24, грейдов у клипа 1, после двух пресетов настройки второго: true, перекрытий плиток 0; {\"temp\":0.42,\"tint\":-0.04,\"gainX\":0.177,\"gainY\":0.177,\"gainL\":0,\"hl\":0.04,\"sat\":1.08,\"vib\":0.1}",
+      "умный рендер: 109 кадр/с, 4.5 МБ, прямых кадров 1013/1020, перерисовок слоя 16, неизменных кадров нарисовано 33; файл: ready, 34.00 с; отличие от сборки в окне (из 255): чистое 0.01, кроссфейд 2.30, цвет 0.98, титр 0.98, наезд 0.29, появление+обрезка+размытие 2.02, хромакей+маска 0.58, шторка 1.75, кривые 0.83, LUT 0.77, диафрагма 2.17, фото с наездом, колёса, ключи 1.08, фото: ключи эффекта 0.86, титр: анимация 0.11, титр на чёрном 0.00",
+      "звук окнами: 66 с, целиком -12.93 LUFS, в файле -12.93 LUFS, длина звука 66.00 с, 3483 мс",
+      "шина −6 дБ → -6.0 дБ; шумоподавление: шум -16.5 дБ, тон -0.08 дБ, сдвиг 8 отсч.",
+      "ProRes этапы: план 31 мс, звук 166 мс, всё 515 мс",
+      "ProRes: 3.0 МБ, 60 кадров, 1664 мс; открывается: ready, 960×540, звук true",
+      "прокси: 960×540, 3.00 с (исходник 3.00 с), 638 мс",
+      "импорт по пути: ready, asset://localhost/%2Fpri…, 3.00 с",
+      "сохранение: true",
+      "изменения: после правки dirty=true, после сохранения чисто=true; копии: есть, есть, —",
+      "открытие: событий 5, медиа ready, пропавших 0"
+    ],
+    "features": {
+      "canvasFilter": false,
+      "VideoEncoder": true,
+      "VideoDecoder": true,
+      "AudioEncoder": true,
+      "AudioDecoder": true,
+      "avc": true,
+      "hevc": true,
+      "av1": false,
+      "vp9": true,
+      "aac": true,
+      "opus": true
+    },
+    "ok": true
+  },
+  "formats": {
+    "photo.png": {
+      "status": "ready",
+      "kind": "image",
+      "v": true,
+      "a": false,
+      "dur": null,
+      "size": "1254x1254",
+      "thumbs": 1,
+      "events": [
+        "video→video"
+      ]
+    },
+    "photo.jpg": {
+      "status": "ready",
+      "kind": "image",
+      "v": true,
+      "a": false,
+      "dur": null,
+      "size": "1254x1254",
+      "thumbs": 1,
+      "events": [
+        "video→video"
+      ]
+    },
+    "photo.heic": {
+      "status": "ready",
+      "kind": "image",
+      "v": true,
+      "a": false,
+      "dur": null,
+      "size": "1254x1254",
+      "thumbs": 1,
+      "events": [
+        "video→video"
+      ]
+    },
+    "tone.wav": {
+      "status": "ready",
+      "kind": "audio",
+      "v": false,
+      "a": true,
+      "dur": 3,
+      "size": "0x0",
+      "thumbs": 0,
+      "events": [
+        "audio→audio"
+      ]
+    },
+    "tone.m4a": {
+      "status": "ready",
+      "kind": "audio",
+      "v": false,
+      "a": true,
+      "dur": 3,
+      "size": "0x0",
+      "thumbs": 0,
+      "events": [
+        "audio→audio"
+      ]
+    },
+    "tone.aiff": {
+      "status": "ready",
+      "kind": "audio",
+      "v": false,
+      "a": true,
+      "dur": 3,
+      "size": "0x0",
+      "thumbs": 0,
+      "events": [
+        "audio→audio"
+      ]
+    },
+    "photoInPreview": {
+      "brightness": 105
+    },
+    "newTracks": "video:1 | video:0 | video:1 | audio:0 | audio:1"
+  }
+}

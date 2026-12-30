@@ -89,7 +89,7 @@ export async function runSelfTest(dir: string) {
       const music = sineWav(length, 443.375, 44100)
       await write(`${dir}/music.wav`, new Uint8Array(await music.arrayBuffer()))
       const [musicId] = await importPaths([`${dir}/music.wav`, `${dir}/music.wav`])
-      if (!musicId || useEditor.getState().media.filter((m) => m.id === musicId).length !== 1) throw new Error('Ошибка повторного импорта музыки')
+      if (!musicId || useEditor.getState().media.filter((m) => m.path === `${dir}/music.wav`).length !== 1) throw new Error('Ошибка повторного импорта музыки')
       const musicDoc = { ...testDoc, events: [{ ...clip, mediaId: musicId }] }
       const converted = new OfflineAudioContext(2, length * sr, sr)
       const musicPreview = new PreviewAudio(converted)
@@ -270,6 +270,24 @@ export async function runSelfTest(dir: string) {
     const m = useEditor.getState().media.find((x) => x.id === vid)
     step(`переимпорт: ${m?.status}, ${m?.width}×${m?.height}, ${m?.duration?.toFixed(2)} с, звук ${m?.hasAudio}`)
     placeMedia(vid, 0)
+    {
+      const { invoke } = await import('@tauri-apps/api/core')
+      const { batchPaths } = await import('@/lib/saveFile')
+      const path = `${dir}/preserved.mp4`
+      await write(path, new TextEncoder().encode('keep'))
+      const doc = useEditor.getState().doc
+      const broken = { ...doc, events: doc.events.map(e => ({ ...e, mediaId: 'missing', name: 'missing.mov' })) }
+      const signal = new AbortController().signal
+      const err = await ejc({
+        preset: 'h264', quality: 'medium', scale: 0.5, range: { start: 0, end: 1 }, audio: true,
+        doc: broken, signal, onProgress: () => {},
+      }, path).then(() => '', String)
+      const saved = await invoke<string>('read_text', { path })
+      if (!err.includes('missing.mov') || saved !== 'keep') throw new Error('Сбой защиты результата при отсутствии исходника')
+      const files = await batchPaths(dir, ['preserved.mp4', 'preserved.mp4'], signal)
+      if (files[0] !== `${dir}/preserved (2).mp4` || files[1] !== `${dir}/preserved (3).mp4`) throw new Error('Совпали имена файлов')
+      step('защита экспорта: отсутствующий исходник обнаружен, старый файл сохранён, пакет получил номера 2 и 3')
+    }
     {
       const { player } = await import('@/engine/player')
       const { setCursor } = await import('@/store/editor')
@@ -486,6 +504,7 @@ export async function runSelfTest(dir: string) {
         )
         .catch((e) => (lutErr = (e as Error).message))
       step(`пропавший LUT: ${lutErr || 'ошибки нет!'}`)
+      if (!lutErr.includes('нет-такого.cube')) throw new Error('Не обнаружен отсутствующий LUT')
       // стабилизация: «дрожащий» ролик с известными смещениями кадров — после компенсации дрожание почти исчезает
       const [shk] = await importPaths([`${dir}/shake.mp4`]).catch(() => [] as string[])
       if (shk) {
@@ -874,7 +893,7 @@ export async function runUpdateTest(dir: string) {
     report.found = info
     if (info) {
       let last = 0
-      await installUpdate((_, bytes) => (last = bytes))
+      await installUpdate(info.version, getUpdateUrl(), (_, bytes) => (last = bytes))
       report.downloadedBytes = last
       report.installed = true
     }

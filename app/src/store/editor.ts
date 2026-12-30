@@ -1,4 +1,5 @@
 import { create } from 'zustand'
+import { emptyLibrary, libraryEntries, normalizeLibrary, pruneLibrary } from '@/lib/library'
 import { quantize } from '@/lib/time'
 import type { UpdateInfo } from "@/lib/updates"
 import type {
@@ -11,6 +12,7 @@ import type {
   FxType,
   Generator,
   MediaItem,
+  MediaLibrary,
   PreviewQuality,
   PreviewSize,
   ProjectSettings,
@@ -25,7 +27,8 @@ import type {
   Bus,
   ShortClip,
 } from './types'
-import { mapNested } from '@/lib/flatten'
+import { mapNested, validateNests } from '@/lib/flatten'
+import { validateProject } from '@/lib/validateProject'
 
 import { rateOf, sliceEvent, srcTime } from '@/lib/clipTime'
 export { rateOf, speedAt, speedIntegral, srcSpan, srcTime } from '@/lib/clipTime'
@@ -72,6 +75,7 @@ const emptyDoc = (): Doc => ({ tracks: [], events: [], markers: [], regions: [] 
 interface HistoryEntry {
   doc: Doc
   label: string
+  removedMedia?: { item: MediaItem; index: number }[]
 }
 
 export interface EditorState {
@@ -98,6 +102,8 @@ export interface EditorState {
 
   pxPerSec: number
   snap: boolean
+  editTool: import('@/lib/editTools').EditTool
+  rippleScope: 'tracks' | 'markers' | 'all'
   autoRipple: boolean
   ignoreGrouping: boolean
   autoCrossfade: boolean
@@ -114,6 +120,7 @@ export interface EditorState {
   dockTab: DockTab
   notes: string
 
+  pasteOptionsOpen:boolean
   shortcutsOpen: boolean
   propsOpen: boolean
   gotoOpen: boolean
@@ -122,15 +129,17 @@ export interface EditorState {
   startOpen: boolean
   dirty: boolean
   /** последняя правка для post-edit ripple (F): дорожки, место и величина сдвига */
-  lastEdit: { trackIds: string[]; at: number; delta: number } | null
+  lastEdit: { trackIds: string[]; at: number; delta: number } | { removed: RemovedSpan[] } | null
   savePrompt: { action: string; resolve: (a: 'save' | 'discard' | 'cancel') => void } | null
   startCancelable: boolean
   projectPath: string | null
   projectCreated: string | null
   missingMedia: string[]
   updateFound: UpdateInfo | null
+  updateInstalled: UpdateInfo | null
   showEnvelopes: boolean
   renderOpen: boolean
+  renderToTrack: boolean
   eventPropsId: string | null
   trimmer: { mediaId: string; in: number; out: number } | null
   motionTarget: { kind: 'event' | 'track'; id: string } | null
@@ -167,7 +176,7 @@ export const useEditor = create<EditorState>(() => ({
 
   pxPerSec: 60,
   snap: true,
-  autoRipple: false,
+  autoRipple: false, editTool:'normal', rippleScope:'tracks',
   ignoreGrouping: false,
   autoCrossfade: true,
   quantizeFrames: true,
@@ -183,6 +192,7 @@ export const useEditor = create<EditorState>(() => ({
   dockTab: 'media',
   notes: '',
 
+  pasteOptionsOpen:false,
   shortcutsOpen: false,
   propsOpen: false,
   gotoOpen: false,
@@ -197,8 +207,9 @@ export const useEditor = create<EditorState>(() => ({
   projectCreated: null,
   missingMedia: [],
   updateFound: null,
+  updateInstalled: null,
   showEnvelopes: true,
-  renderOpen: false,
+  renderOpen: false, renderToTrack:false,
   eventPropsId: null,
   trimmer: null,
   motionTarget: null,
@@ -241,6 +252,16 @@ function trimHistory(list: HistoryEntry[]): HistoryEntry[] {
   return cut > 0 ? capped.slice(cut) : capped
 }
 
+function selectionIn(s: EditorState, doc: Doc) {
+  const ids = s.selectedIds.length || s.fxTarget ? new Set(doc.events.map((e) => e.id)) : null
+  const fx=s.fxTarget
+  return {
+    fxTarget:fx && (fx.startsWith('track:') ? doc.tracks.some(t=>t.id===fx.slice(6)) : ids?.has(fx)) ? fx : null,
+    selectedIds: ids && !s.selectedIds.every((id) => ids.has(id)) ? s.selectedIds.filter((id) => ids.has(id)) : s.selectedIds,
+    selectedTrackId: s.selectedTrackId && doc.tracks.some((t) => t.id === s.selectedTrackId) ? s.selectedTrackId : null,
+  }
+}
+
 /** Атомарная правка документа с записью в историю. */
 export function commit(label: string, recipe: (d: Doc) => Doc) {
   const s = get()
@@ -248,6 +269,8 @@ export function commit(label: string, recipe: (d: Doc) => Doc) {
   if (next === s.doc) return
   set({
     doc: next,
+    ...selectionIn(s, next),
+    lastEdit: null,
     past: trimHistory([...s.past, { doc: s.doc, label }]),
     future: [],
     lastAction: label,
@@ -256,10 +279,14 @@ export function commit(label: string, recipe: (d: Doc) => Doc) {
 
 /** Начало жеста (перетаскивание): изменения идут «вживую», в историю — один шаг. */
 export function beginGesture() {
-  set({ gestureStart: get().doc })
+  set({ gestureStart: get().doc, lastEdit: null })
 }
 export function liveUpdate(recipe: (d: Doc) => Doc) {
   set({ doc: recipe(get().doc) })
+}
+export function cancelGesture(original = get().gestureStart) {
+  const s = get()
+  if (original && s.gestureStart === original) set({ doc: original, gestureStart:null, ...selectionIn(s, original) })
 }
 export function endGesture(label: string) {
   const s = get()
@@ -278,12 +305,17 @@ export function undo() {
   const s = get()
   const prev = s.past[s.past.length - 1]
   if (!prev) return
+  const media = prev.removedMedia ? [...s.media] : s.media
+  for (const { item, index } of prev.removedMedia ?? []) {
+    if (!media.some((m) => m.id === item.id)) media.splice(index, 0, item)
+  }
   set({
     doc: prev.doc,
-    selectedIds: s.selectedIds.filter((id) => prev.doc.events.some((e) => e.id === id)),
+    media,
+    ...selectionIn(s, prev.doc),
     lastEdit: null,
     past: s.past.slice(0, -1),
-    future: [{ doc: s.doc, label: prev.label }, ...s.future],
+    future: [{ ...prev, doc: s.doc }, ...s.future],
     lastAction: `Отменено: ${prev.label}`,
   })
 }
@@ -294,9 +326,10 @@ export function redo() {
   if (!next) return
   set({
     doc: next.doc,
-    selectedIds: s.selectedIds.filter((id) => next.doc.events.some((e) => e.id === id)),
+    media: next.removedMedia ? s.media.filter((m) => !next.removedMedia!.some(({ item }) => item.id === m.id)) : s.media,
+    ...selectionIn(s, next.doc),
     lastEdit: null,
-    past: [...s.past, { doc: s.doc, label: next.label }],
+    past: [...s.past, { ...next, doc: s.doc }],
     future: s.future.slice(1),
     lastAction: `Повторено: ${next.label}`,
   })
@@ -312,8 +345,73 @@ export function projectEnd(doc: Doc = get().doc) {
   return doc.events.reduce((m, e) => Math.max(m, e.start + e.length), 0)
 }
 
+const mediaIndexes=new WeakMap<MediaItem[],Map<string,MediaItem>>()
 export function mediaById(id: string | null) {
-  return id ? get().media.find((m) => m.id === id) : undefined
+  if(!id)return undefined
+  const media=get().media
+  if(media.length<64)return media.find(m=>m.id===id)
+  let mediaIndex=mediaIndexes.get(media)
+  if(!mediaIndex){
+    mediaIndex=new Map(media.map(m=>[m.id,m]))
+    mediaIndexes.set(media,mediaIndex)
+  }
+  return mediaIndex.get(id)
+}
+
+/** Учитываем только достижимые сцены. Определения после разворачивания могут остаться в словаре. */
+export function usesMedia(id: string, doc = rootDoc()) {
+  const seen = new Set<string>()
+  const visit = (part: Pick<Doc, 'events' | 'shorts'>): boolean => {
+    if (part.shorts?.some((c) => c.banner?.mediaId === id || c.banner?.voice?.mediaId === id)) return true
+    for (const e of part.events) {
+      if (e.mediaId === id || e.takes?.some((take) => take.mediaId === id)) return true
+      if (e.nestId && !seen.has(e.nestId)) {
+        seen.add(e.nestId)
+        const inner = doc.nests?.[e.nestId]
+        if (inner && visit(inner)) return true
+      }
+    }
+    return false
+  }
+  return visit(doc)
+}
+
+/** Медиатека и ссылки удаляются одним действием. В историю попадают только удалённые записи. */
+export function removeProjectMedia(ids: string[], offlineOnly = false) {
+  const s = get()
+  const removedMedia = s.media.flatMap((item, index) =>
+    ids.includes(item.id) && (offlineOnly ? item.status === 'offline' : item.status !== 'loading' && !usesMedia(item.id, rootDoc(s)))
+      ? [{ item, index }] : [])
+  if (!removedMedia.length) return false
+  const gone = new Set(removedMedia.map(({ item }) => item.id))
+  const keep = (e: TLEvent) => !e.mediaId || !gone.has(e.mediaId)
+  const clean = <T extends Doc | Nest>(d: T): T => ({
+    ...d,
+    events: d.events.filter(keep).map((e) => {
+      if (!e.takes?.some((tk) => gone.has(tk.mediaId))) return e
+      const active = e.takes[e.takeIndex ?? 0]
+      const takes = e.takes.filter((tk) => !gone.has(tk.mediaId))
+      return { ...e, takes, takeIndex: Math.max(0, takes.indexOf(active)) }
+    }),
+    shorts: d.shorts?.map((c) => {
+      const b = c.banner
+      if (!b) return c
+      const voice = b.voice?.mediaId && gone.has(b.voice.mediaId) ? { ...b.voice, mediaId: undefined } : b.voice
+      return { ...c, banner: { ...b, mediaId: b.mediaId && gone.has(b.mediaId) ? undefined : b.mediaId, voice } }
+    }),
+  })
+  const cleaned = offlineOnly ? clean(s.doc) : s.doc.nests ? {...s.doc} : s.doc
+  const doc = cleaned.library ? { ...cleaned, library:pruneLibrary(cleaned.library,gone) } : cleaned
+  if (doc.nests) doc.nests = Object.fromEntries(Object.entries(doc.nests).map(([id, n]) => [id, clean(n)]))
+  const label = offlineOnly ? 'Удаление отсутствующих медиа' : 'Удаление из медиатеки'
+  set({
+    doc, ...selectionIn(s, doc), lastAction: label, lastEdit: null,
+    media: s.media.filter((m) => !gone.has(m.id)),
+    past: trimHistory([...s.past, { doc: s.doc, label, removedMedia }]), future: [],
+    trimmer: s.trimmer && gone.has(s.trimmer.mediaId) ? null : s.trimmer,
+    clipboard: s.clipboard?.events.some((e) => !keep(e)) ? null : s.clipboard,
+  })
+  return true
 }
 
 /** Максимальная длина исходника для события (Infinity — для картинок и генераторов). */
@@ -326,8 +424,8 @@ export function sourceLimit(e: TLEvent) {
 /** id выбранных событий + их групп (если группировка не игнорируется). */
 export function expandGroups(ids: string[], doc: Doc = get().doc) {
   if (get().ignoreGrouping) return ids
-  const groups = new Set(doc.events.filter((e) => ids.includes(e.id) && e.groupId).map((e) => e.groupId))
   const out = new Set(ids)
+  const groups = new Set(doc.events.filter((e) => out.has(e.id) && e.groupId).map((e) => e.groupId))
   for (const e of doc.events) if (e.groupId && groups.has(e.groupId)) out.add(e.id)
   return [...out]
 }
@@ -390,6 +488,37 @@ export function insertTrack(kind: TrackKind) {
   }))
   set({ selectedTrackId: t.id })
   return t
+}
+
+export function moveTrack(id:string, index:number, live=false) {
+  const change = (d:Doc)=>{
+    const from = d.tracks.findIndex(t=>t.id===id)
+    const to = Math.max(0,Math.min(index,d.tracks.length-1))
+    if(from<0 || from===to)return d
+    const tracks=d.tracks.slice()
+    tracks.splice(to,0,tracks.splice(from,1)[0])
+    return {...d,tracks}
+  }
+  if(live) liveUpdate(change)
+  else commit('Перемещение дорожки',change)
+}
+
+export function duplicateTrack(id:string) {
+  const source = get().doc.tracks.find(t=>t.id===id)
+  if(!source) return
+  const name=source.name || (source.kind==='video'?'Видео':'Аудио')
+  const track={...source,id:uid(),name:name+' · копия',videoFx:source.videoFx?.map(f=>({...f,id:uid()})),afx:source.afx?.map(f=>({...f,id:uid()}))}
+  const groups = new Map<string,string>()
+  commit('Дублирование дорожки',d=>{
+    const index=d.tracks.indexOf(source)+1
+    const clips=d.events.filter(e=>e.trackId===id).map(e=>{
+      if(e.groupId && !groups.has(e.groupId))groups.set(e.groupId,uid())
+      return {...e,id:uid(),trackId:track.id,groupId:e.groupId?groups.get(e.groupId)!:null,fx:e.fx.map(f=>({...f,id:uid()}))}
+    })
+    return {...d,tracks:[...d.tracks.slice(0,index),track,...d.tracks.slice(index)],events:[...d.events,...clips]}
+  })
+  set({ selectedTrackId:track.id })
+  return track
 }
 
 export function deleteTrack(id: string) {
@@ -464,36 +593,96 @@ function ensureTrack(d: Doc, kind: TrackKind, preferId?: string | null): { doc: 
 
 // ---------------------------------------------------------------- события
 
-/** Поместить медиа на таймлайн: видео+аудио создаются сгруппированными. */
-export function placeMedia(mediaId: string, at: number, trackId?: string | null, range?: { in: number; out: number }) {
-  const m = mediaById(mediaId)
-  if (!m || m.status !== 'ready') return
-  const offset = range && m.kind !== "image" ? range.in : 0
-  const len = range ? range.out - range.in : m.kind === "image" ? 5 : m.duration
-  if (!Number.isFinite(len) || len <= 0 || !Number.isFinite(at)) return
-  const start = q(Math.max(0, at))
-  const groupId = m.hasVideo && m.hasAudio ? uid() : null
-  const created: string[] = []
-  commit(`Добавление «${m.name}»`, (d0) => {
-    let d = d0
-    const target = d.tracks.find((t) => t.id === trackId)
-    if (m.hasVideo || m.kind === 'image') {
-      const r = ensureTrack(d, 'video', trackId?.startsWith('new:') ? trackId : target?.kind === 'video' ? target.id : null)
-      d = r.doc
-      const e = makeEvent({ trackId: r.id, kind: 'video', mediaId, name: m.name, start, length: len, groupId, offset })
-      created.push(e.id)
-      d = { ...d, events: [...d.events, e] }
-    }
-    if (m.hasAudio) {
-      const r = ensureTrack(d, 'audio', trackId?.startsWith('new:') ? trackId : target?.kind === 'audio' ? target.id : null)
-      d = r.doc
-      const e = makeEvent({ trackId: r.id, kind: 'audio', mediaId, name: m.name, start, length: len, groupId, offset })
-      created.push(e.id)
-      d = { ...d, events: [...d.events, e] }
-    }
-    return d
+export function editLibrary(label:string, change:(library:MediaLibrary)=>MediaLibrary) {
+  commit(label,d=>({...d,library:change(d.library??emptyLibrary)}))
+}
+
+export function saveSubclip(name?:string) {
+  const {trimmer:t,doc}=get()
+  if(!t || !(t.out>t.in) || t.in<0)return
+  const m=mediaById(t.mediaId)
+  if(!m || m.kind==='image' || t.out>m.duration+1e-6)return
+  const next={ ...t,id:uid(),name:name?.trim() || m.name+' · '+((doc.library?.ranges.filter(a=>a.mediaId===m.id).length??0)+1) }
+  editLibrary('Сохранение фрагмента',l=>({...l,ranges:[...l.ranges,next]}))
+  return next
+}
+
+export function placeMedia(mediaId: string, at: number, trackId?: string|null, range?:{in:number;out:number}) {
+  placeSequence([mediaId], at, trackId, range)
+}
+
+/** Обрабатываем весь набор одной транзакцией. Квантование отдельных
+ * начал создавало короткие дубли звука на стыках дробных длительностей. */
+export function placeSequence(ids:string[], at:number, trackId?:string|null, range?:{in:number;out:number}){
+  if(!ids.length || !Number.isFinite(at))return
+  const s=get()
+  const entries=libraryEntries(s.media,s.doc.library)
+  const ready=ids.flatMap(id=>{
+    const row=entries.get(id)
+    if(!row || row.item.status!=='ready')return []
+    const {item:m}=row
+    const excerpt=range??row.range
+    const offset=excerpt && m.kind!=='image'?excerpt.in:0
+    const length=excerpt?excerpt.out-excerpt.in:m.kind==='image'?5:m.duration
+    if(!Number.isFinite(offset+length)||length<=0||offset<0||m.kind!=='image' && offset+length>m.duration+1e-6)return []
+    return [{...row,length,offset}]
   })
-  set({ selectedIds: created })
+  if(!ready.length)return
+  const created:TLEvent[]=[]
+  commit(ready.length===1?'Добавление «'+ready[0].name+'»':'Добавление файлов · '+ready.length,d0=>{
+    let d=d0
+    let start=q(Math.max(0,at))
+    const targets:Partial<Record<TrackKind,string>>={}
+    for(const {item:m,name,offset,length} of ready) {
+      const groupId=m.hasVideo && m.hasAudio?uid():null
+      for(const kind of ['video','audio'] as const) {
+        if(kind==='video' ? !m.hasVideo && m.kind!=='image' : !m.hasAudio)continue
+        const target=ensureTrack(d,kind,targets[kind]??trackId)
+        d=target.doc
+        targets[kind]=target.id
+        created.push(makeEvent({trackId:target.id,kind,mediaId:m.id,name,start,length,offset,groupId}))
+      }
+      start+=length
+    }
+    return created.length?{...d,events:[...d.events,...created]}:d0
+  })
+  if(created.length)set({selectedIds:created.map(e=>e.id)})
+}
+
+/** Рендер содержит уже сведённые дорожки. Повторный микс с оригиналом
+ * дал бы эхо или удвоение амплитуды, поэтому дубль звука изначально выключен. */
+export function addRenderedTrack(mediaId:string,at:number,duration:number) {
+  const m=mediaById(mediaId)
+  if(!m || m.status!=='ready' || !m.hasVideo || !(duration>0) || !Number.isFinite(at))return false
+  const length=Math.min(m.duration,duration)
+  if(!(length>0) || !Number.isFinite(length))return false
+  const tracks=get().doc.tracks
+  const v=makeTrack('video',tracks.length,'Рендер · '+m.name)
+  const a=makeTrack('audio',tracks.length+1,'Микс · '+m.name)
+  const groupId=m.hasAudio?uid():null
+  const common={start:Math.max(0,at),length,mediaId,name:m.name,groupId}
+  const video=makeEvent({...common,kind:'video',trackId:v.id})
+  const audio=makeEvent({...common,kind:'audio',trackId:a.id})
+  commit('Рендер на новую дорожку',d=>({
+    ...d,tracks:[v,...d.tracks,...(m.hasAudio?[{...a,mute:true}]:[])],
+    events:[...d.events,video,...(m.hasAudio?[audio]:[])],
+  }))
+  set({ selectedIds:[video.id,...(m.hasAudio?[audio.id]:[])],selectedTrackId:v.id })
+  return true
+}
+
+/** Диапазон выделения, иначе от курсора до конца проекта. Дорожки выше сохраняют исходный цвет. */
+export function insertAdjustment() {
+  const {doc,cursor,timeSel,selectedTrackId}=get()
+  const above=Math.max(0,doc.tracks.findIndex(t=>t.id===selectedTrackId&&t.kind==='video'))
+  const tr={...makeTrack('video',doc.tracks.length,'Коррекция'),color:'#9b6ad3'}
+  const start=timeSel?.start??cursor
+  const length=timeSel?timeSel.end-start:projectEnd(doc)-start
+  const e=makeEvent({trackId:tr.id,kind:'video',name:'Корректирующий слой',adjustment:true,
+    start,length:length>0?length:5})
+  commit(e.name,d=>({...d,tracks:[...d.tracks.slice(0,above),tr,...d.tracks.slice(above)],events:[...d.events,e]}))
+  set({selectedIds:[e.id],selectedTrackId:tr.id,fxTarget:e.id,focusedArea:'timeline'})
+  if(cursor<start||cursor>=start+e.length)setCursor(start,{keepSel:true})
 }
 
 export function placeGenerator(gen: Generator, name: string, at: number, trackId?: string | null) {
@@ -508,18 +697,23 @@ export function placeGenerator(gen: Generator, name: string, at: number, trackId
 }
 
 /** Субтитры: новая верхняя видеодорожка «Субтитры» с текстовыми событиями (внизу кадра, с подложкой). */
-export function placeSubtitles(items: { start: number; end: number; text: string }[]) {
-  if (!items.length) return
+export function placeSubtitles(items: { start: number; end: number; text: string }[], bounds?: { start: number; end: number }) {
+  const rows = items.map((it) => {
+    const start = Math.max(bounds?.start ?? 0, q(it.start))
+    const end = Math.min(bounds?.end ?? Infinity, Math.max(start + frame(), q(it.end)))
+    return { ...it, start, end }
+  }).filter((it) => it.end > it.start)
+  if (!rows.length) return
   commit(`Субтитры (${items.length})`, (d0) => {
     const r = insertTrackDoc(d0, 'video', 'new:top')
     const doc = { ...r.doc, tracks: r.doc.tracks.map((t) => (t.id === r.id ? { ...t, name: 'Субтитры' } : t)) }
-    const evs = items.map((it) =>
+    const evs = rows.map((it) =>
       makeEvent({
         trackId: r.id,
         kind: 'video',
         name: it.text.split('\n')[0].slice(0, 40),
-        start: q(it.start),
-        length: Math.max(0.1, q(it.end) - q(it.start)),
+        start: it.start,
+        length: it.end - it.start,
         gen: { type: 'text', color: '#ffffff', color2: '#000000', text: it.text, size: 0.055, x: 0.5, y: 0.88, align: 'center', box: true, outline: 0.04 },
       }),
     )
@@ -534,7 +728,8 @@ export function updateEvents(ids: string[], fn: (e: TLEvent) => TLEvent, label?:
   else liveUpdate(recipe)
 }
 
-/** Сдвиг событий, стоящих после `from` на указанных дорожках (риппл). */
+type RemovedSpan = Pick<TLEvent, 'trackId' | 'start' | 'length'>
+
 /** Запомнить правку, после которой можно сделать post-edit ripple. */
 export function recordEdit(trackIds: string[], at: number, delta: number) {
   if (Math.abs(delta) > 1e-6) set({ lastEdit: { trackIds, at, delta } })
@@ -547,32 +742,53 @@ export function recordEdit(trackIds: string[], at: number, delta: number) {
 export function postEditRipple(scope: 'tracks' | 'markers' | 'all') {
   const e = get().lastEdit
   if (!e) return
-  const ids = new Set(e.trackIds)
   commit(scope === 'all' ? 'Риппл всех дорожек' : 'Риппл после правки', (d) => {
-    const moved = ripple(d, scope === 'all' ? 'all' : ids, e.at, e.delta)
-    if (scope !== 'markers') return moved
-    return {
-      ...moved,
-      markers: d.markers.map((m) => (m.time >= e.at - 1e-6 ? { ...m, time: Math.max(0, m.time + e.delta) } : m)),
-      regions: d.regions.map((r) => (r.start >= e.at - 1e-6 ? { ...r, start: Math.max(0, r.start + e.delta), end: Math.max(0, r.end + e.delta) } : r)),
-    }
+    if ('removed' in e) return rippleRemoved(d, e.removed, scope)
+    return ripple(d, scope === 'all' ? 'all' : new Set(e.trackIds), e.at, e.delta, scope !== 'tracks')
   })
   set({ lastEdit: null })
 }
 
-function ripple(d: Doc, trackIds: Set<string> | 'all', from: number, delta: number): Doc {
+// Перекрывающиеся фрагменты занимают на шкале общий интервал. Зазоры между ними не удаляем.
+function rippleRemoved(doc: Doc, removed: RemovedSpan[], scope: 'tracks' | 'markers' | 'all') {
+  const intervals = (spans: RemovedSpan[]) => {
+    const merged: { start: number; end: number }[] = []
+    for (const e of [...spans].sort((a, b) => a.start - b.start)) {
+      const last = merged.at(-1)
+      const end = e.start + e.length
+      if (last && last.end >= e.start - 1e-6) last.end = Math.max(last.end, end)
+      else merged.push({ start: e.start, end })
+    }
+    return merged.reverse()
+  }
+  if (scope !== 'all') {
+    for (const id of new Set(removed.map((e) => e.trackId))) {
+      for (const span of intervals(removed.filter((e) => e.trackId === id))) {
+        doc = ripple(doc, new Set([id]), span.end, span.start - span.end)
+      }
+    }
+  }
+  if (scope !== 'tracks') {
+    for (const span of intervals(removed)) doc = ripple(doc, scope === 'all' ? 'all' : new Set(), span.end, span.start - span.end, true)
+  }
+  return doc
+}
+
+export function ripple(d: Doc, trackIds: Set<string> | 'all', from: number, delta: number, moveMarks = trackIds === 'all', skip?: Set<string>): Doc {
+  const shift = (t: number) => t >= from - 1e-6 ? Math.max(0, t + delta) : delta < 0 ? Math.min(t, Math.max(0, from + delta)) : t
   return {
     ...d,
     events: d.events.map((e) =>
-      (trackIds === 'all' || trackIds.has(e.trackId)) && e.start >= from - 1e-6
+      !skip?.has(e.id) && (trackIds === 'all' || trackIds.has(e.trackId)) && e.start >= from - 1e-6
         ? { ...e, start: Math.max(0, e.start + delta) }
         : e,
     ),
-    markers: trackIds === 'all' ? d.markers.map((m) => (m.time >= from ? { ...m, time: m.time + delta } : m)) : d.markers,
+    markers: moveMarks ? d.markers.map((m) => ({ ...m, time: shift(m.time) })) : d.markers,
+    regions: moveMarks ? d.regions.map((r) => ({ ...r, start: shift(r.start), end: shift(r.end) })).filter((r) => r.end > r.start) : d.regions,
     // точки огибающих сдвигаются вместе с событиями
     tracks: d.tracks.map((t) => {
       if (trackIds !== "all" && !trackIds.has(t.id)) return t
-      const sh = (env?: EnvPoint[] | null) => env?.map((p) => (p.t >= from - 1e-6 ? { ...p, t: Math.max(0, p.t + delta) } : p))
+      const sh = (env?: EnvPoint[] | null) => env?.filter((p) => p.t < from + delta - 1e-6 || p.t >= from - 1e-6).map((p) => ({ ...p, t: shift(p.t) }))
       return t.levelEnv || t.panEnv ? { ...t, levelEnv: sh(t.levelEnv) ?? t.levelEnv, panEnv: sh(t.panEnv) ?? t.panEnv } : t
     }),
   }
@@ -584,26 +800,13 @@ export function deleteSelection() {
   if (s.selectedIds.length === 0 && s.timeSel) return deleteTimeRange(s.timeSel.start, s.timeSel.end)
   const ids = new Set(expandGroups(s.selectedIds))
   if (!ids.size) return
+  const removed = s.doc.events.filter((e) => ids.has(e.id)).map(({ trackId, start, length }) => ({ trackId, start, length }))
+  if (!removed.length) return
   commit('Удаление', (d) => {
-    const removed = d.events.filter((e) => ids.has(e.id))
-    let next: Doc = { ...d, events: d.events.filter((e) => !ids.has(e.id)) }
-    if (s.autoRipple) {
-      // по каждой дорожке сдвигаем хвост на длину удалённого
-      for (const e of [...removed].sort((a, b) => b.start - a.start)) {
-        next = ripple(next, new Set([e.trackId]), e.start + e.length, -e.length)
-      }
-    }
-    return next
+    const next = { ...d, events: d.events.filter((e) => !ids.has(e.id)) }
+    return s.autoRipple ? rippleRemoved(next, removed, s.rippleScope) : next
   })
-  set({ selectedIds: [] })
-  if (!s.autoRipple) {
-    const removed = s.doc.events.filter((e) => ids.has(e.id))
-    if (removed.length) {
-      const at = Math.max(...removed.map((e) => e.start + e.length))
-      const len = at - Math.min(...removed.map((e) => e.start))
-      recordEdit([...new Set(removed.map((e) => e.trackId))], at, -len)
-    }
-  }
+  set({ selectedIds: [], lastEdit: s.autoRipple ? null : { removed } })
 }
 
 /** Вырезать отрезок времени на всех дорожках (используется Delete при выделении времени). */
@@ -619,12 +822,13 @@ export function deleteTimeRange(a: number, b: number) {
         out.push(e)
         continue
       }
-      if (e.start < a) out.push({ ...sliceEvent(e, e.start, a), fadeOut: 0 })
+      if (e.start < a) out.push({ ...sliceEvent(e, e.start, a), fadeOut: 0, manualFadeOut:false })
       if (end > b) {
         const right = sliceEvent(e, b, end)
         if (e.start < a) {
           right.id = uid()
           right.fadeIn = 0
+          right.manualFadeIn = false
           if (e.groupId) {
             if (!rightGroups.has(e.groupId)) rightGroups.set(e.groupId, uid())
             right.groupId = rightGroups.get(e.groupId)!
@@ -663,8 +867,8 @@ export function splitAt(t = get().cursor) {
         if (!regroup.has(groupId)) regroup.set(groupId, uid())
         groupId = regroup.get(groupId)!
       }
-      out.push({ ...sliceEvent(e, e.start, t), fadeOut: 0 })
-      const r = { ...sliceEvent(e, t, e.start + e.length), id: uid(), fadeIn: 0, groupId }
+      out.push({ ...sliceEvent(e, e.start, t), fadeOut: 0, manualFadeOut:false })
+      const r = { ...sliceEvent(e, t, e.start + e.length), id: uid(), fadeIn: 0, manualFadeIn:false, groupId }
       newIds.push(r.id)
       out.push(r)
     }
@@ -683,8 +887,8 @@ export function trimToCursor(side: 'start' | 'end') {
     (e) => {
       const end = e.start + e.length
       if (t <= e.start || t >= end) return e
-      if (side === 'start') return { ...sliceEvent(e, t, end), fadeIn: 0 }
-      return { ...sliceEvent(e, e.start, t), fadeOut: 0 }
+      if (side === 'start') return { ...sliceEvent(e, t, end), fadeIn: 0, manualFadeIn:false }
+      return { ...sliceEvent(e, e.start, t), fadeOut: 0, manualFadeOut:false }
     },
     side === 'start' ? 'Обрезка начала' : 'Обрезка конца',
   )
@@ -711,7 +915,10 @@ export function trimToSelection() {
 
 export function nudgeSelected(dt: number) {
   const ids = expandGroups(get().selectedIds)
-  updateEvents(ids, (e) => ({ ...e, start: Math.max(0, e.start + dt) }), 'Сдвиг событий')
+  const selected = new Set(ids)
+  const first = get().doc.events.reduce((t, e) => selected.has(e.id) ? Math.min(t, e.start) : t, Infinity)
+  const delta = Math.max(-first, dt)
+  if (Number.isFinite(first) && delta) updateEvents(ids, (e) => ({ ...e, start: e.start + delta }), 'Сдвиг событий')
 }
 
 export function moveSelectedTrack(dir: -1 | 1) {
@@ -762,6 +969,10 @@ export function paste() {
   const s = get()
   const cb = s.clipboard
   if (!cb) return
+  if(cb.events.some(e=>e.nestId)){
+    try{validateNests({events:[...s.doc.events,...cb.events],nests:s.doc.nests},s.nestStack.map(n=>n.nestId))}
+    catch(error){void import('sonner').then(({toast})=>toast.error((error as Error).message));return}
+  }
   const groupMap = new Map<string, string>()
   const fresh = cb.events.map((e) => {
     let groupId = e.groupId
@@ -773,7 +984,17 @@ export function paste() {
   })
   commit('Вставка', (d) => {
     const trackIds = new Set(d.tracks.map((t) => t.id))
-    return { ...d, events: [...d.events, ...fresh.filter((e) => trackIds.has(e.trackId))] }
+    const replacements = new Map<string, string>()
+    for (const e of fresh) {
+      if (trackIds.has(e.trackId)) continue
+      if (!replacements.has(e.trackId)) {
+        const r = insertTrackDoc(d, e.kind, 'new:bottom')
+        d = r.doc
+        replacements.set(e.trackId, r.id)
+      }
+      e.trackId = replacements.get(e.trackId)!
+    }
+    return { ...d, events: [...d.events, ...fresh] }
   })
   const end = Math.max(...fresh.map((e) => e.start + e.length))
   set({ selectedIds: fresh.map((e) => e.id), cursor: end })
@@ -787,6 +1008,20 @@ export function addFx(ids: string[], type: FxType) {
     (e) => (e.kind !== 'video' || (type === 'grade' && e.fx.some((f) => f.type === 'grade')) ? e : { ...e, fx: [...e.fx, { id: uid(), type, amount: defaultFxAmount(type) } as Fx] }),
     'Добавление эффекта',
   )
+}
+
+export type FxOwner=Pick<TLEvent,'id'|'start'|'length'|'name'|'fx'>&{trackFx?:boolean}
+
+export function changeVideoFx(owner:FxOwner,change:(chain:Fx[])=>Fx[],label?:string){
+  if(owner.trackFx){
+    const tr=get().doc.tracks.find(t=>t.id===owner.id&&t.kind==='video')
+    if(tr)updateTrack(tr.id,{videoFx:change(tr.videoFx??[])},label)
+  }else updateEvents([owner.id],x=>({...x,fx:change(x.fx)}),label)
+}
+export function attachVideoFx(owner:FxOwner,type:FxType){
+  if(!owner.trackFx)return addFx([owner.id],type)
+  if(type==='grade'&&owner.fx.some(f=>f.type==='grade'))return
+  changeVideoFx(owner,list=>[...list,{id:uid(),type,amount:defaultFxAmount(type)}],'Эффект видеодорожки')
 }
 
 export function defaultFxAmount(type: FxType) {
@@ -809,8 +1044,8 @@ export function setTransition(id: string, edge: 'in' | 'out', type: TransitionTy
     [id],
     (e) =>
       edge === 'in'
-        ? { ...e, fadeInType: type, fadeIn: e.fadeIn || Math.min(1, e.length / 2) }
-        : { ...e, fadeOutType: type, fadeOut: e.fadeOut || Math.min(1, e.length / 2) },
+        ? { ...e, fadeInType: type, manualFadeIn:false, fadeIn: e.fadeIn || Math.min(1, e.length / 2) }
+        : { ...e, fadeOutType: type, manualFadeOut:false, fadeOut: e.fadeOut || Math.min(1, e.length / 2) },
     'Переход',
   )
 }
@@ -910,8 +1145,9 @@ function resetSession() {
   return {
     sessionId: get().sessionId + 1,
     playing: false, playOrigin: 0, playRate: 1, loop: false,
-    masterLevel: 1, masterMute: false, selectedTrackId: null, trimmer: null,
+    masterLevel: 1, masterMute: false, autoCrossfade:true, editTool:'normal' as const, selectedTrackId: null, trimmer: null,
     gestureStart: null, lastEdit: null, clipboard: null, missingMedia: [],
+    renderOpen:false, renderToTrack:false,pasteOptionsOpen:false,
     markerEdit: null, eventPropsId: null, motionTarget: null, fxTarget: null, afxTarget: null, speedTarget: null,
   }
 }
@@ -965,6 +1201,7 @@ export interface ProjectFile {
   media: MediaRecord[]
   masterLevel?: number
   masterMute?: boolean
+  autoCrossfade?: boolean
   notes: string
 }
 
@@ -981,6 +1218,7 @@ export function serialize(appVersion = ''): ProjectFile {
     doc: rootDoc(),
     masterLevel: s.masterLevel,
     masterMute: s.masterMute,
+    autoCrossfade:s.autoCrossfade,
     media: s.media.map(({ id, name, kind, size, mime, duration, width, height, hasVideo, hasAudio, path }) => ({
       id,
       name,
@@ -1008,14 +1246,16 @@ export function normalizeDoc(raw: Partial<Doc> | undefined): Doc {
     .filter((t) => t && typeof t.id === 'string' && (t.kind === 'video' || t.kind === 'audio'))
     .map((t, i) => {
       const base = makeTrack(t.kind!, i, t.name)
-      return { ...base, ...t, level: num(t.level, 1), pan: num(t.pan, 0), height: num(t.height, base.height) } as Track
+      return { ...base, ...t, level:Math.max(0,num(t.level,1)), pan:Math.min(1,Math.max(-1,num(t.pan,0))),
+        height:Math.max(36,Math.min(300,num(t.height,base.height))),
+        levelEnv:t.levelEnv?.slice().sort((a,b)=>a.t-b.t),panEnv:t.panEnv?.slice().sort((a,b)=>a.t-b.t) } as Track
     })
-  const trackIds = new Set(tracks.map((t) => t.id))
+  const trackIds = new Map(tracks.map(t=>[t.id,t.kind]))
   const events = arr<Partial<TLEvent>>(raw.events)
     .filter((e) => e && typeof e.id === 'string' && trackIds.has(e.trackId as string) && num(e.length, 0) > 0)
     .map((e) =>
       ({
-        ...makeEvent({ trackId: e.trackId!, kind: e.kind === 'audio' ? 'audio' : 'video', start: num(e.start, 0), length: num(e.length, 1) }),
+        ...makeEvent({ trackId: e.trackId!, kind: trackIds.get(e.trackId!)!, start: num(e.start, 0), length: num(e.length, 1) }),
         ...e,
         start: Math.max(0, num(e.start, 0)),
         offset: num(e.offset, 0),
@@ -1030,18 +1270,21 @@ export function normalizeDoc(raw: Partial<Doc> | undefined): Doc {
     )
   let nests: Record<string, Nest> | undefined
   if (raw.nests && typeof raw.nests === 'object') {
-    nests = {}
+    nests = Object.create(null) as Record<string,Nest>
     for (const [id, n] of Object.entries(raw.nests)) {
       if (!n || typeof n !== 'object') continue
-      const inner = normalizeDoc({ tracks: n.tracks, events: n.events })
-      nests[id] = { id, name: typeof n.name === 'string' ? n.name : 'Вложенный', tracks: inner.tracks, events: inner.events }
+      const { tracks, events, markers, regions, shorts } = normalizeDoc({
+        tracks: n.tracks, events: n.events, markers: n.markers, regions: n.regions, shorts: n.shorts,
+      })
+      nests[id] = { id, name: typeof n.name === 'string' ? n.name : 'Вложенный', tracks, events, markers, regions, shorts }
     }
   }
   return {
     tracks,
     events,
     nests,
-    markers: arr<Marker>(raw.markers).filter((m) => m && Number.isFinite(m.time)),
+    library:normalizeLibrary(raw.library),
+    markers: arr<Marker>(raw.markers).filter((m) => m && Number.isFinite(m.time)).sort((a,b)=>a.time-b.time),
     regions: arr<Region>(raw.regions).filter((r) => r && Number.isFinite(r.start) && Number.isFinite(r.end)),
     buses: arr<Bus>(raw.buses)
       .filter((b) => b && typeof b.id === 'string')
@@ -1062,12 +1305,16 @@ export function load(file: ProjectFile, projectPath: string | null = null) {
       !Array.isArray(file.doc?.tracks) || !Array.isArray(file.doc.events)) {
     throw new Error('Файл проекта повреждён: проверьте настройки проекта, таймлайн и список медиа')
   }
+  validateProject(file)
+  const doc=normalizeDoc(file.doc)
+  validateNests(doc)
   set({
     ...resetSession(),
     masterLevel: Math.max(0, Math.min(4, num(file.masterLevel, 1))),
     masterMute: file.masterMute === true,
+    autoCrossfade:file.autoCrossfade !== false,
     project,
-    doc: normalizeDoc(file.doc),
+    doc,
     notes: typeof file.notes === 'string' ? file.notes : '',
     media: file.media.map((m) => ({
       ...m,
@@ -1102,6 +1349,7 @@ export interface NestFrame {
   name: string
   parentDoc: Doc
   entryDoc: Doc
+  entryMedia: MediaItem[]
   past: HistoryEntry[]
   future: HistoryEntry[]
   cursor: number
@@ -1116,9 +1364,12 @@ function foldFrame(f: NestFrame, child: Doc): Doc {
   const cached = folded.get(child)
   if (cached?.frame === f) return cached.doc
   const n = f.parentDoc.nests?.[f.nestId]
+  const { tracks, events, markers, regions, shorts } = child
   const doc = {
     ...f.parentDoc,
-    nests: { ...(child.nests ?? f.parentDoc.nests), [f.nestId]: { id: f.nestId, name: n?.name ?? f.name, tracks: child.tracks, events: child.events } },
+    buses: child.buses,
+    library: child.library,
+    nests: { ...(child.nests ?? f.parentDoc.nests), [f.nestId]: { id: f.nestId, name: n?.name ?? f.name, tracks, events, markers, regions, shorts } },
   }
   folded.set(child, { frame: f, doc })
   return doc
@@ -1140,12 +1391,18 @@ export function nestSelected(name = 'Вложенный') {
   const t0 = Math.min(...sel.map((e) => e.start))
   const t1 = Math.max(...sel.map((e) => e.start + e.length))
   const trackIds = new Set(sel.map((e) => e.trackId))
-  const nestTracks = s.doc.tracks.filter((t) => trackIds.has(t.id)).map((t) => ({ ...t, solo: false, mute: false }))
   const nid = uid()
-  const nest: Nest = { id: nid, name, tracks: nestTracks, events: sel.map((e) => ({ ...e, start: e.start - t0, groupId: null })) }
   // родитель — на верхней дорожке выделения (видео предпочтительнее)
   const order = s.doc.tracks.map((t) => t.id)
   const host = [...s.doc.tracks].filter((t) => trackIds.has(t.id)).sort((a, b) => (a.kind === b.kind ? order.indexOf(a.id) - order.indexOf(b.id) : a.kind === 'video' ? -1 : 1))[0]
+  // Уровень и движение родителя уже применяет mapNested. Остальные дорожки сохраняют свои настройки.
+  const local = (env?: EnvPoint[] | null) => env?.map((p) => ({ ...p, t: p.t - t0 }))
+  const nestTracks = s.doc.tracks.filter((t) => trackIds.has(t.id)).map((t) => ({
+    ...t, solo: false, mute: t.id === host.id ? false : t.mute,
+    level: t.id === host.id ? 1 : t.level, motion: t.id === host.id ? undefined : t.motion,
+    levelEnv: local(t.levelEnv), panEnv: local(t.panEnv),
+  }))
+  const nest: Nest = { id: nid, name, tracks: nestTracks, events: sel.map((e) => ({ ...e, start: e.start - t0 })) }
   const parent = makeEvent({ trackId: host.id, kind: host.kind, start: t0, length: t1 - t0, name, nestId: nid })
   commit(`Вложенный таймлайн «${name}»`, (d) => ({
     ...d,
@@ -1187,8 +1444,13 @@ export function enterNest(eventId: string) {
   const E = s.doc.events.find((e) => e.id === eventId)
   const n = E?.nestId ? s.doc.nests?.[E.nestId] : undefined
   if (!E || !n) return
-  const inner: Doc = { tracks: n.tracks, events: n.events, markers: [], regions: [], nests: s.doc.nests }
-  const frame: NestFrame = { nestId: n.id, eventId, name: n.name, parentDoc: s.doc, entryDoc: inner, past: s.past, future: s.future, cursor: s.cursor }
+  if (s.nestStack.some((f) => f.nestId === n.id)) return
+  const inner: Doc = {
+    tracks: n.tracks, events: n.events, markers: n.markers ?? [], regions: n.regions ?? [], shorts: n.shorts,
+    nests: s.doc.nests, buses: s.doc.buses, library: s.doc.library,
+  }
+  const cursor = Math.max(0, srcTime(E, s.cursor - E.start))
+  const frame: NestFrame = { nestId: n.id, eventId, name: n.name, parentDoc: s.doc, entryDoc: inner, entryMedia: s.media, past: s.past, future: s.future, cursor: s.cursor }
   set({
     nestStack: [...s.nestStack, frame],
     doc: inner,
@@ -1196,7 +1458,7 @@ export function enterNest(eventId: string) {
     future: [],
     selectedIds: [],
     timeSel: null,
-    cursor: Math.max(0, s.cursor - E.start + E.offset),
+    playing: false, playRate: 1, playOrigin: cursor, cursor, selectedTrackId: null, lastEdit: null,
     lastAction: `Вложенный: ${n.name}`,
   })
 }
@@ -1207,15 +1469,17 @@ export function exitNest() {
   const f = s.nestStack[s.nestStack.length - 1]
   if (!f) return
   const parent = foldFrame(f, s.doc)
-  const changed = parent !== f.parentDoc
+  const remaining = new Set(s.media.map(m => m.id))
+  const removedMedia = f.entryMedia.flatMap((item, index) => remaining.has(item.id) ? [] : [{ item, index }])
+  const changed = parent !== f.parentDoc || removedMedia.length > 0
   set({
     nestStack: s.nestStack.slice(0, -1),
     doc: parent,
-    past: changed ? [...f.past, { doc: f.parentDoc, label: `Правка вложенного «${f.name}»` }] : f.past,
+    past: changed ? trimHistory([...f.past, { doc: f.parentDoc, label: `Правка вложенного «${f.name}»`, removedMedia: removedMedia.length ? removedMedia : undefined }]) : f.past,
     future: changed ? [] : f.future,
     selectedIds: [f.eventId],
     timeSel: null,
-    cursor: f.cursor,
+    playing: false, playRate: 1, playOrigin: f.cursor, cursor: f.cursor, selectedTrackId: null, lastEdit: null,
     lastAction: changed ? `Правка вложенного «${f.name}»` : 'Основной проект',
   })
 }
@@ -1280,8 +1544,8 @@ export function multicamSwitch(i: number) {
     updateEvents([e.id], (x) => withTake(x, i), label)
     return
   }
-  const left: TLEvent = { ...e, length: cut - e.start, fadeOut: 0 }
-  const right = withTake({ ...e, id: uid(), start: cut, length: e.start + e.length - cut, fadeIn: 0 }, i)
+  const left: TLEvent = { ...e, length: cut - e.start, fadeOut: 0, manualFadeOut:false }
+  const right = withTake({ ...e, id: uid(), start: cut, length: e.start + e.length - cut, fadeIn: 0, manualFadeIn:false }, i)
   commit(label, (d) => ({ ...d, events: [...d.events.filter((x) => x.id !== e.id), left, right] }))
 }
 

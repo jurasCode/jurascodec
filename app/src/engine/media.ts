@@ -1,6 +1,7 @@
+import { nativeThumbs, overviewTimes } from './thumbnails'
 import { convertFileSrc } from '@tauri-apps/api/core'
 import { waitMediaReady } from '@/lib/log'
-import { mediaById, uid, useEditor } from '@/store/editor'
+import { mediaById, removeProjectMedia, uid, useEditor } from '@/store/editor'
 import type { MediaItem, MediaKind } from '@/store/types'
 
 const VIDEO_EXT = /\.(mp4|m4v|mov|webm|mkv|ogv|avi|mts|m2ts|3gp|hevc)$/i
@@ -50,7 +51,7 @@ function decoder() {
 }
 
 const PEAKS_RATE = 200 // значений в секунду
-const MAX_DECODE_BYTES = 1024 * 1024 * 1024
+const MAX_DECODE_BYTES = 32 * 1024 * 1024
 
 /** Волна звука: для файла с диска — нативно и без ограничения размера, иначе — декодированием в окне. */
 async function peaksFor(id: string, src: Source, url: string) {
@@ -61,8 +62,45 @@ async function peaksFor(id: string, src: Source, url: string) {
     const raw = await invoke<ArrayBuffer>('jc_peaks', { path, rate: PEAKS_RATE }).catch(() => null)
     if (raw && raw.byteLength >= 4) return patchMedia(id, { peaks: new Float32Array(raw), peaksRate: PEAKS_RATE }, url)
   }
+  const item=mediaById(id)
+  if(!item||item.url!==url)return
+  const stream=await streamPeaks(item)
+  if(stream)return patchMedia(id,{peaks:stream,peaksRate:PEAKS_RATE},url)
+  if(mediaById(id)?.url!==url)return
   const p = await computePeaks(src)
   if (p) patchMedia(id, { peaks: p.peaks, peaksRate: PEAKS_RATE }, url)
+}
+
+async function streamPeaks(item:MediaItem){
+  if(!item.url || !Number.isFinite(item.duration)||item.duration<=0)return null
+  try{
+    const {ALL_FORMATS,Input,AudioBufferSink}=await import('mediabunny')
+    const {mediaUrl,diskSource}=await import('./mediaSource')
+    const source=item.path&&item.size>0?diskSource(item.path,item.size):mediaUrl(item.url)
+    const input=new Input({source,formats:ALL_FORMATS})
+    try{
+      const track=await input.getPrimaryAudioTrack()
+      if(!track)return null
+      const count=Math.ceil(item.duration*PEAKS_RATE)
+      if(!Number.isSafeInteger(count)||count>32*1024*1024)return null
+      const peaks=new Float32Array(count)
+      let read=false
+      for await(const {buffer,timestamp} of new AudioBufferSink(track).buffers()){
+        if(mediaById(item.id)?.url!==item.url)return null
+        const base=timestamp*PEAKS_RATE,step=PEAKS_RATE/buffer.sampleRate
+        for(let c=0;c<buffer.numberOfChannels;c++){
+          const samples=buffer.getChannelData(c)
+          for(let i=0;i<samples.length;i++){
+            const bin=Math.floor(base+i*step)
+            const a=Math.abs(samples[i])
+            if(a>peaks[bin])peaks[bin]=a
+          }
+        }
+        read=true
+      }
+      return read?peaks:null
+    }finally{input.dispose()}
+  }catch{return null}
 }
 
 async function computePeaks(src: Source): Promise<{ peaks: Float32Array; duration: number } | null> {
@@ -135,6 +173,14 @@ async function probeVideoMeta(id: string, url: string) {
 async function probeVideoThumbs(id: string, url: string) {
   const m = useEditor.getState().media.find((x) => x.id === id)
   if (!m || m.url !== url || !m.width) return
+  if(m.path){
+    const frames=await nativeThumbs(m.path,overviewTimes(m.duration))
+    if(mediaById(id)?.url!==url)return
+    if(frames.length){
+      patchMedia(id,{thumbs:frames},url)
+      return
+    }
+  }
   const v = document.createElement('video')
   v.muted = true
   v.preload = 'auto'
@@ -186,8 +232,9 @@ async function probeAudioMeta(url: string) {
 /** Есть ли в видеофайле звуковая дорожка — по заголовку контейнера, без декодирования. */
 async function videoHasAudio(url: string): Promise<boolean | null> {
   try {
-    const { Input, UrlSource, ALL_FORMATS } = await import('mediabunny')
-    const input = new Input({ source: new UrlSource(url), formats: ALL_FORMATS })
+    const { Input, ALL_FORMATS } = await import('mediabunny')
+    const {mediaUrl}=await import('./mediaSource')
+    const input = new Input({ source: mediaUrl(url), formats: ALL_FORMATS })
     try {
       return !!(await input.getPrimaryAudioTrack())
     } finally {
@@ -377,8 +424,11 @@ async function analyze(id: string, src: Source, kind: MediaKind, url: string) {
 }
 
 export function removeMedia(id: string) {
-  const s = useEditor.getState()
-  useEditor.setState({ media: s.media.filter((x) => x.id !== id) })
+  const m = mediaById(id)
+  if (!m || removeProjectMedia([id])) return
+  void import('sonner').then(({ toast }) => toast.info(m.status === 'loading'
+    ? 'Дождитесь окончания импорта'
+    : `«${m.name}» используется в проекте. Сначала уберите его из монтажа или Shorts.`))
 }
 
 export const MEDIA_EXTENSIONS = [

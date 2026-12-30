@@ -9,7 +9,7 @@ use tauri::{AppHandle, Emitter, State, Url};
 use tauri_plugin_updater::{Update, UpdaterExt};
 
 #[derive(Default)]
-pub struct Pending(Mutex<Option<Update>>);
+pub struct Pending(Mutex<Option<(String, Update)>>);
 
 #[derive(Serialize)]
 pub struct UpdateInfo {
@@ -44,13 +44,16 @@ pub async fn check_update(app: AppHandle, pending: State<'_, Pending>, url: Stri
         notes: u.body.clone(),
         date: u.date.map(|d| d.to_string()),
     });
-    *pending.0.lock().unwrap() = update;
+    *pending.0.lock().unwrap() = update.map(|u| (url, u));
     Ok(info)
 }
 
 #[tauri::command]
-pub async fn install_update(app: AppHandle, pending: State<'_, Pending>) -> Result<(), String> {
-    let update = pending.0.lock().unwrap().take().ok_or("сначала проверьте обновления")?;
+pub async fn install_update(app: AppHandle, pending: State<'_, Pending>, version: String, url: String) -> Result<(), String> {
+    let (checked_url, update) = pending.0.lock().unwrap().take().ok_or("сначала проверьте обновления")?;
+    if version != update.version || url != checked_url {
+        return Err("канал или версия изменились, проверьте обновления ещё раз".into());
+    }
     let mut downloaded = 0u64;
     let emitter = app.clone();
     update
@@ -65,7 +68,7 @@ pub async fn install_update(app: AppHandle, pending: State<'_, Pending>) -> Resu
         .map_err(|e| format!("не удалось установить обновление: {e}"))
 }
 
-/// Перезапуск после установки обновления (вопрос о сохранении задаётся до установки).
+/// Перезапуск после установки обновления (вопрос о сохранении задаётся перед перезапуском).
 #[tauri::command]
 pub fn restart_app(app: AppHandle, allowed: State<'_, crate::files::QuitAllowed>) {
     allowed.0.store(true, std::sync::atomic::Ordering::SeqCst);

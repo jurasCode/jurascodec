@@ -79,3 +79,21 @@ export function sliceEvent(e: TLEvent, start: number, end: number): TLEvent {
   }
   return out
 }
+
+/** Обратная функция srcTime. За видимым окном продолжаем скорость края.
+ * Точки скорости строго положительны, поэтому интеграл монотонен. */
+export function localForSource(e:Pick<TLEvent,'offset'|'length'|'rate'|'reverse'|'speedEnv'>, t:number) {
+  const full = speedIntegral(e,e.length)
+  const from = (t-e.offset)/rateOf(e)
+  const used = e.reverse ? full-from : from
+  if(!e.speedEnv?.length)return used
+  if(used<=0)return used/speedAt(e,0)
+  if(used>=full)return e.length+(used-full)/speedAt(e,e.length)
+  let a=0,b=e.length
+  for(let i=0;i<48;i++){
+    const m=(a+b)/2
+    if(speedIntegral(e,m)<used)a=m
+    else b=m
+  }
+  return (a+b)/2
+}

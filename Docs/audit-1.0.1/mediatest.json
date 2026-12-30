@@ -1,0 +1,78 @@
+{
+  "photo.png": {
+    "status": "ready",
+    "kind": "image",
+    "v": true,
+    "a": false,
+    "dur": null,
+    "size": "1600x1200",
+    "thumbs": 1,
+    "events": [
+      "video→video"
+    ]
+  },
+  "photo.jpg": {
+    "status": "ready",
+    "kind": "image",
+    "v": true,
+    "a": false,
+    "dur": null,
+    "size": "1600x1200",
+    "thumbs": 1,
+    "events": [
+      "video→video"
+    ]
+  },
+  "photo.heic": {
+    "status": "ready",
+    "kind": "image",
+    "v": true,
+    "a": false,
+    "dur": null,
+    "size": "1600x1200",
+    "thumbs": 1,
+    "events": [
+      "video→video"
+    ]
+  },
+  "tone.wav": {
+    "status": "ready",
+    "kind": "audio",
+    "v": false,
+    "a": true,
+    "dur": 3,
+    "size": "0x0",
+    "thumbs": 0,
+    "events": [
+      "audio→audio"
+    ]
+  },
+  "tone.m4a": {
+    "status": "ready",
+    "kind": "audio",
+    "v": false,
+    "a": true,
+    "dur": 3,
+    "size": "0x0",
+    "thumbs": 0,
+    "events": [
+      "audio→audio"
+    ]
+  },
+  "tone.aiff": {
+    "status": "ready",
+    "kind": "audio",
+    "v": false,
+    "a": true,
+    "dur": 3,
+    "size": "0x0",
+    "thumbs": 0,
+    "events": [
+      "audio→audio"
+    ]
+  },
+  "photoInPreview": {
+    "brightness": 146.3
+  },
+  "newTracks": "video:1 | video:0 | video:1 | audio:0 | audio:1"
+}

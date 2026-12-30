@@ -61,6 +61,7 @@ export async function stabilizeSelected() {
   const e = s.doc.events.find((x) => s.selectedIds.includes(x.id) && x.kind === 'video')
   const m = mediaById(e?.mediaId ?? null)
   if (!e || m?.kind !== 'video' || !m.path) return toast.info('Выделите видеособытие из файла')
+  if (e.reverse || e.speedEnv?.length) return toast.info('Стабилизируйте клип до применения реверса и кривой скорости')
   const { invoke } = await import('@tauri-apps/api/core')
   const pr = await invoke<[number, number, boolean, number[], boolean]>('jc_probe', { path: m.path }).catch(() => null)
   if (pr && !(pr[3][0] === 1 && pr[3][3] === 1)) return toast.info('Стабилизация повёрнутого видео с телефона пока не поддерживается')
@@ -70,6 +71,10 @@ export async function stabilizeSelected() {
     const data = JSON.parse(raw) as { w: number; h: number; t: number[]; x: number[]; y: number[] }
     const keys = stabilizationKeys(data, { offset: e.offset, rate: rateOf(e) }, { W: s.project.width, H: s.project.height })
     toast.dismiss(t)
+    const current = useEditor.getState()
+    if (s.sessionId !== current.sessionId || !current.doc.events.includes(e) || s.project !== current.project || mediaById(e.mediaId)?.path !== m.path) {
+      return toast.info('Проект или клип изменился. Запустите стабилизацию ещё раз.')
+    }
     if (!keys.length) return toast.error('Слишком короткий клип для стабилизации')
     // положение и масштаб Pan/Crop заменяются стабилизацией; поворот, обрезка и маска сохраняются
     updateEvents(

@@ -26,6 +26,8 @@ if let src = opts["audio-in"] { runAudioIn(src, opts) }
 if CommandLine.arguments.contains("--audio-batch") { runAudioBatch() }
 if let src = opts["peak-in"] { runPeakIn(src, opts) }
 if let src = opts["peaks-in"] { runPeaksIn(src, opts) }
+if let src = opts["thumbs-in"] { runThumbs(src, opts) }
+if let src = opts["scenes-in"] { runScenes(src, opts) }
 if let src = opts["stab-in"] { runStabilize(src, opts) }
 if let src = opts["track-in"] { runTrack(src, opts) }
 if let prompt = opts["gen-image"] { runGenImage(prompt, opts) }
@@ -43,7 +45,7 @@ if let outPath = opts["record"] { runRecord(outPath) }
 if let src = opts["transcribe"] { runTranscribe(src, opts) }
 if let src = opts["probe-in"] { runProbe(src) }
 
-let outURL = URL(fileURLWithPath: opt("out"))
+let destinationURL = URL(fileURLWithPath: opt("out"))
 guard let width = Int(opt("width")), width > 0, let height = Int(opt("height")), height > 0 else { fail("неверный размер кадра") }
 guard let fpsNum = Int32(opt("fps-num")), fpsNum > 0, let fpsDen = Int64(opt("fps-den")), fpsDen > 0 else { fail("неверная частота кадров") }
 let codec = opts["codec"] ?? "hevc"
@@ -57,7 +59,17 @@ let fps = Double(fpsNum) / Double(fpsDen)
 
 // ---------------------------------------------------------------- запись MP4
 
-try? FileManager.default.removeItem(at: outURL)
+// Оптимизация moov у AVAssetWriter оставляет файл .sb-* рядом с видео
+// до освобождения writer. В консольном процессе он может пережить exit.
+// На том же томе готовим отдельный каталог, публикуем только готовый файл.
+let writerFolder = destinationURL.deletingLastPathComponent()
+    .appendingPathComponent(".jc-writer-" + UUID().uuidString, isDirectory: true)
+do {
+    try FileManager.default.createDirectory(at: writerFolder, withIntermediateDirectories: false,
+                                            attributes: [.posixPermissions: 0o700])
+} catch { fail("папка кодировщика недоступна: \(error.localizedDescription)") }
+atexit { try? FileManager.default.removeItem(at: writerFolder) }
+let outURL = writerFolder.appendingPathComponent(destinationURL.lastPathComponent)
 let isProRes = codec.hasPrefix("prores")
 // --hdr hlg|pq: HEVC Main10 BT.2020 — HDR-исходники без обработки идут в файл как есть (10 бит),
 // всё остальное (SDR, титры, обработанные кадры) переводится в HDR системным преобразованием цвета
@@ -65,6 +77,7 @@ let hdrMode: String? = (codec == "hevc" && (opts["hdr"] == "hlg" || opts["hdr"] 
 let hdrTF: CFString = hdrMode == "pq" ? kCVImageBufferTransferFunction_SMPTE_ST_2084_PQ : kCVImageBufferTransferFunction_ITU_R_2100_HLG
 // ProRes — монтажный формат для обмена с другими программами: MOV, звук PCM 24 бит без сжатия
 guard let writer = try? AVAssetWriter(outputURL: outURL, fileType: isProRes ? .mov : .mp4) else { fail("не удалось создать файл") }
+writer.directoryForTemporaryFiles = writerFolder
 writer.shouldOptimizeForNetworkUse = true // moov в начале — быстрый старт в плеерах и браузерах
 let writerQueue = DispatchQueue(label: "jcenc.writer")
 var videoInput: AVAssetWriterInput?
@@ -76,6 +89,17 @@ var writeError: String?
 func waitReady(_ input: AVAssetWriterInput) {
     var spins = 0
     while !input.isReadyForMoreMediaData && writer.status == .writing && spins < 20000 { usleep(500); spins += 1 }
+}
+
+// Все вызовы идут на writerQueue. Не публикуем файл с пропущенным блоком.
+func appendChecked(_ sample: CMSampleBuffer, to input: AVAssetWriterInput) {
+    guard writeError == nil else { return }
+    waitReady(input)
+    guard input.isReadyForMoreMediaData, input.append(sample) else {
+        writeError = "не удалось записать " + (input.mediaType == .audio ? "звук" : "кадр") + ": " +
+            (writer.error?.localizedDescription ?? "кодировщик не принимает данные")
+        return
+    }
 }
 
 /// Создать дорожки по формату первого закодированного кадра и начать запись.
@@ -172,17 +196,15 @@ if rateMode == "bitrate" { _ = set(kVTCompressionPropertyKey_DataRateLimits, [ma
 VTCompressionSessionPrepareToEncodeFrames(vt)
 
 func handleEncoded(_ status: OSStatus, _ sample: CMSampleBuffer?) {
-    guard status == noErr, let sample else { writeError = "ошибка кодирования \(status)"; return }
     writerQueue.sync {
+        guard status == noErr, let sample else { writeError = "ошибка кодирования \(status)"; return }
         if !started {
-            guard let fmt = CMSampleBufferGetFormatDescription(sample) else { return }
+            guard CMSampleBufferGetFormatDescription(sample) != nil else { writeError = "нет формата кадра"; return }
             pendingVideo.append(sample)
-            _ = fmt
             return
         }
-        guard let v = videoInput else { return }
-        waitReady(v)
-        if !v.append(sample) { writeError = "не удалось записать кадр: \(writer.error?.localizedDescription ?? "")" }
+        guard let v = videoInput else { writeError = "нет видеодорожки"; return }
+        appendChecked(sample, to: v)
     }
 }
 
@@ -233,23 +255,24 @@ let audioFormat: CMAudioFormatDescription? = {
 var pendingAudio: [CMSampleBuffer] = []
 
 func appendAudio(_ data: UnsafeRawBufferPointer, firstSample: Int) {
-    guard let fmt = audioFormat else { return }
+    guard let fmt = audioFormat else { fail("нет формата звука") }
     let count = data.count / (4 * channels)
     var block: CMBlockBuffer?
     CMBlockBufferCreateWithMemoryBlock(allocator: nil, memoryBlock: nil, blockLength: data.count, blockAllocator: nil,
                                        customBlockSource: nil, offsetToData: 0, dataLength: data.count, flags: 0, blockBufferOut: &block)
-    guard let block else { return }
-    CMBlockBufferReplaceDataBytes(with: data.baseAddress!, blockBuffer: block, offsetIntoDestination: 0, dataLength: data.count)
+    guard let block, let base = data.baseAddress, count > 0,
+          CMBlockBufferReplaceDataBytes(with: base, blockBuffer: block, offsetIntoDestination: 0, dataLength: data.count) == noErr
+        else { fail("ошибка буфера звука") }
     var sample: CMSampleBuffer?
     CMAudioSampleBufferCreateReadyWithPacketDescriptions(
         allocator: nil, dataBuffer: block, formatDescription: fmt, sampleCount: count,
         presentationTimeStamp: CMTime(value: CMTimeValue(firstSample), timescale: CMTimeScale(audioRate)),
         packetDescriptions: nil, sampleBufferOut: &sample)
-    guard let sample else { return }
+    guard let sample else { fail("не удалось создать блок звука") }
     writerQueue.sync {
-        guard started, let a = audioInput else { pendingAudio.append(sample); return }
-        waitReady(a)
-        _ = a.append(sample)
+        guard started else { pendingAudio.append(sample); return }
+        guard let a = audioInput else { writeError = "нет звуковой дорожки"; return }
+        appendChecked(sample, to: a)
     }
 }
 
@@ -299,13 +322,13 @@ func encode(_ pb0: CVPixelBuffer, index: Int, key: Bool) {
         writerQueue.sync {
             guard let first = pendingVideo.first, let fmt = CMSampleBufferGetFormatDescription(first) else { return }
             startWriting(format: fmt)
-            for smp in pendingVideo { waitReady(videoInput!); _ = videoInput!.append(smp) }
+            for smp in pendingVideo { appendChecked(smp, to: videoInput!) }
             pendingVideo.removeAll()
-            if let a = audioInput { for smp in pendingAudio { waitReady(a); _ = a.append(smp) } }
+            if let a = audioInput { for smp in pendingAudio { appendChecked(smp, to: a) } }
             pendingAudio.removeAll()
         }
     }
-    if let e = writeError { fail(e) }
+    if let e = writerQueue.sync(execute: { writeError }) { fail(e) }
 }
 
 // ---------------------------------------------------------------- прямой путь (умный рендер)
@@ -899,7 +922,7 @@ loop: while readExact(&header, 10) {
         // кусок прямого пути: JSON {path, start, frames, rate}
         var buf = [UInt8](repeating: 0, count: len)
         guard readExact(&buf, len), let seg = try? JSONDecoder().decode(Segment.self, from: Data(buf)) else { fail("неверный кусок прямого пути") }
-        directSegment(seg, firstIndex: index, key: (flags & 1) != 0)
+        autoreleasepool { directSegment(seg, firstIndex: index, key: (flags & 1) != 0) }
     case 2:
         var buf = [UInt8](repeating: 0, count: len)
         guard readExact(&buf, len) else { fail("обрыв звука") }
@@ -914,7 +937,7 @@ loop: while readExact(&header, 10) {
 guard frames > 0 else { fail("нет кадров") }
 VTCompressionSessionCompleteFrames(vt, untilPresentationTimeStamp: .invalid)
 VTCompressionSessionInvalidate(vt)
-if let e = writeError { fail(e) }
+if let e = writerQueue.sync(execute: { writeError }) { fail(e) }
 let done = DispatchSemaphore(value: 0)
 writerQueue.sync {
     videoInput?.markAsFinished()
@@ -924,5 +947,7 @@ writerQueue.sync {
 done.wait()
 guard writer.status == .completed else { fail("файл не записан: \(writer.error?.localizedDescription ?? "")") }
 let size = (try? FileManager.default.attributesOfItem(atPath: outURL.path)[.size] as? Int) ?? 0
+guard size > 0 else { fail("кодировщик записал пустой файл") }
+guard rename(outURL.path, destinationURL.path) == 0 else { fail("не удалось сохранить результат: \(String(cString: strerror(errno)))") }
 print("done \(size) \(frames) \(rateMode)")
 fflush(stdout)

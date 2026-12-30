@@ -22,8 +22,8 @@ pub struct Proc {
     stdin: Option<ChildStdin>,
     next_seq: u64,
     waiting: BTreeMap<u64, Vec<u8>>,
-    /// путь к выходному файлу — удаляется при отмене и ошибке
-    out: std::path::PathBuf,
+    /// Изолированная папка принадлежит родителю и удалится даже при SIGKILL кодировщика.
+    draft: RenderDraft,
     /// stderr кодировщика читается в фоне, чтобы канал не переполнился и процесс не завис
     stderr: Arc<Mutex<String>>,
 }
@@ -36,7 +36,35 @@ impl Proc {
     fn abort(mut self) {
         let _ = self.child.kill();
         let _ = self.child.wait();
-        let _ = std::fs::remove_file(&self.out);
+        // RenderDraft удаляет только файлы этого задания.
+    }
+}
+
+struct RenderDraft {
+    dir: tempfile::TempDir,
+    target: std::path::PathBuf,
+}
+
+impl RenderDraft {
+    fn new(path: &str) -> Result<Self, String> {
+        let target = std::path::PathBuf::from(path);
+        let parent = target.parent().ok_or("неверный путь рендера")?;
+        std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+        let dir = tempfile::Builder::new().prefix(".jc-encode-").tempdir_in(parent)
+            .map_err(|e| format!("не удалось создать временную папку рендера: {e}"))?;
+        Ok(Self { dir, target })
+    }
+
+    fn path(&self) -> std::path::PathBuf {
+        self.dir.path().join(if self.target.extension().is_some_and(|s| s == "mov") { "video.mov" } else { "video.mp4" })
+    }
+
+    fn publish(self) -> Result<(), String> {
+        let path = self.path();
+        if !nonempty_file(&path) {
+            return Err("нет готового файла рендера".into());
+        }
+        std::fs::rename(path, &self.target).map_err(|e| format!("не удалось переместить результат рендера: {e}"))
     }
 }
 
@@ -83,12 +111,10 @@ pub fn jc_enc_start(state: tauri::State<'_, Encoder>, args: EncodeArgs) -> Resul
     if slot.is_some() {
         return Err("уже идёт другой рендер".into());
     }
-    if let Some(dir) = std::path::Path::new(&args.out).parent() {
-        let _ = std::fs::create_dir_all(dir);
-    }
+    let draft = RenderDraft::new(&args.out)?;
     let mut child = Command::new(jcenc_path()?)
         .args([
-            "--out", &args.out,
+            "--out", &draft.path().to_string_lossy(),
             "--width", &args.width.to_string(),
             "--height", &args.height.to_string(),
             "--fps-num", &args.fps_num.to_string(),
@@ -143,7 +169,7 @@ pub fn jc_enc_start(state: tauri::State<'_, Encoder>, args: EncodeArgs) -> Resul
             }
         });
     }
-    *slot = Some(Proc { child, stdin: Some(stdin), next_seq: 0, waiting: BTreeMap::new(), out: args.out.clone().into(), stderr });
+    *slot = Some(Proc { child, stdin: Some(stdin), next_seq: 0, waiting: BTreeMap::new(), draft, stderr });
     Ok(ready.trim_start_matches("ready").trim().to_string())
 }
 
@@ -207,12 +233,13 @@ pub fn jc_enc_finish(state: tauri::State<'_, Encoder>) -> Result<String, String>
     let status = p.child.wait().map_err(|e| e.to_string())?;
     if !status.success() {
         let err = p.err_text();
-        let _ = std::fs::remove_file(&p.out);
         return Err(if err.is_empty() { "кодировщик завершился с ошибкой".into() } else { err });
     }
-    out.lines()
+    let result = out.lines()
         .find_map(|l| l.strip_prefix("done ").map(str::to_string))
-        .ok_or_else(|| "кодировщик не сообщил о завершении".into())
+        .ok_or("кодировщик не сообщил о завершении")?;
+    p.draft.publish()?;
+    Ok(result)
 }
 
 #[tauri::command]
@@ -252,12 +279,40 @@ fn proxy_file(app: &tauri::AppHandle, src: &str) -> Result<std::path::PathBuf, S
 /// Готовый прокси (если уже создан), иначе null.
 #[tauri::command]
 pub fn proxy_existing(app: tauri::AppHandle, src: String) -> Option<String> {
-    let p = proxy_file(&app, &src).ok().filter(|p| p.is_file())?;
+    let p = proxy_file(&app, &src).ok().filter(|p| nonempty_file(p))?;
     // отметка использования: давно не нужные прокси удаляются автоматически (clean_proxy_cache)
     if let Ok(f) = std::fs::File::options().append(true).open(&p) {
         let _ = f.set_modified(std::time::SystemTime::now());
     }
     Some(p.to_string_lossy().to_string())
+}
+
+fn nonempty_file(path: &std::path::Path) -> bool {
+    path.metadata().is_ok_and(|meta| meta.is_file() && meta.len() > 0)
+}
+
+// Прерванное кодирование не должно выглядеть как готовое видео при следующем запуске.
+struct ProxyDraft(std::path::PathBuf);
+
+impl ProxyDraft {
+    fn new(out: &std::path::Path) -> Self {
+        static ID: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let id = ID.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        Self(out.with_file_name(format!(".jc-proxy-{}-{id}.mp4", std::process::id())))
+    }
+
+    fn finish(self, out: &std::path::Path) -> Result<(), String> {
+        if !nonempty_file(&self.0) {
+            return Err("кодировщик не создал прокси".into());
+        }
+        std::fs::rename(&self.0, out).map_err(|e| format!("не удалось сохранить прокси: {e}"))
+    }
+}
+
+impl Drop for ProxyDraft {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.0);
+    }
 }
 
 /// Автоочистка кэша прокси при запуске: удаляются прокси, не нужные 30 дней, и самые старые сверх 20 ГБ.
@@ -311,33 +366,38 @@ struct ProxyProgress {
 #[tauri::command]
 pub async fn make_proxy(app: tauri::AppHandle, src: String) -> Result<String, String> {
     let out = proxy_file(&app, &src)?;
-    if out.is_file() {
+    if nonempty_file(&out) {
         return Ok(out.to_string_lossy().to_string());
     }
     let exe = jcenc_path()?;
     tauri::async_runtime::spawn_blocking(move || {
         use std::io::BufRead;
-    use tauri::Emitter;
+        use tauri::Emitter;
+        let draft = ProxyDraft::new(&out);
         let mut child = Command::new(exe)
-            .args(["--proxy-in", &src, "--out", &out.to_string_lossy()])
+            .args(["--proxy-in", &src, "--out", &draft.0.to_string_lossy()])
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .spawn()
             .map_err(|e| format!("не удалось запустить: {e}"))?;
         let stdout = child.stdout.take().ok_or("нет вывода")?;
+        let mut stderr = child.stderr.take().ok_or("нет канала ошибок")?;
+        let errors = std::thread::spawn(move || {
+            let mut err = String::new();
+            let _ = stderr.read_to_string(&mut err);
+            err
+        });
         for line in std::io::BufReader::new(stdout).lines().map_while(Result::ok) {
             if let Some(p) = line.strip_prefix("progress ").and_then(|v| v.trim().parse::<f32>().ok()) {
                 let _ = app.emit("proxy-progress", ProxyProgress { src: src.clone(), p });
             }
         }
-        let mut err = String::new();
-        if let Some(mut e) = child.stderr.take() {
-            let _ = e.read_to_string(&mut err);
-        }
         let status = child.wait().map_err(|e| e.to_string())?;
-        if !status.success() || !out.is_file() {
+        let err = errors.join().unwrap_or_default();
+        if !status.success() {
             return Err(if err.trim().is_empty() { "прокси не создан".to_string() } else { err.trim().to_string() });
         }
+        draft.finish(&out)?;
         Ok(out.to_string_lossy().to_string())
     })
     .await
@@ -358,8 +418,9 @@ pub fn clear_proxy_cache(app: tauri::AppHandle) -> Result<u64, String> {
         for f in rd.flatten() {
             let p = f.path();
             if p.extension().is_some_and(|e| e == "mp4") {
-                freed += f.metadata().map(|m| m.len()).unwrap_or(0);
-                let _ = std::fs::remove_file(p);
+                let bytes = f.metadata().map(|m| m.len()).unwrap_or(0);
+                std::fs::remove_file(p).map_err(|e| format!("не удалось удалить прокси: {e}"))?;
+                freed += bytes;
             }
         }
     }
@@ -466,16 +527,36 @@ fn render_temp(path: &str) -> Result<&std::path::Path, String> {
     Ok(p)
 }
 
+// Не допускаем замены даже при создании чужого файла во время рендера.
+#[cfg(target_os = "macos")]
+fn move_new(source: &std::path::Path, dest: &std::path::Path) -> std::io::Result<()> {
+    use std::{ffi::CString, os::unix::ffi::OsStrExt};
+    let from = CString::new(source.as_os_str().as_bytes())?;
+    let to = CString::new(dest.as_os_str().as_bytes())?;
+    // SAFETY: обе строки с завершающим нулём живут до возврата системного вызова.
+    if unsafe { libc::renamex_np(from.as_ptr(), to.as_ptr(), libc::RENAME_EXCL) } != 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    Ok(())
+}
+
+#[cfg(not(target_os = "macos"))]
+fn move_new(source: &std::path::Path, dest: &std::path::Path) -> std::io::Result<()> {
+    std::fs::hard_link(source, dest)?;
+    std::fs::remove_file(source)
+}
+
 /// Подменять файл назначения только готовым результатом из той же папки.
 #[tauri::command]
-pub fn commit_render_file(temp: String, path: String) -> Result<(), String> {
+pub fn commit_render_file(temp: String, path: String, exclusive: bool) -> Result<(), String> {
     let source = render_temp(&temp)?;
     crate::check_write_path(&path)?;
     let dest = std::path::Path::new(&path);
     if source.parent() != dest.parent() || !source.is_file() || source.metadata().map_or(true, |m| m.len() == 0) {
         return Err("нет готового файла рендера".into());
     }
-    std::fs::rename(source, dest).map_err(|e| format!("не удалось сохранить результат: {e}"))
+    let result = if exclusive { move_new(source, dest) } else { std::fs::rename(source, dest) };
+    result.map_err(|e| format!("не удалось сохранить результат «{path}»: {e}"))
 }
 
 /// Удалить недописанный файл рендера (отмена или ошибка).
@@ -484,6 +565,26 @@ pub fn remove_render_file(path: String) {
     if let Ok(temp) = render_temp(&path) {
         let _ = std::fs::remove_file(temp);
     }
+}
+
+/// Пакет точных миниатюр для видимого участка таймлайна.
+#[tauri::command]
+pub async fn jc_thumbs(path: String, times: Vec<f64>) -> Result<serde_json::Value, String> {
+    if times.is_empty() || times.len() > 48 || !times.iter().all(|t| t.is_finite() && *t >= 0.0 && *t < 1e9) {
+        return Err("некорректный диапазон миниатюр".into());
+    }
+    let list = times.iter().map(|t| t.to_string()).collect::<Vec<_>>().join(",");
+    let args = vec!["--thumbs-in".into(), path, "--times".into(), list];
+    let out = tauri::async_runtime::spawn_blocking(move || jcenc_bytes(args)).await.map_err(|e| e.to_string())??;
+    serde_json::from_slice(&out).map_err(|e| format!("ошибка миниатюр: {e}"))
+}
+
+/// Поиск склеек в заданном интервале исходника.
+#[tauri::command]
+pub async fn jc_scenes(path: String, from: f64, dur: f64, threshold: f64) -> Result<Vec<f64>, String> {
+    let args = vec!["--scenes-in".into(), path, "--from".into(), from.to_string(), "--dur".into(), dur.to_string(), "--threshold".into(), threshold.to_string()];
+    let out = tauri::async_runtime::spawn_blocking(move || jcenc_bytes(args)).await.map_err(|e| e.to_string())??;
+    serde_json::from_slice(&out).map_err(|e| format!("ошибка анализа сцен: {e}"))
 }
 
 /// Анализ дрожания камеры: смещение каждого кадра куска относительно первого (JSON).
@@ -838,6 +939,65 @@ mod tests {
     use std::fs;
 
     #[test]
+    fn writer_side_files_stay_private_and_disappear_on_abort_and_success() {
+        let d = tempfile::tempdir().unwrap();
+        let out = d.path().join("фильм.mov");
+        let unrelated = d.path().join("фильм.mov.sb-original");
+        std::fs::write(&out, b"old").unwrap();
+        std::fs::write(&unrelated, b"mine").unwrap();
+        for success in [false, true] {
+            let job = super::RenderDraft::new(out.to_str().unwrap()).unwrap();
+            let scratch = job.dir.path().to_owned();
+            std::fs::create_dir(scratch.join(".jc-writer-X")).unwrap();
+            std::fs::write(scratch.join(".jc-writer-X/video.mov.sb-123"), b"temp").unwrap();
+            std::fs::write(job.path(), b"final").unwrap();
+            if success { job.publish().unwrap(); } else { drop(job); }
+            assert!(!scratch.exists());
+            assert_eq!(std::fs::read(&out).unwrap(), if success { &b"final"[..] } else { &b"old"[..] });
+            assert_eq!(std::fs::read(&unrelated).unwrap(), b"mine");
+        }
+    }
+
+    #[test]
+    fn proxy_is_only_visible_after_success() {
+        let dir = std::env::temp_dir().join(format!("jc-proxy-test-{}", std::process::id()));
+        fs::create_dir(&dir).unwrap();
+        let out = dir.join("cache.mp4");
+        let draft = super::ProxyDraft::new(&out);
+        fs::write(&draft.0, "partial").unwrap();
+        let temp = draft.0.clone();
+        drop(draft);
+        assert!(!temp.exists() && !out.exists());
+        let draft = super::ProxyDraft::new(&out);
+        fs::write(&draft.0, "").unwrap();
+        assert!(draft.finish(&out).is_err());
+        assert!(!out.exists());
+        let draft = super::ProxyDraft::new(&out);
+        fs::write(&draft.0, "ready").unwrap();
+        draft.finish(&out).unwrap();
+        assert_eq!(fs::read_to_string(&out).unwrap(), "ready");
+        fs::remove_file(out).unwrap();
+        fs::remove_dir(dir).unwrap();
+    }
+
+    #[test]
+    fn batch_export_preserves_a_file_created_during_render() {
+        let dir = std::env::temp_dir().canonicalize().unwrap().join(format!("jc-batch-{}", std::process::id()));
+        fs::create_dir(&dir).unwrap();
+        let path = dir.join("ролик.mp4").to_string_lossy().to_string();
+        let temp = dir.join(".jc-render-test.mp4").to_string_lossy().to_string();
+        fs::write(&temp, "render").unwrap();
+        fs::write(&path, "other").unwrap();
+        assert!(commit_render_file(temp.clone(), path.clone(), true).is_err());
+        assert_eq!(fs::read_to_string(&path).unwrap(), "other");
+        fs::remove_file(&path).unwrap();
+        commit_render_file(temp, path.clone(), true).unwrap();
+        assert_eq!(fs::read_to_string(&path).unwrap(), "render");
+        fs::remove_file(path).unwrap();
+        fs::remove_dir(dir).unwrap();
+    }
+
+    #[test]
     fn cancelled_and_incomplete_renders_preserve_previous_file() {
         let dir = std::env::temp_dir().canonicalize().unwrap().join(format!("jc-render-test-{}", std::process::id()));
         fs::create_dir(&dir).unwrap();
@@ -847,13 +1007,13 @@ mod tests {
         fs::write(&temp, "partial").unwrap();
         remove_render_file(temp.clone());
         assert!(!std::path::Path::new(&temp).exists());
-        assert!(commit_render_file(temp.clone(), path.clone()).is_err());
+        assert!(commit_render_file(temp.clone(), path.clone(), false).is_err());
         fs::write(&temp, "").unwrap();
-        assert!(commit_render_file(temp.clone(), path.clone()).is_err());
+        assert!(commit_render_file(temp.clone(), path.clone(), false).is_err());
         remove_render_file(path.clone());
         assert_eq!(fs::read_to_string(&path).unwrap(), "original");
         fs::write(&temp, "complete").unwrap();
-        commit_render_file(temp, path.clone()).unwrap();
+        commit_render_file(temp, path.clone(), false).unwrap();
         assert_eq!(fs::read_to_string(&path).unwrap(), "complete");
         fs::remove_file(path).unwrap();
         fs::remove_dir(dir).unwrap();

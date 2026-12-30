@@ -1,5 +1,5 @@
 import { useRef } from 'react'
-import { Slider } from '@/components/ui/slider'
+import { HistorySlider } from '@/components/HistorySlider'
 
 const S = 76
 
@@ -65,14 +65,13 @@ export function ColorWheel({
           style={{ left: `${(x + 1) * 50}%`, top: `${(1 - y) * 50}%` }}
         />
       </div>
-      <Slider
+      <HistorySlider
         min={-1}
         max={1}
         step={0.01}
         value={[l]}
-        onPointerDown={onBegin}
         onValueChange={([v]) => onLive({ l: v })}
-        onValueCommit={() => onCommit(`${label}: яркость`)}
+        historyLabel={`${label}: яркость`}
         onDoubleClick={() => onCommit(`${label}: сброс яркости`, { x, y, l: 0 })}
         className="w-full"
       />

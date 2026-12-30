@@ -5,7 +5,8 @@
 
 import type { AiProvider, BannerLayout, Doc, Fx, Generator, ShortBanner, ShortClip, ShortSub, SubStyleId, TLEvent, Track } from '@/store/types'
 import { flatDoc } from '@/lib/flatten'
-import { makeEvent, mediaById, rateOf, rootDoc, uid, useEditor } from '@/store/editor'
+import { makeEvent, mediaById, rateOf, uid, useEditor } from '@/store/editor'
+import { activeTracks } from '@/engine/renderInputs'
 import { wordsToPhrases, type Word } from '@/lib/subtitles'
 
 export const SHORT_W = 1080
@@ -87,6 +88,17 @@ export function shortLength(c: ShortClip) {
 }
 
 /** Время ролика (без стоп-кадра) → время готового файла. */
+export function shortToSource(c:ShortClip,t:number){
+  const b=bannerOf(c)
+  const time=clamp(t,0,shortLength(c))
+  return c.start+(!b||time<=b.at?time:Math.max(b.at,time-b.dur))
+}
+export function sourceToShort(c:ShortClip,t:number){
+  const b=bannerOf(c)
+  const delta=clamp(t-c.start,0,c.end-c.start)
+  return b&&delta>b.at?delta+b.dur:delta
+}
+
 function timeMap(c: ShortClip) {
   const b = bannerOf(c)
   if (!b) return (t: number) => t
@@ -319,7 +331,7 @@ export function shortDoc(doc: Doc, c: ShortClip, projW: number, projH: number): 
   const segs: { at: number; len: number; from: number; freeze: boolean }[] = []
   if (b?.freeze) {
     if (b.at > 0.01) segs.push({ at: 0, len: b.at, from: 0, freeze: false })
-    segs.push({ at: b.at, len: b.dur, from: Math.min(b.at, len - 0.04), freeze: true })
+    segs.push({ at: b.at, len: b.dur, from: Math.max(0,Math.min(b.at, len - 0.04)), freeze: true })
     if (len - b.at > 0.01) segs.push({ at: b.at + b.dur, len: len - b.at, from: b.at, freeze: false })
   } else segs.push({ at: 0, len, from: 0, freeze: false })
 
@@ -355,7 +367,7 @@ export function shortDoc(doc: Doc, c: ShortClip, projW: number, projH: number): 
   events.push(...ov.events)
   // озвучка рекламы — на своей звуковой дорожке, пока видео стоит
   const vm = b?.voice?.mediaId ? mediaById(b.voice.mediaId) : null
-  if (b && vm) {
+  if (b && vm && b.dur>.15) {
     tracks.push(track('__sva', 'audio', 'Озвучка'))
     events.push(makeEvent({ trackId: '__sva', kind: 'audio', start: b.at + 0.15, length: Math.min(vm.duration || b.dur, b.dur - 0.15), mediaId: vm.id, name: 'озвучка' }))
   }
@@ -384,12 +396,14 @@ export function shortDoc(doc: Doc, c: ShortClip, projW: number, projH: number): 
 
 /** Отрендерить ролик в файл 1080×1920 напрямую из временного документа (основной проект не трогается). */
 export async function renderShort(c: ShortClip, outPath: string, quality: 'low' | 'medium' | 'high', onProgress: (p: number) => void, signal: AbortSignal) {
-  const ex = await import('@/engine/export')
   const s = useEditor.getState()
+  const ex = await import('@/engine/export')
   if (s.playing) (await import('@/engine/player')).player.stop()
-  const base = rootDoc()
+  signal.throwIfAborted()
+  if (s.sessionId !== useEditor.getState().sessionId || s.doc !== useEditor.getState().doc) throw new Error('Проект изменился во время подготовки ролика')
   return ex.exportJurasCodec(
     {
+      exclusive: true,
       preset: 'jurascodec',
       quality,
       scale: 1,
@@ -397,7 +411,7 @@ export async function renderShort(c: ShortClip, outPath: string, quality: 'low' 
       audio: true,
       signal,
       onProgress: (p) => onProgress(p),
-      doc: shortDoc(base, c, s.project.width, s.project.height),
+      doc: shortDoc(s.doc, c, s.project.width, s.project.height),
       project: { ...s.project, width: SHORT_W, height: SHORT_H },
     },
     outPath,
@@ -411,9 +425,10 @@ export const shortFileName = (c: ShortClip) => `${c.name.replace(/[\\/:*?"<>|]+/
 
 /** Верхнее видимое видео-событие из файла в момент t (для поиска лица). */
 export function topVideoAt(doc: Doc, t: number) {
+  const enabled = activeTracks(doc)
   for (const tr of doc.tracks) {
-    if (tr.kind !== 'video' || tr.mute) continue
-    const e = doc.events.find((x) => x.trackId === tr.id && x.kind === 'video' && t >= x.start && t < x.start + x.length)
+    if (tr.kind !== 'video' || !enabled.has(tr.id)) continue
+    const e = doc.events.find((x) => !x.mute && x.trackId === tr.id && x.kind === 'video' && t >= x.start && t < x.start + x.length)
     if (!e) continue
     const m = mediaById(e.mediaId)
     if (m?.kind === 'video' && m.path && !e.reverse && !e.speedEnv?.length) return { e, m }
@@ -450,7 +465,7 @@ export function smoothPath(pts: { t: number; x: number }[]): { t: number; x: num
 }
 
 /** Найти лицо (или главный объект) по всему ролику: точки {t от начала ролика, x 0..1 по ширине кадра проекта}. */
-export async function analyzeTrack(c: ShortClip, onProgress?: (p: number) => void): Promise<{ t: number; x: number }[]> {
+export async function analyzeTrack(c: ShortClip, onProgress?: (p: number) => void, signal?: AbortSignal): Promise<{ t: number; x: number }[]> {
   const { invoke } = await import('@tauri-apps/api/core')
   const s = useEditor.getState()
   const pw = s.project.width
@@ -465,6 +480,7 @@ export async function analyzeTrack(c: ShortClip, onProgress?: (p: number) => voi
   }
   const pts: { t: number; x: number }[] = []
   for (let i = 0; i < runs.length; i++) {
+    signal?.throwIfAborted()
     const { e, m, a, b } = runs[i]
     const r = rateOf(e)
     const from = e.offset + (a - e.start) * r
@@ -504,6 +520,7 @@ export async function transcribeShort(c: ShortClip, signal: AbortSignal) {
   const path = await tempPath(`short-${c.id}.wav`)
   await saveBytes(path, new Uint8Array(await encodeWav(buf).arrayBuffer()))
   const raw = await invoke<string>('jc_transcribe', { path, from: 0, dur: c.end - c.start, locale: 'ru-RU' })
+  signal.throwIfAborted()
   const res = JSON.parse(raw) as { words: Word[]; text: string }
   // как в CapCut: короткие фразы по 2–5 слов; начала слов — для подсветки текущего слова
   const phrases: ShortSub[] = wordsToPhrases(res.words, 16, 2.4)

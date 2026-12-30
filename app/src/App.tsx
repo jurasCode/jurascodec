@@ -1,6 +1,8 @@
+import {useStudio} from '@/store/studio'
+import {useColorPage} from '@/store/colorPage'
 import { startProxies } from '@/lib/proxy'
 import { startPreviewCacheWatch } from '@/lib/previewCache'
-import { useEffect } from 'react'
+import { lazy, Suspense, useEffect } from 'react'
 import { ResizableHandle, ResizablePanel, ResizablePanelGroup } from '@/components/ui/resizable'
 import { TooltipProvider } from '@/components/ui/tooltip'
 import { Toaster } from '@/components/ui/sonner'
@@ -11,21 +13,12 @@ import { PreviewPanel } from '@/components/PreviewPanel'
 import { MasterBus } from '@/components/MasterBus'
 import { Timeline } from '@/components/timeline/Timeline'
 import { Dialogs } from '@/components/Dialogs'
-import { MotionPanel } from "@/components/MotionPanel"
 import { EventFxPanel } from "@/components/FxChain"
-import { HistoryPanel } from "@/components/HistoryPanel"
-import { MarkerDialog } from "@/components/MarkerDialog"
-import { SpeedPanel } from "@/components/SpeedPanel"
-import { ColorPage } from "@/components/ColorPage"
-import { ShortsStudio } from "@/components/ShortsStudio"
-import { AudioFxPanel } from "@/components/AudioFxPanel"
-import { ExportDialog } from "@/components/ExportDialog"
-import { EventPropsDialog } from "@/components/EventPropsDialog"
-import { AboutDialog } from "@/components/AboutDialog"
 import { UpdateDialog } from "@/components/UpdateDialog"
 import { MissingMediaDialog } from "@/components/MissingMediaDialog"
 import { StartScreen } from "@/components/StartScreen"
 import { autoCheckUpdates } from "@/lib/updates"
+import { useWorkspace } from '@/hooks/useWorkspace'
 import { useGlobalHotkeys } from '@/hooks/useGlobalHotkeys'
 import { startAutosave, startFileAutosave } from "@/lib/projectFile"
 import { connectQuitGuard, markClean, startDirtyTracking } from "@/lib/dirty"
@@ -33,6 +26,46 @@ import { SavePromptDialog } from "@/components/SavePromptDialog"
 import { connectNativeEvents } from "@/lib/nativeEvents"
 import { newProject, useEditor } from "@/store/editor"
 import { connectNative } from "@/lib/native"
+
+const WorkspaceDialog=lazy(()=>import('@/components/WorkspaceDialog'))
+const MotionPanel=lazy(()=>import('@/components/MotionPanel').then(m=>({default:m.MotionPanel})))
+const SpeedPanel=lazy(()=>import('@/components/SpeedPanel').then(m=>({default:m.SpeedPanel})))
+const ColorPage=lazy(()=>import('@/components/ColorPage').then(m=>({default:m.ColorPage})))
+const ShortsStudio=lazy(()=>import('@/components/ShortsStudio').then(m=>({default:m.ShortsStudio})))
+const AudioFxPanel=lazy(()=>import('@/components/AudioFxPanel').then(m=>({default:m.AudioFxPanel})))
+const ExportDialog=lazy(()=>import('@/components/ExportDialog').then(m=>({default:m.ExportDialog})))
+const EventPropsDialog=lazy(()=>import('@/components/EventPropsDialog').then(m=>({default:m.EventPropsDialog})))
+const HistoryPanel=lazy(()=>import('@/components/HistoryPanel').then(m=>({default:m.HistoryPanel})))
+const MarkerDialog=lazy(()=>import('@/components/MarkerDialog').then(m=>({default:m.MarkerDialog})))
+const AboutDialog=lazy(()=>import('@/components/AboutDialog').then(m=>({default:m.AboutDialog})))
+
+const PasteAttributesDialog=lazy(()=>import('@/components/PasteAttributesDialog').then(m=>({default:m.PasteAttributesDialog})))
+function EditorPanels(){
+  const pasteOptions=useEditor(s=>s.pasteOptionsOpen)
+  const color=useColorPage(s=>s.open)
+  const shorts=useStudio(s=>s.open)
+  const showMotionPanel=useEditor(s=>!!s.motionTarget)
+  const showSpeedPanel=useEditor(s=>!!s.speedTarget)
+  const showAudioFxPanel=useEditor(s=>!!s.afxTarget)
+  const showExportDialog=useEditor(s=>!!s.renderOpen)
+  const showEventPropsDialog=useEditor(s=>!!s.eventPropsId)
+  const showHistoryPanel=useEditor(s=>!!s.historyOpen)
+  const showMarkerDialog=useEditor(s=>!!s.markerEdit)
+  const showAboutDialog=useEditor(s=>!!s.aboutOpen)
+  return <>
+    {pasteOptions&&<Suspense fallback={null}><PasteAttributesDialog/></Suspense>}
+    {showMotionPanel && <Suspense fallback={null}><MotionPanel/></Suspense>}
+    {showSpeedPanel && <Suspense fallback={null}><SpeedPanel/></Suspense>}
+    {color && <Suspense fallback={null}><ColorPage/></Suspense>}
+    {shorts && <Suspense fallback={null}><ShortsStudio/></Suspense>}
+    {showAudioFxPanel && <Suspense fallback={null}><AudioFxPanel/></Suspense>}
+    {showExportDialog && <Suspense fallback={null}><ExportDialog/></Suspense>}
+    {showEventPropsDialog && <Suspense fallback={null}><EventPropsDialog/></Suspense>}
+    {showHistoryPanel && <Suspense fallback={null}><HistoryPanel/></Suspense>}
+    {showMarkerDialog && <Suspense fallback={null}><MarkerDialog/></Suspense>}
+    {showAboutDialog && <Suspense fallback={null}><AboutDialog/></Suspense>}
+  </>
+}
 
 let booted = false
 function boot() {
@@ -72,46 +105,39 @@ function boot() {
 export default function App() {
   useEffect(boot, [])
   useGlobalHotkeys()
+  const layout=useWorkspace()
 
   return (
     <TooltipProvider delayDuration={500}>
       <div className="flex h-full flex-col bg-background text-foreground">
         <AppMenuBar />
-        <MainToolbar />
-        <ResizablePanelGroup orientation="vertical" className="min-h-0 flex-1">
-          <ResizablePanel defaultSize="46" minSize={160}>
-            <ResizablePanelGroup orientation="horizontal">
-              <ResizablePanel defaultSize="34" minSize={220}>
+        <MainToolbar profiles={layout.profiles}/>
+        {layout.manager!==null&&<Suspense fallback={null}><WorkspaceDialog initial={layout.manager} profiles={layout.profiles} save={layout.save} close={layout.close}/></Suspense>}
+        <ResizablePanelGroup {...layout.vertical} orientation="vertical" className="min-h-0 flex-1">
+          <ResizablePanel id="top" defaultSize="46" minSize={160}>
+            <ResizablePanelGroup {...layout.horizontal} orientation="horizontal">
+              <ResizablePanel id="dock" defaultSize="34" minSize={220}>
                 <DockPanel />
               </ResizablePanel>
               <ResizableHandle className="bg-black/60" />
-              <ResizablePanel defaultSize="54" minSize={260}>
+              <ResizablePanel id="preview" defaultSize="54" minSize={290}>
                 <PreviewPanel />
               </ResizablePanel>
               <ResizableHandle className="bg-black/60" />
-              <ResizablePanel defaultSize={128} minSize={96} maxSize={260}>
+              <ResizablePanel id="master" defaultSize={116} minSize={98} maxSize={220}>
                 <MasterBus />
               </ResizablePanel>
             </ResizablePanelGroup>
           </ResizablePanel>
           <ResizableHandle className="h-1 bg-black/60" />
-          <ResizablePanel defaultSize="54" minSize={160}>
+          <ResizablePanel id="timeline" defaultSize="54" minSize={160}>
             <Timeline />
           </ResizablePanel>
         </ResizablePanelGroup>
       </div>
       <Dialogs />
-      <MotionPanel />
+      <EditorPanels/>
       <EventFxPanel />
-      <HistoryPanel />
-      <MarkerDialog />
-      <SpeedPanel />
-      <ColorPage />
-      <ShortsStudio />
-      <AudioFxPanel />
-      <ExportDialog />
-      <EventPropsDialog />
-      <AboutDialog />
       <UpdateDialog />
       <MissingMediaDialog />
       <StartScreen />

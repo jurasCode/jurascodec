@@ -7,7 +7,7 @@ import { create } from 'zustand'
 import { useColorPage } from '@/store/colorPage'
 import { toast } from 'sonner'
 import { ClipboardCopy, ClipboardPaste, Copy, RotateCcw, Save, SplitSquareHorizontal, Trash2, X } from 'lucide-react'
-import { Slider } from '@/components/ui/slider'
+import { HistorySlider } from '@/components/HistorySlider'
 import { ColorWheel } from '@/components/ColorWheel'
 import { CurveEditor } from '@/components/CurveEditor'
 import { draw as drawScope, MODES, type Mode } from '@/lib/scopes'
@@ -133,14 +133,13 @@ function ColorPageInner() {
           {P(s.k).toFixed(s.step < 0.01 ? 3 : 2)}
         </button>
       </div>
-      <Slider
+      <HistorySlider
         min={s.min}
         max={s.max}
         step={s.step}
         value={[P(s.k)]}
-        onPointerDown={beginGesture}
         onValueChange={([v]) => patch({ params: { [s.k]: v } })}
-        onValueCommit={() => endGesture(`Цвет: ${s.label}`)}
+        historyLabel={`Цвет: ${s.label}`}
       />
     </div>
   )
@@ -200,7 +199,7 @@ function ColorPageInner() {
     const un = useEditor.subscribe((s, p) => {
       if (s.doc !== p.doc || s.cursor !== p.cursor || s.media !== p.media) run()
     })
-    const iv = window.setInterval(() => useEditor.getState().playing && run(), 120)
+    const iv = window.setInterval(() => !document.hidden && useEditor.getState().playing && run(), 120)
     return () => {
       un()
       cancelAnimationFrame(raf)
@@ -451,14 +450,13 @@ function ColorPageInner() {
               <span>Сила цветокоррекции</span>
               <span className="font-tc">{Math.round((cur?.amount ?? 1) * 100)}%</span>
             </div>
-            <Slider
+            <HistorySlider
               min={0}
               max={1}
               step={0.01}
               value={[cur?.amount ?? 1]}
-              onPointerDown={beginGesture}
               onValueChange={([v]) => patch({ amount: v })}
-              onValueCommit={() => endGesture('Цвет: сила')}
+              historyLabel={'Цвет: сила'}
             />
           </div>
         </div>

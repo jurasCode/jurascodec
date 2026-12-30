@@ -1,10 +1,10 @@
 import { AlignCenter, AlignLeft, AlignRight, Bold, Italic } from 'lucide-react'
-import { Slider } from '@/components/ui/slider'
+import { HistorySlider } from '@/components/HistorySlider'
 import { Input } from '@/components/ui/input'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import { ToolBtn } from '@/components/ToolBtn'
 import { TITLE_ANIMS, TITLE_DEFAULTS, TITLE_FONTS } from '@/lib/titles'
-import { beginGesture, endGesture, liveUpdate, updateEvents } from '@/store/editor'
+import { liveUpdate, updateEvents } from '@/store/editor'
 import type { TLEvent, TitleStyle } from '@/store/types'
 
 /** Быстрые положения титра. */
@@ -26,14 +26,13 @@ export function TitleControls({ e }: { e: TLEvent }) {
   const slider = (label: string, key: 'size' | 'x' | 'y' | 'outline', min: number, max: number, fmt: (v: number) => string) => (
     <div className="flex items-center gap-2">
       <span className="w-16 shrink-0 text-muted-foreground">{label}</span>
-      <Slider
+      <HistorySlider
         min={min}
         max={max}
         step={(max - min) / 200}
         value={[st[key]]}
-        onPointerDown={beginGesture}
         onValueChange={([v]) => live({ [key]: v })}
-        onValueCommit={() => endGesture(`Титр: ${label.toLowerCase()}`)}
+        historyLabel={`Титр: ${label.toLowerCase()}`}
         className="flex-1"
       />
       <span className="w-10 shrink-0 text-right tabular">{fmt(st[key])}</span>
@@ -116,14 +115,13 @@ export function TitleControls({ e }: { e: TLEvent }) {
           <>
             <div className="flex items-center gap-2">
               <span className="w-16 shrink-0 text-muted-foreground">Длит.</span>
-              <Slider
+              <HistorySlider
                 min={0.1}
                 max={3}
                 step={0.05}
                 value={[st.animDur]}
-                onPointerDown={beginGesture}
                 onValueChange={([v]) => live({ animDur: v })}
-                onValueCommit={() => endGesture('Титр: длительность анимации')}
+                historyLabel={'Титр: длительность анимации'}
                 className="flex-1"
               />
               <span className="w-10 shrink-0 text-right tabular">{st.animDur.toFixed(1)} с</span>

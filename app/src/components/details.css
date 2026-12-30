@@ -1,0 +1,38 @@
+.jc-details {
+  display:flex;
+  flex-direction:column;
+  height:100%;
+  min-width:0;
+  overflow:auto;
+  font-size:11px;
+  color:#d5dde7;
+  background:#191c20;
+  container-type:inline-size;
+}
+.jd-bar { display:flex; flex:none; gap:5px; align-items:center; padding:4px 7px; border-bottom:1px solid #2c3037 }
+.jd-bar label,.jd-bar select,.jd-bar textarea { border:1px solid #363c45; border-radius:4px; background:#13161a; padding:3px 6px; min-width:0; color:inherit }
+.jd-bar label { display:flex; align-items:center; flex:1; gap:6px; color:#97abba }
+.jd-bar label:focus-within { border-color:#4a89bd }
+.jd-bar input { min-width:0; width:100%; outline:none; color:#e4ebf3 }
+.jd-bar textarea { flex:1; resize:vertical; max-height:80px }
+.jd-bar select { min-height:24px; max-width:32%; text-overflow:ellipsis }
+.jd-bar .jd-track { max-width:62%; flex:1 }
+.jd-bar small { margin-left:auto; font-size:10px; color:#a0afc0; font-variant-numeric:tabular-nums }
+.jd-bar button,.jd-line>button+button { display:flex; align-items:center; justify-content:center; min-width:24px; min-height:23px; padding:2px 5px; border-radius:4px; color:#b6c4d4; white-space:nowrap }
+.jd-bar button:disabled { opacity:.4 }
+.jd-bar button[aria-pressed=true],.jd-bar button:enabled:hover,.jd-line>button+button:hover { color:white; background:#2a4763 }
+.jd-list { min-height:70px; flex:1; overflow:auto }
+.jd-list p { color:#9daab9; padding:20px; text-align:center }
+.jd-line { --times:84px 84px; display:grid; grid-template-columns:minmax(0,1fr) 28px; align-items:center; min-height:27px; padding-left:8px; border-bottom:1px solid #262c32 }
+.jd-line>button:first-of-type { display:grid; grid-template-columns:18px minmax(0,1fr) var(--times); align-items:center; text-align:left; height:100%; min-width:0 }
+.jd-line span { overflow:hidden; white-space:nowrap; text-overflow:ellipsis; padding-right:4px }
+.jd-line time { font:11px ui-monospace,monospace; color:#a7bacd }
+.jd-line:hover { background:#272e36 }
+.jd-line[data-active=true] { background:#213c53; box-shadow:inset 2px 0 #7fc7ff }
+.jd-head,.jd-head:hover { position:sticky; top:0; background:#23272d; grid-template-columns:minmax(0,1fr) var(--times) 28px; min-height:23px; color:#a4b3c5; font-size:10px }
+@container (max-width:355px) {
+  .jd-line { --times:84px }
+  .jd-line time:last-child,.jd-head span:last-child { display:none }
+  .jd-bar { gap:3px; padding-inline:4px }
+  .jd-bar label svg { display:none }
+}

@@ -1,3 +1,4 @@
+import { eventBuffer } from './eventAudio'
 import { envAt } from '@/lib/automation'
 import { fadeProgress, type Fades } from '@/lib/fades'
 import { rateOf, speedAt, srcTime } from '@/store/editor'
@@ -27,8 +28,9 @@ export async function nativeAudio(ctx: BaseAudioContext, path: string, from: num
 /** Запасной декодер для контейнеров, которые открывает WebKit, но не AVFoundation (например, WebM). */
 export async function decodeWithWebCodecs(ctx: BaseAudioContext, url: string, from: number, dur: number) {
   try {
-    const { ALL_FORMATS, AudioBufferSink, Input, UrlSource } = await import('mediabunny')
-    const input = new Input({ source: new UrlSource(url), formats: ALL_FORMATS })
+    const { ALL_FORMATS, AudioBufferSink, Input } = await import('mediabunny')
+    const {mediaUrl}=await import('./mediaSource')
+    const input = new Input({ source: mediaUrl(url), formats: ALL_FORMATS })
     try {
       const track = await input.getPrimaryAudioTrack()
       if (!track || !(await track.canDecode())) return null
@@ -50,12 +52,15 @@ export async function decodeWithWebCodecs(ctx: BaseAudioContext, url: string, fr
   }
 }
 
+export interface LiveMix { gain?:AudioParam; pan?:AudioParam }
+
 /** Одна и та же автоматизация для живого превью и экспорта. [a,b) — время проекта, when — часы Web Audio. */
 export function scheduleAudio(
   ctx: BaseAudioContext, input: AudioNode, buffer: AudioBuffer, e: TLEvent, tr: Track, fades: Fades,
-  a: number, b: number, when: number, offset: number, rate = 1,
+  a: number, b: number, when: number, offset: number, rate = 1, live?: LiveMix,
 ) {
   if (b <= a || offset >= buffer.duration || rate <= 0) return null
+  buffer=eventBuffer(ctx,buffer,e)
   if (e.reverse) {
     // Кэш исходников общий. Разворачиваем только нужный диапазон в отдельном буфере.
     const span = srcTime(e, a - e.start) - srcTime(e, b - e.start)
@@ -74,7 +79,14 @@ export function scheduleAudio(
   src.buffer = buffer
   const gain = ctx.createGain()
   const pan = ctx.createStereoPanner()
-  src.connect(gain).connect(pan).connect(input)
+  src.connect(gain).connect(pan)
+  if (live) {
+    // Громкость и баланс можно менять в микшере, не перезапуская источник.
+    const level=ctx.createGain()
+    level.gain.value=tr.level*e.level
+    live.gain=level.gain
+    pan.connect(level).connect(input)
+  } else pan.connect(input)
 
   const duration = (b - a) / rate
   const steps = Math.max(2, Math.ceil((b - a) * 100) + 1)
@@ -84,12 +96,15 @@ export function scheduleAudio(
   for (let i = 0; i < steps; i++) {
     const t = a + ((b - a) * i) / (steps - 1)
     const [f] = fadeProgress(e, fades, t)
-    g[i] = tr.level * envAt(tr.levelEnv, t, 1) * e.level * Math.sin((f * Math.PI) / 2)
+    g[i] = (e.invertPhase?-1:1) * (live?1:tr.level*e.level) * envAt(tr.levelEnv, t, 1) * Math.sin((f * Math.PI) / 2)
     p[i] = Math.max(-1, Math.min(1, envAt(tr.panEnv, t, tr.pan)))
     if (sp) sp[i] = rate * rateOf(e) * speedAt(e, t - e.start)
   }
   gain.gain.setValueCurveAtTime(g, when, duration)
-  pan.pan.setValueCurveAtTime(p, when, duration)
+  if(live && !tr.panEnv?.length) {
+    live.pan=pan.pan
+    pan.pan.value=tr.pan
+  }else pan.pan.setValueCurveAtTime(p, when, duration)
   if (sp) src.playbackRate.setValueCurveAtTime(sp, when, duration)
   else src.playbackRate.value = rate * rateOf(e)
   src.start(when, Math.max(0, offset))

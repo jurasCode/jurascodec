@@ -28,6 +28,39 @@ pub fn stat_paths(paths: Vec<String>) -> Vec<Option<u64>> {
         .collect()
 }
 
+/// Тот же размер не гарантирует, что по пути по-прежнему лежит тот же исходник.
+#[tauri::command]
+pub fn source_versions(paths: Vec<String>) -> Vec<Option<String>> {
+    paths.iter().map(|p| {
+        let info = std::fs::metadata(p).ok().filter(|m| m.is_file() && m.len() > 0)?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::MetadataExt;
+            Some(format!("{}:{}:{}:{}:{}", info.dev(), info.ino(), info.len(), info.mtime(), info.mtime_nsec()))
+        }
+        #[cfg(not(unix))]
+        {
+            Some(format!("{}:{:?}", info.len(), info.modified().ok()?))
+        }
+    }).collect()
+}
+
+#[test]
+fn detects_same_size_source_replacement() {
+    let dir = tempfile::tempdir().unwrap();
+    let src = dir.path().join("кадр.mov");
+    let other = dir.path().join("другой.mov");
+    std::fs::write(&src, b"aaaa").unwrap();
+    let stamp = || source_versions(vec![src.to_string_lossy().to_string()]);
+    let before = stamp();
+    assert_eq!(before, stamp());
+    std::fs::write(&other, b"bbbb").unwrap();
+    std::fs::rename(&other, &src).unwrap();
+    assert_ne!(before, stamp());
+    std::fs::remove_file(src.as_path()).unwrap();
+    assert_eq!(stamp(), vec![None]);
+}
+
 /// Рекурсивный поиск файлов по имени в папке (глубина до 8 уровней).
 #[tauri::command]
 pub fn find_files(dir: String, names: Vec<String>) -> HashMap<String, String> {
@@ -124,13 +157,23 @@ pub fn app_file_read(app: tauri::AppHandle, name: String) -> Result<Option<Strin
     }
 }
 
+/// Каждый клиент пишет собственный временный файл на том же томе.
+/// Если запись или сброс на диск не удались, исходный файл остаётся целым.
+pub(crate) fn atomic_write(path: &Path, data: &[u8]) -> std::io::Result<()> {
+    use std::io::Write;
+    let dir = path.parent().unwrap_or(Path::new("."));
+    let mut tmp = tempfile::NamedTempFile::new_in(dir)?;
+    tmp.write_all(data)?;
+    tmp.as_file().sync_all()?;
+    tmp.persist(path).map_err(|e| e.error)?;
+    Ok(())
+}
+
 /// Записать служебный файл атомарно (через временный файл), чтобы сбой не испортил данные.
 #[tauri::command]
 pub fn app_file_write(app: tauri::AppHandle, name: String, text: String) -> Result<(), String> {
     let p = allowed_app_file(&app, &name)?;
-    let tmp = p.with_extension("tmp");
-    std::fs::write(&tmp, text).map_err(|e| e.to_string())?;
-    std::fs::rename(&tmp, &p).map_err(|e| e.to_string())
+    atomic_write(&p, text.as_bytes()).map_err(|e| e.to_string())
 }
 
 #[tauri::command]
@@ -152,14 +195,52 @@ pub fn rotate_backups(path: String, keep: u32) -> Result<u32, String> {
     let ext = src.extension().map(|s| s.to_string_lossy().to_string()).unwrap_or_default();
     let dir = src.parent().unwrap_or(Path::new("."));
     let backup = |n: u32| dir.join(format!("{stem}.backup{n}.{ext}"));
-    let _ = std::fs::remove_file(backup(keep));
+    // Сначала полностью подготовить копию. При нехватке места сохранить обе старые версии.
+    let mut copy = tempfile::NamedTempFile::new_in(dir).map_err(|e| e.to_string())?;
+    let mut input = std::fs::File::open(src).map_err(|e| e.to_string())?;
+    std::io::copy(&mut input, &mut copy).map_err(|e| format!("не удалось скопировать проект: {e}"))?;
+    copy.as_file().sync_all().map_err(|e| e.to_string())?;
     for n in (1..keep).rev() {
         if backup(n).exists() {
             std::fs::rename(backup(n), backup(n + 1)).map_err(|e| e.to_string())?;
         }
     }
-    std::fs::copy(src, backup(1)).map_err(|e| format!("не удалось создать резервную копию: {e}"))?;
+    copy.persist(backup(1)).map_err(|e| format!("не удалось создать резервную копию: {e}"))?;
     Ok((1..=keep).filter(|n| backup(*n).exists()).count() as u32)
+}
+
+#[test]
+fn backup_versions_and_failed_write() {
+    let dir = tempfile::tempdir().unwrap();
+    let p = dir.path().join("Проект.jcproj");
+    for i in 0..4 {
+        rotate_backups(p.to_string_lossy().to_string(), 2).unwrap();
+        atomic_write(&p, &[i; 500_000]).unwrap();
+    }
+    for (name, value) in [("Проект.jcproj",3),("Проект.backup1.jcproj",2),("Проект.backup2.jcproj",1)] {
+        assert_eq!(std::fs::read(dir.path().join(name)).unwrap(), vec![value; 500_000]);
+    }
+    let folder = dir.path().join("folder");
+    std::fs::create_dir(&folder).unwrap();
+    assert!(atomic_write(&folder, b"failed").is_err());
+    assert!(folder.is_dir());
+    assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 4);
+}
+
+#[test]
+fn concurrent_saves_cannot_mix_bytes() {
+    let dir = tempfile::tempdir().unwrap();
+    let p = dir.path().join("test.jcproj");
+    std::thread::scope(|scope| {
+        for value in 1..=8 {
+            let path = &p;
+            scope.spawn(move || atomic_write(path, &vec![value; 250_000]).unwrap());
+        }
+    });
+    let result = std::fs::read(p).unwrap();
+    assert_eq!(result.len(), 250_000);
+    assert!(result.iter().all(|v| *v == result[0]));
+    assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
 }
 
 /// Разрешение на выход после того, как интерфейс спросил про несохранённые изменения.
@@ -267,4 +348,53 @@ pub fn open_url(url: String) -> Result<(), String> {
     }
     std::process::Command::new("open").arg(&url).spawn().map_err(|e| e.to_string())?;
     Ok(())
+}
+
+const MAX_MEDIA_CHUNK: usize = 2 * 1024 * 1024;
+
+fn media_chunk(path: &Path, offset: u64, length: usize) -> Result<Vec<u8>, String> {
+    use std::io::{Read, Seek, SeekFrom};
+    if length == 0 || length > MAX_MEDIA_CHUNK {
+        return Err("недопустимый размер блока".into());
+    }
+    let mut file = std::fs::File::open(path).map_err(|e| e.to_string())?;
+    let info = file.metadata().map_err(|e| e.to_string())?;
+    if !info.is_file() || offset > info.len() || (length as u64) > info.len() - offset {
+        return Err("файл недоступен или изменился во время чтения".into());
+    }
+    file.seek(SeekFrom::Start(offset)).map_err(|e| e.to_string())?;
+    let mut bytes = vec![0; length];
+    file.read_exact(&mut bytes).map_err(|e| e.to_string())?;
+    Ok(bytes)
+}
+
+/// Запасной канал чтения длинных файлов. Границы доступа совпадают с asset://.
+#[tauri::command]
+pub async fn read_media_chunk(app: tauri::AppHandle, path: String, offset: u64, length: usize) -> Result<tauri::ipc::Response, String> {
+    use tauri::Manager;
+    let allowed = app.asset_protocol_scope();
+    tauri::async_runtime::spawn_blocking(move || {
+        let path = std::fs::canonicalize(path).map_err(|e| e.to_string())?;
+        let ext = path.extension().and_then(|e| e.to_str()).unwrap_or_default().to_ascii_lowercase();
+        if !allowed.is_allowed(&path) || !matches!(ext.as_str(),
+            "mp4" | "m4v" | "mov" | "webm" | "mkv" | "ogv" | "avi" | "mts" | "m2ts" | "3gp" | "hevc"
+            | "mp3" | "wav" | "aac" | "m4a" | "flac" | "ogg" | "opus" | "aif" | "aiff" | "caf" | "wma") {
+            return Err("запрошен недоступный медиафайл".into());
+        }
+        media_chunk(&path, offset, length).map(tauri::ipc::Response::new)
+    }).await.map_err(|e| e.to_string())?
+}
+
+#[test]
+fn reads_only_requested_media_range_above_four_gib() {
+    use std::io::{Seek, SeekFrom, Write};
+    let mut f = tempfile::NamedTempFile::new().unwrap();
+    let offset = (1_u64 << 32) + 71;
+    f.seek(SeekFrom::Start(offset)).unwrap();
+    f.write_all(b"0123456789").unwrap();
+    assert_eq!(media_chunk(f.path(), offset+3, 5).unwrap(), b"34567");
+    assert!(media_chunk(f.path(), offset+3, 8).is_err());
+    assert!(media_chunk(f.path(), u64::MAX, 1).is_err());
+    assert!(media_chunk(f.path(), 0, MAX_MEDIA_CHUNK+1).is_err());
+    assert!(media_chunk(f.path(), 0, 0).is_err());
 }

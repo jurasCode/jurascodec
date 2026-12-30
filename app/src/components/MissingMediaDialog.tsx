@@ -5,7 +5,7 @@ import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, D
 import { Button } from '@/components/ui/button'
 import { ScrollArea } from '@/components/ui/scroll-area'
 import { relinkMedia } from '@/engine/media'
-import { commit, useEditor } from '@/store/editor'
+import { removeProjectMedia, useEditor } from '@/store/editor'
 
 const dirOf = (p: string) => p.replace(/[\\/][^\\/]*$/, '')
 
@@ -72,9 +72,7 @@ export function MissingMediaDialog() {
   }
 
   const removeMissing = () => {
-    const gone = new Set(stillMissing)
-    commit('Удаление отсутствующих медиа', (d) => ({ ...d, events: d.events.filter((e) => !e.mediaId || !gone.has(e.mediaId)) }))
-    useEditor.setState((s) => ({ media: s.media.filter((m) => !gone.has(m.id)) }))
+    removeProjectMedia(stillMissing, true)
     close()
   }
 

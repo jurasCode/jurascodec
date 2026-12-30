@@ -18,7 +18,16 @@ export interface NewProjectPrefs {
   fps: number
 }
 
+export interface WorkspaceLayout {
+  vertical?: Record<string,number>
+  horizontal?: Record<string,number>
+}
+
 export interface Settings {
+  shortcuts?: Record<string,string[]>
+  layout?: WorkspaceLayout
+  savedLayout?: WorkspaceLayout
+  workspaces?: import('./workspace').SavedWorkspace[]
   recents: RecentProject[]
   newProject: NewProjectPrefs
   updateUrl: string | null
@@ -66,6 +75,8 @@ const DEFAULTS: Settings = {
 
 let data: Settings = structuredClone(DEFAULTS)
 let timer = 0
+let persisted=data
+let writing:Promise<void> | null=null
 
 export const readAppFile = (name: string) => invoke<string | null>('app_file_read', { name })
 export const writeAppFile = (name: string, text: string) => invoke('app_file_write', { name, text })
@@ -76,6 +87,7 @@ export async function loadSettings() {
     const text = await readAppFile("settings.json")
     if (text) data = { ...structuredClone(DEFAULTS), ...(JSON.parse(text) as Partial<Settings>) }
     else migrateFromWebStorage()
+    if(!timer)persisted=data
   } catch {
     /* повреждённый файл — работаем с настройками по умолчанию */
   }
@@ -88,7 +100,25 @@ export function getSetting<K extends keyof Settings>(key: K): Settings[K] {
 export function setSetting<K extends keyof Settings>(key: K, value: Settings[K]) {
   data = { ...data, [key]: value }
   clearTimeout(timer)
-  timer = window.setTimeout(() => void writeAppFile('settings.json', JSON.stringify(data, null, 2)), 300)
+  timer = window.setTimeout(() => {
+    timer=0
+    void flushSettings().catch(()=>void import('sonner').then(({toast})=>toast.error('Настройки не сохранены. Проверьте свободное место на диске.')))
+  }, 300)
+}
+
+/** Последнее изменение должно пережить закрытие окна раньше срабатывания таймера. */
+export async function flushSettings():Promise<void>{
+  clearTimeout(timer)
+  timer=0
+  while(persisted!==data){
+    if(!writing){
+      const snapshot=data
+      writing=writeAppFile('settings.json',JSON.stringify(snapshot,null,2))
+        .then(()=>{persisted=snapshot})
+        .finally(()=>{writing=null})
+    }
+    await writing
+  }
 }
 
 /** Разовый перенос настроек версий 0.1–0.2, которые хранились в хранилище окна. */

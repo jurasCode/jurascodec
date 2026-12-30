@@ -162,3 +162,68 @@ input, textarea { user-select: text; }
 html, body { overscroll-behavior: none; }
 img { -webkit-user-drag: none; }
 * { -webkit-tap-highlight-color: transparent; }
+
+
+.jc-topbar {
+  background:#202329;
+  border-bottom:1px solid #0d0f12;
+  box-shadow:inset 0 1px #ffffff03;
+}
+.jc-strip [data-size="icon-xs"],.jc-master [data-size="icon-xs"] {
+  height:26px;
+  width:26px;
+  border-radius:5px;
+  color:#bfc7d1;
+}
+.jc-strip [data-size="icon-xs"] svg,.jc-master [data-size="icon-xs"] svg {
+  width:15px;
+  height:15px;
+  stroke-width:1.75;
+}
+.jc-strip [data-size="icon-xs"]:hover {color:#edf6ff;background:#ffffff0d}
+.jc-strip [data-size="icon-xs"][aria-pressed=true] {color:#81caff;background:#2c4965}
+.jc-modes {
+  display:flex;
+  align-items:center;
+  gap:2px;
+  background:#171a1f;
+  border-radius:6px;
+  padding:2px;
+}
+.jc-modes button,.jc-export {
+  display:inline-flex;
+  align-items:center;
+  justify-content:center;
+  font-size:11.5px;
+  font-weight:500;
+  gap:6px;
+  color:#b4bdc9;
+  border-radius:4px;
+  padding:0 10px;
+  height:24px;
+}
+.jc-modes button:hover {color:white;background:#2b3038}
+.jc-modes button[aria-pressed=true] {color:#c6e8ff;background:#29445e}
+.jc-export {color:#fff;background:#166abb;font-weight:600;height:28px;flex-shrink:0;border:1px solid #3b8ddd;border-radius:6px}
+.jc-export:hover {background:#207dce}
+.jc-export:active {background:#145896}
+@media (max-width:1190px) {
+  .jc-modes button {padding:0 7px}
+  .jc-modes button svg {display:none}
+  .jc-topbar [data-size="icon-xs"] {width:23px}
+}
+@media (max-width:1070px) {
+  .jc-modes button span {display:none}
+  .jc-modes button svg {display:block}
+}
+.jc-preview {container-type:inline-size}
+.jc-preview[data-expanded] {position:fixed;inset:0;z-index:40;background:#101114}
+.jc-preview canvas {cursor:default}
+@container(max-width:440px) {
+  .jc-preview .jc-monitor-detail {display:none}
+}
+@container(max-width:365px) {
+  .jc-preview .jc-monitor-small {display:none}
+  .jc-preview .jc-strip {gap:0}
+}
+[data-slot="resizable-handle"]:hover,[data-slot="resizable-handle"][data-separator=active] {background:#5db9ff}

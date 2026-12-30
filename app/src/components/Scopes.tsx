@@ -19,6 +19,7 @@ export function ScopesPanel({ onClose }: { onClose: () => void }) {
     const src = document.createElement('canvas')
     let last: unknown[] = []
     const tick = () => {
+      if(document.hidden)return
       const s = useEditor.getState()
       // перерисовка только при смене кадра, правке или во время воспроизведения
       const key = [s.cursor, s.doc, s.media, s.project]

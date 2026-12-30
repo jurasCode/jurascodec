@@ -1,10 +1,11 @@
 import { useEffect, useRef, useState } from "react"
-import { ArrowDownToLine, Pause, Play, Scissors } from 'lucide-react'
+import { toast } from 'sonner'
+import { BookmarkPlus, ArrowDownToLine, Pause, Play, Scissors } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { ToolBtn, ToolSep } from '@/components/ToolBtn'
 import { formatTimecode } from '@/lib/time'
 import { player } from '@/engine/player'
-import { placeMedia, useEditor } from '@/store/editor'
+import { placeMedia, saveSubclip, useEditor } from '@/store/editor'
 
 /**
  * Окно Trimmer: просмотр исходника, выбор фрагмента (In/Out) и вставка на таймлайн.
@@ -105,6 +106,10 @@ function TrimmerView() {
         <ToolBtn tip="Сбросить выделение" onClick={() => setTrim({ in: 0, out: dur })}>
           <Scissors />
         </ToolBtn>
+        {media.kind!=='image' && <ToolBtn tip="Сохранить фрагмент в медиатеку" onClick={()=>{
+          const r=saveSubclip()
+          if(r)toast.success('Фрагмент сохранён · '+r.name)
+        }}><BookmarkPlus/></ToolBtn>}
         <span className="ml-1 truncate text-[11px] text-muted-foreground">{media.name}</span>
         <Button size="xs" variant="secondary" className="ml-auto" onClick={add} title="Добавить фрагмент в позицию курсора (A)">
           <ArrowDownToLine /> На таймлайн
@@ -143,4 +148,3 @@ function TrimmerView() {
     </div>
   )
 }
-

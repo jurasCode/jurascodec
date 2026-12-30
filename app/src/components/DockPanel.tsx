@@ -1,64 +1,74 @@
-import { useMemo, useState } from 'react'
+import { lazy, Suspense, useEffect, useRef } from 'react'
+import { Mixer } from './Mixer'
+import { Ellipsis } from 'lucide-react'
+import { DropdownMenu, DropdownMenuContent, DropdownMenuRadioGroup, DropdownMenuRadioItem, DropdownMenuTrigger } from './ui/dropdown-menu'
+import { MediaTab } from './MediaTab'
 import {
-  AudioLines,
-  Film,
-  FolderInput,
   FolderOpen,
-  Image as ImageIcon,
-  Import,
-  Layers,
-  Loader2,
-  Plus,
-  Trash2,
-  TriangleAlert,
 } from 'lucide-react'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { ScrollArea } from '@/components/ui/scroll-area'
 import { Input } from '@/components/ui/input'
 import { Button } from '@/components/ui/button'
-import { ToolBtn } from '@/components/ToolBtn'
 import { TrimmerTab } from "@/components/TrimmerTab"
 import { TitleControls } from "@/components/TitleControls"
 import { FxChain } from "@/components/FxChain"
 import { TITLE_TEMPLATES } from "@/lib/titles"
-import { ContextMenu, ContextMenuContent, ContextMenuItem, ContextMenuSeparator, ContextMenuTrigger } from "@/components/ui/context-menu"
-import { dropProxy, makeProxy } from "@/lib/proxy"
-import { log } from "@/lib/log"
-import { openInTrimmer } from "@/lib/trimmer"
-import { importDropped, pickAndImport, removeMedia } from "@/engine/media"
+import { importDropped, pickAndImport } from "@/engine/media"
 import { DND, FX_LIST, GENERATORS, TRANSITIONS } from '@/lib/dnd'
-import { formatTimecode } from '@/lib/time'
 import { cn } from '@/lib/utils'
-import { addFx, liveUpdate, placeMedia, updateEvents, useEditor } from '@/store/editor'
+import { addFx, liveUpdate, updateEvents, useEditor } from '@/store/editor'
 import { beginGesture, endGesture } from '@/store/editor'
-import type { DockTab, MediaItem, TLEvent } from '@/store/types'
+import type { DockTab, TLEvent } from '@/store/types'
+
+const EditDetails = lazy(() => import("./EditDetails"))
 
 const TABS: { id: DockTab; label: string }[] = [
-  { id: "media", label: "Медиа проекта" },
-  { id: "trimmer", label: "Trimmer" },
+  { id: "media", label: "Медиа" },
+  { id: "mixer", label: "Микшер" },
+  { id: "trimmer", label: "Триммер" },
   { id: 'explorer', label: 'Проводник' },
   { id: 'transitions', label: 'Переходы' },
   { id: 'fx', label: 'Видеоэффекты' },
   { id: 'generators', label: 'Генераторы' },
+  { id: 'details', label: 'Монтажный список' },
   { id: 'notes', label: 'Заметки' },
 ]
 
 export function DockPanel() {
   const tab = useEditor((s) => s.dockTab)
+  const strip=useRef<HTMLDivElement>(null)
+  useEffect(()=>{
+    const el=strip.current?.querySelector<HTMLElement>('[aria-selected=true]')
+    if(!el||!strip.current)return
+    const {left,right}=el.getBoundingClientRect(),box=strip.current.getBoundingClientRect()
+    if(left<box.left)strip.current.scrollLeft+=left-box.left
+    if(right>box.right)strip.current.scrollLeft+=right-box.right
+  },[tab])
   return (
     <Tabs
       value={tab}
       onValueChange={(v) => useEditor.setState({ dockTab: v as DockTab })}
       className="flex h-full gap-0 bg-card data-horizontal:flex-col-reverse"
     >
-      <TabsList variant="line" className="h-7 w-full justify-start gap-0 overflow-x-auto rounded-none border-t px-1">
+      <div className="flex h-8 min-w-0 shrink-0 items-center border-t bg-[#202329]">
+      <div ref={strip} className="min-w-0 flex-1 overflow-x-auto [scrollbar-width:none]">
+      <TabsList variant="line" className="h-7 justify-start gap-0 rounded-none px-1">
         {TABS.map((t) => (
           <TabsTrigger key={t.id} value={t.id} className="h-6 flex-none px-2 text-[11px]">
             {t.label}
           </TabsTrigger>
         ))}
-      </TabsList>
+      </TabsList></div>
+      <DropdownMenu>
+        <DropdownMenuTrigger asChild><button type="button" className="grid size-7 shrink-0 place-items-center border-l text-muted-foreground hover:text-white" aria-label="Все панели"><Ellipsis size={15}/></button></DropdownMenuTrigger>
+        <DropdownMenuContent side="top" align="end"><DropdownMenuRadioGroup value={tab} onValueChange={v=>useEditor.setState({dockTab:v as DockTab})}>
+          {TABS.map(t=><DropdownMenuRadioItem key={t.id} value={t.id}>{t.label}</DropdownMenuRadioItem>)}
+        </DropdownMenuRadioGroup></DropdownMenuContent>
+      </DropdownMenu></div>
       <div className="min-h-0 flex-1">
+        <TabsContent value="mixer" className="h-full"><Mixer/></TabsContent>
+        <TabsContent value="details" className="h-full"><Suspense fallback={null}><EditDetails/></Suspense></TabsContent>
         <TabsContent value="media" className="h-full">
           <MediaTab />
         </TabsContent>
@@ -87,220 +97,10 @@ export function DockPanel() {
 
 // ------------------------------------------------------------------ медиа проекта
 
-type Filter = 'all' | 'video' | 'audio' | 'image'
-
 function onFileDrop(e: React.DragEvent) {
   if (!e.dataTransfer.files.length) return
   e.preventDefault()
   void importDropped([...e.dataTransfer.files])
-}
-
-function MediaTab() {
-  const media = useEditor((s) => s.media)
-  const [filter, setFilter] = useState<Filter>('all')
-  const [sel, setSel] = useState<string | null>(null)
-  const [over, setOver] = useState(false)
-  const list = useMemo(() => media.filter((m) => filter === 'all' || m.kind === filter), [media, filter])
-  const counts = useMemo(
-    () => ({
-      all: media.length,
-      video: media.filter((m) => m.kind === 'video').length,
-      audio: media.filter((m) => m.kind === 'audio').length,
-      image: media.filter((m) => m.kind === 'image').length,
-    }),
-    [media],
-  )
-
-  return (
-    <div className="flex h-full flex-col">
-      <div className="flex h-7 shrink-0 items-center gap-0.5 border-b px-1">
-        <ToolBtn tip="Импорт медиа" cmd="project.import" onClick={() => void pickAndImport()}>
-          <Import />
-        </ToolBtn>
-        <ToolBtn tip="Удалить из проекта" disabled={!sel} onClick={() => sel && removeMedia(sel)}>
-          <Trash2 />
-        </ToolBtn>
-        <ToolBtn
-          tip="Добавить на таймлайн в позицию курсора"
-          disabled={!media.some((m) => m.id === sel && m.status === 'ready')}
-          onClick={() => sel && placeMedia(sel, useEditor.getState().cursor, useEditor.getState().selectedTrackId)}
-        >
-          <Plus />
-        </ToolBtn>
-      </div>
-      <div className="flex min-h-0 flex-1">
-        <div className="w-28 shrink-0 border-r py-1 text-[11px]">
-          {(
-            [
-              ['all', 'Все медиа', Layers],
-              ['video', 'Видео', Film],
-              ['audio', 'Аудио', AudioLines],
-              ['image', 'Изображения', ImageIcon],
-            ] as const
-          ).map(([id, label, Icon]) => (
-            <button
-              key={id}
-              onClick={() => setFilter(id)}
-              className={cn(
-                'flex w-full items-center gap-1.5 px-2 py-0.5 text-left hover:bg-accent',
-                filter === id && 'bg-primary/20 text-primary',
-              )}
-            >
-              <Icon className="size-3 shrink-0" />
-              <span className="truncate">{label}</span>
-              <span className="ml-auto text-muted-foreground">{counts[id]}</span>
-            </button>
-          ))}
-        </div>
-        <ScrollArea className="min-w-0 flex-1">
-          <div
-            className={cn('grid min-h-full grid-cols-[repeat(auto-fill,minmax(104px,1fr))] gap-2 p-2', over && 'bg-primary/10')}
-            onDragOver={(e) => {
-              if (e.dataTransfer.types.includes('Files')) {
-                e.preventDefault()
-                setOver(true)
-              }
-            }}
-            onDragLeave={() => setOver(false)}
-            onDrop={(e) => {
-              setOver(false)
-              onFileDrop(e)
-            }}
-            onClick={() => setSel(null)}
-          >
-            {list.map((m) => (
-              <MediaTile key={m.id} m={m} selected={sel === m.id} onSelect={() => setSel(m.id)} />
-            ))}
-            {!list.length && (
-              <div className="col-span-full flex flex-col items-center justify-center gap-2 py-10 text-center text-muted-foreground">
-                <FolderInput className="size-8 opacity-50" />
-                <p>Перетащите сюда видео, аудио или изображения</p>
-                <Button size="xs" variant="secondary" onClick={() => void pickAndImport()}>
-                  Выбрать файлы…
-                </Button>
-              </div>
-            )}
-          </div>
-        </ScrollArea>
-      </div>
-    </div>
-  )
-}
-
-function MediaTile({ m, selected, onSelect }: { m: MediaItem; selected: boolean; onSelect: () => void }) {
-  const fps = useEditor((s) => s.project.fps)
-  const thumb = m.thumbs[Math.min(m.thumbs.length - 1, Math.floor(m.thumbs.length / 3))]?.src
-  const ready = m.status === 'ready'
-  const Icon = m.kind === 'video' ? Film : m.kind === 'audio' ? AudioLines : ImageIcon
-  return (
-    <ContextMenu>
-    <ContextMenuTrigger asChild>
-    <div
-      draggable={ready || m.status === "loading"}
-      onDragStart={(e) => {
-        e.dataTransfer.setData(DND.media, m.id)
-        // запасной канал: WebKit может отбросить нестандартный тип данных
-        e.dataTransfer.setData('text/plain', `jc-media:${m.id}`)
-        e.dataTransfer.effectAllowed = 'copy'
-        log('drag start', { name: m.name, kind: m.kind, status: m.status })
-      }}
-      onClick={(e) => {
-        e.stopPropagation()
-        onSelect()
-      }}
-      onDoubleClick={() => ready && openInTrimmer(m.id)}
-      title={`${m.name}\n${m.width ? `${m.width}×${m.height} · ` : ''}${(m.size / 1048576).toFixed(1)} МБ`}
-      className={cn(
-        'group cursor-default overflow-hidden rounded-md border bg-background/60 hover:border-foreground/30',
-        selected && 'border-primary ring-1 ring-primary',
-      )}
-    >
-      <div
-        className={cn(
-          'relative flex aspect-video items-center justify-center bg-black/60',
-          m.status === 'offline' && 'offline-hatch',
-        )}
-      >
-        {thumb ? (
-          <img src={thumb} alt="" className="h-full w-full object-cover" draggable={false} />
-        ) : m.kind === 'audio' && m.peaks ? (
-          <MiniWave peaks={m.peaks} />
-        ) : (
-          <Icon className="size-6 text-muted-foreground" />
-        )}
-        {m.status === 'loading' && <Loader2 className="absolute size-4 animate-spin text-white" />}
-        {m.kind === 'video' && m.proxyState && m.proxyState !== 'none' && (
-          <span
-            title={
-              m.proxyState === 'ready'
-                ? 'Прокси готов: превью идёт по лёгкой копии, рендер — из оригинала'
-                : m.proxyState === 'error'
-                  ? 'Прокси не создан'
-                  : 'Создаётся прокси для плавного превью'
-            }
-            className={cn(
-              'absolute top-1 left-1 overflow-hidden rounded px-1 text-[9px] font-semibold',
-              m.proxyState === 'ready' ? 'bg-emerald-500/80 text-black' : m.proxyState === 'error' ? 'bg-destructive text-white' : 'bg-black/70 text-white',
-            )}
-          >
-            {m.proxyState === 'making' ? `прокси ${Math.round((m.proxyProgress ?? 0) * 100)}%` : m.proxyState === 'queued' ? 'прокси…' : 'прокси'}
-            {m.proxyState === 'making' && (
-              <span className="absolute bottom-0 left-0 h-px bg-emerald-400" style={{ width: `${(m.proxyProgress ?? 0) * 100}%` }} />
-            )}
-          </span>
-        )}
-        {m.status === 'error' && <TriangleAlert className="absolute size-4 text-destructive" />}
-        {m.duration > 0 && Number.isFinite(m.duration) && (
-          <span className="font-tc absolute right-1 bottom-0.5 rounded bg-black/70 px-1 text-[9px] text-white">
-            {formatTimecode(m.duration, fps)}
-          </span>
-        )}
-      </div>
-      <div className="flex items-center gap-1 px-1.5 py-1">
-        <Icon className="size-3 shrink-0 text-muted-foreground" />
-        <span className="truncate text-[11px]">{m.name}</span>
-      </div>
-    </div>
-    </ContextMenuTrigger>
-    <ContextMenuContent className="w-60">
-      <ContextMenuItem disabled={!ready} onSelect={() => openInTrimmer(m.id)}>
-        Открыть в Trimmer
-      </ContextMenuItem>
-      {m.kind === 'video' && (
-        <>
-          <ContextMenuSeparator />
-          <ContextMenuItem disabled={!ready || !m.path || m.proxyState === 'ready' || m.proxyState === 'making' || m.proxyState === 'queued'} onSelect={() => makeProxy(m.id)}>
-            Создать прокси для плавного превью
-          </ContextMenuItem>
-          <ContextMenuItem disabled={m.proxyState !== 'ready'} onSelect={() => dropProxy(m.id)}>
-            Не использовать прокси
-          </ContextMenuItem>
-        </>
-      )}
-      <ContextMenuSeparator />
-      <ContextMenuItem variant="destructive" onSelect={() => removeMedia(m.id)}>
-        Удалить из проекта
-      </ContextMenuItem>
-    </ContextMenuContent>
-    </ContextMenu>
-  )
-}
-
-function MiniWave({ peaks }: { peaks: Float32Array }) {
-  const n = 48
-  const step = Math.max(1, Math.floor(peaks.length / n))
-  const bars = Array.from({ length: n }, (_, i) => {
-    let m = 0
-    for (let j = i * step; j < Math.min(peaks.length, (i + 1) * step); j++) m = Math.max(m, peaks[j])
-    return m
-  })
-  return (
-    <div className="flex h-3/4 w-full items-center gap-px px-2">
-      {bars.map((v, i) => (
-        <div key={i} className="flex-1 rounded-sm bg-emerald-400/80" style={{ height: `${Math.max(4, v * 100)}%` }} />
-      ))}
-    </div>
-  )
 }
 
 // ------------------------------------------------------------------ проводник

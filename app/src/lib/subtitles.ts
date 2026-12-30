@@ -21,7 +21,7 @@ export function wordsToPhrases(words: Word[], maxChars = 28, maxDur = 4): { star
     const text = cur.map((x) => x.w).join(' ')
     // перенос на две строки по середине фразы, по границе слова
     let lines = text
-    if (text.length > maxChars) {
+    if (text.length > maxChars && cur.length > 1) {
       let best = 0
       let pos = 0
       for (let i = 0; i < cur.length - 1; i++) {
@@ -55,7 +55,10 @@ export async function autoSubtitlesSelected(): Promise<string> {
   const s = useEditor.getState()
   const e = s.doc.events.find((x) => s.selectedIds.includes(x.id) && mediaById(x.mediaId)?.path && (x.kind === "audio" || mediaById(x.mediaId)?.hasAudio))
   const m = mediaById(e?.mediaId ?? null)
-  if (!e || !m?.path) return String(toast.info('Выделите клип со звуком (видео или аудио из файла)') && `нет клипа: ${JSON.stringify(s.doc.events.map((x) => [x.kind, mediaById(x.mediaId)?.path, s.selectedIds.includes(x.id)]))}`)
+  if (!e || !m?.path) {
+    toast.info('Выделите клип со звуком (видео или аудио из файла)')
+    return 'нет клипа'
+  }
   if (e.reverse || e.speedEnv?.length) return String(toast.info('Для субтитров уберите реверс и кривую скорости у клипа'))
   const t = toast.loading('Распознавание речи…')
   try {
@@ -63,11 +66,16 @@ export async function autoSubtitlesSelected(): Promise<string> {
     const raw = await invoke<string>('jc_transcribe', { path: m.path, from: e.offset, dur: e.length * rateOf(e), locale: 'ru-RU' })
     const res = JSON.parse(raw) as { words: Word[]; text: string }
     toast.dismiss(t)
+    const current = useEditor.getState()
+    if (s.sessionId !== current.sessionId || !current.doc.events.includes(e) || mediaById(e.mediaId)?.path !== m.path) {
+      toast.info('Клип изменился во время распознавания. Запустите распознавание ещё раз.')
+      return 'клип изменился'
+    }
     if (!res.words.length) return String(toast.info('Речь не найдена'))
     // время слов — от начала куска исходника → на таймлайн
     const words = res.words.map((w) => ({ ...w, t: e.start + w.t / rateOf(e), d: w.d / rateOf(e) })).filter((w) => w.t < e.start + e.length)
     const phrases = wordsToPhrases(words)
-    placeSubtitles(phrases)
+    placeSubtitles(phrases, { start: e.start, end: e.start + e.length })
     toast.success(`Субтитры: ${phrases.length} фраз`, { description: res.text.slice(0, 120) })
     return 'ok'
   } catch (err) {

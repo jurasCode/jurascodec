@@ -189,10 +189,15 @@ export function lutState(path: string): 'ok' | 'loading' | 'error' | 'none' {
 }
 
 /** Пути LUT в документе (включая вложенные таймлайны). */
-export function lutPaths(doc: { events: { fx: { type: string; params?: Record<string, number | string> }[] }[]; nests?: Record<string, { events: { fx: { type: string; params?: Record<string, number | string> }[] }[] }> }) {
+type LutEvents = { events: { fx: { type: string; params?: Record<string, number | string>; keys?: { params?: Record<string, number | string> }[] }[] }[] }
+export function lutPaths(doc: LutEvents & { nests?: Record<string, LutEvents> }) {
   const out = new Set<string>()
   const scan = (evs: typeof doc.events) => {
-    for (const e of evs) for (const f of e.fx) if (f.type === 'lut' && f.params?.file) out.add(String(f.params.file))
+    for (const e of evs) for (const f of e.fx) {
+      if (f.type !== 'lut') continue
+      if (f.params?.file) out.add(String(f.params.file))
+      for (const k of f.keys ?? []) if (k.params?.file) out.add(String(k.params.file))
+    }
   }
   scan(doc.events)
   for (const n of Object.values(doc.nests ?? {})) scan(n.events)

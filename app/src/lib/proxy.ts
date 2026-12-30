@@ -17,7 +17,22 @@ export function wantsProxy(m: MediaItem, mode = getSetting('proxyMode')) {
   return mode === 'always' || !!m.hdr || m.width * m.height > 1920 * 1088
 }
 
-const queue: string[] = []
+type Job = { id: string; path: string; session: number }
+const queue: Job[] = []
+const jobs = new Map<string, Job>()
+function begin(m: MediaItem) {
+  const job = { id: m.id, path: m.path!, session: useEditor.getState().sessionId }
+  jobs.set(m.id, job)
+  return job
+}
+function current(job: Job) {
+  const s = useEditor.getState()
+  if (jobs.get(job.id) !== job || job.session !== s.sessionId) return
+  return s.media.find((m) => m.id === job.id && m.path === job.path && m.status === 'ready')
+}
+function finish(job: Job) {
+  if (jobs.get(job.id) === job) jobs.delete(job.id)
+}
 let busy = false
 
 async function run() {
@@ -25,16 +40,23 @@ async function run() {
   busy = true
   const { invoke, convertFileSrc } = await import('@tauri-apps/api/core')
   while (queue.length) {
-    const id = queue.shift()!
-    const m = useEditor.getState().media.find((x) => x.id === id)
-    if (!m?.path) continue
+    const job = queue.shift()!
+    const { id } = job
+    const m = current(job)
+    if (!m) {
+      finish(job)
+      continue
+    }
     patch(id, { proxyState: 'making', proxyProgress: 0 })
     try {
       const path = await invoke<string>('make_proxy', { src: m.path })
-      patch(id, { proxyState: 'ready', proxyUrl: convertFileSrc(path), proxyProgress: 1 })
+      if (current(job)) patch(id, { proxyState: 'ready', proxyUrl: convertFileSrc(path), proxyProgress: 1 })
     } catch (e) {
+      if (!current(job)) continue
       patch(id, { proxyState: 'error', proxyProgress: 0 })
       toast.error(`Прокси для «${m.name}» не создан`, { description: String(e) })
+    } finally {
+      finish(job)
     }
   }
   busy = false
@@ -43,18 +65,17 @@ async function run() {
 /** Поставить создание прокси в очередь. */
 export function makeProxy(id: string) {
   const m = useEditor.getState().media.find((x) => x.id === id)
-  if (!m || m.kind !== 'video' || !m.path || m.proxyState === 'ready' || m.proxyState === 'making' || m.proxyState === 'queued') return
-  queue.push(id)
+  if (!m || m.kind !== 'video' || !m.path || m.status !== 'ready' || m.proxyState === 'ready' || m.proxyState === 'making' || m.proxyState === 'queued') return
+  queue.push(begin(m))
   patch(id, { proxyState: 'queued' })
   void run()
 }
 
 /** Удалить прокси из превью этого медиа (файл остаётся в кэше и подхватится снова). */
 export function dropProxy(id: string) {
+  jobs.delete(id)
   patch(id, { proxyUrl: null, proxyState: 'none', proxyProgress: undefined })
 }
-
-const checking = new Set<string>()
 
 /** Следить за медиа: готовые прокси подключать сразу, для тяжёлого видео — создавать в фоне. */
 export function startProxies() {
@@ -67,23 +88,31 @@ export function startProxies() {
   const scan = async (media: MediaItem[]) => {
     for (const m of media) {
       if (m.kind !== 'video' || !m.path || m.status !== 'ready' || m.proxyState) continue
-      if (checking.has(m.id)) continue
-      checking.add(m.id)
+      if (!useEditor.getState().media.includes(m)) continue
+      const active = jobs.get(m.id)
+      if (active && current(active)) continue
+      const job = begin(m)
       const { invoke, convertFileSrc } = await import('@tauri-apps/api/core')
       const existing = await invoke<string | null>('proxy_existing', { src: m.path }).catch(() => null)
       // HDR узнаём у кодировщика — для таких клипов прокси нужен всегда
       const pr = await invoke<[number, number, boolean, number[], boolean]>('jc_probe', { path: m.path }).catch(() => null)
-      if (pr?.[4]) {
-        patch(m.id, { hdr: true })
-        m.hdr = true
+      const latest = current(job)
+      if (latest) {
+        const hdr = pr?.[4] ?? latest.hdr
+        if (existing) patch(m.id, { hdr, proxyState: 'ready', proxyUrl: convertFileSrc(existing), proxyProgress: 1 })
+        else if (wantsProxy({ ...latest, hdr })) {
+          if (hdr !== latest.hdr) patch(m.id, { hdr })
+          makeProxy(m.id)
+        } else patch(m.id, { hdr, proxyState: 'none' })
       }
-      checking.delete(m.id)
-      if (existing) patch(m.id, { proxyState: 'ready', proxyUrl: convertFileSrc(existing), proxyProgress: 1 })
-      else if (wantsProxy(m)) makeProxy(m.id)
-      else patch(m.id, { proxyState: 'none' })
+      finish(job)
     }
   }
   useEditor.subscribe((s, p) => {
+    if (s.sessionId !== p.sessionId) {
+      jobs.clear()
+      queue.length = 0
+    }
     if (s.media !== p.media) void scan(s.media)
   })
   void scan(useEditor.getState().media)
@@ -94,7 +123,10 @@ export async function clearProxyCache() {
   const { invoke } = await import('@tauri-apps/api/core')
   try {
     const bytes = await invoke<number>('clear_proxy_cache')
-    useEditor.setState((s) => ({ media: s.media.map((m) => (m.proxyUrl ? { ...m, proxyUrl: null, proxyState: 'none' } : m)) }))
+    jobs.clear()
+    queue.length = 0
+    useEditor.setState((s) => ({ media: s.media.map((m) => m.kind === 'video' && m.status === 'ready'
+      ? { ...m, proxyUrl: null, proxyState: 'none', proxyProgress: undefined } : m) }))
     toast.success(`Кэш прокси очищен: освобождено ${(bytes / 1048576).toFixed(0)} МБ`)
   } catch (e) {
     toast.error(`Кэш прокси: ${String(e)}`)

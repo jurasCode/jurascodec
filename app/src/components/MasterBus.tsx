@@ -1,11 +1,10 @@
 import { useEffect, useRef } from 'react'
-import { Volume2, VolumeX } from 'lucide-react'
+import { SlidersVertical, Volume2, VolumeX } from 'lucide-react'
 import { Slider } from '@/components/ui/slider'
 import { ToolBtn } from '@/components/ToolBtn'
 import { player } from '@/engine/player'
 import { cn } from '@/lib/utils'
 import { useEditor } from '@/store/editor'
-import { BusStrips } from '@/components/BusStrips'
 
 const DB_MIN = -60
 const SCALE = [6, 0, -6, -12, -18, -24, -30, -36, -42, -48, -54]
@@ -32,7 +31,10 @@ export function MasterBus() {
     const holdT = [0, 0]
     const smooth = [DB_MIN, DB_MIN]
     let maxPeak = -Infinity
+    let lastPlaying=0
     const draw = () => {
+      raf=0
+      if(useEditor.getState().playing)lastPlaying=performance.now()
       const c = canvasRef.current
       if (c) {
         const dpr = devicePixelRatio
@@ -73,28 +75,35 @@ export function MasterBus() {
           }
         }
         if (peakText.current)
-          peakText.current.textContent = Number.isFinite(maxPeak) ? maxPeak.toFixed(1) : '-Inf'
+          peakText.current.textContent = Number.isFinite(maxPeak) ? maxPeak.toFixed(1) : '−∞'
       }
-      raf = requestAnimationFrame(draw)
+      if(useEditor.getState().playing || performance.now()-lastPlaying<1750 || smooth.some(db=>db>DB_MIN))raf=requestAnimationFrame(draw)
     }
-    raf = requestAnimationFrame(draw)
-    const reset = () => (maxPeak = -Infinity)
-    peakText.current?.addEventListener('click', reset)
-    return () => cancelAnimationFrame(raf)
+    const invalidate=()=>{ if(!raf)raf=requestAnimationFrame(draw) }
+    const peak=peakText.current
+    const reset=()=>{ maxPeak=-Infinity;invalidate() }
+    const unsub=useEditor.subscribe((s,p)=>{
+      if(s.sessionId!==p.sessionId){ hold.fill(-Infinity); smooth.fill(DB_MIN);reset() }
+      if(s.playing!==p.playing)invalidate()
+    })
+    const resize=new ResizeObserver(invalidate)
+    if(canvasRef.current)resize.observe(canvasRef.current)
+    peak?.addEventListener('click',reset)
+    invalidate()
+    return () => { unsub();resize.disconnect();peak?.removeEventListener('click',reset);cancelAnimationFrame(raf) }
   }, [])
 
   const db = toDb(level)
 
   return (
-    <div className="flex h-full flex-col bg-card">
-      <div className="flex h-7 shrink-0 items-center gap-0.5 border-b px-1">
+    <div className="jc-master flex h-full flex-col bg-[#1d2025]">
+      <div className="flex h-9 shrink-0 items-center gap-0.5 border-b px-1">
         <ToolBtn tip={mute ? 'Включить звук' : 'Заглушить мастер'} active={mute} onClick={() => useEditor.setState({ masterMute: !mute })}>
           {mute ? <VolumeX /> : <Volume2 />}
         </ToolBtn>
         <span className="ml-1 text-[11px] font-medium">Мастер</span>
       </div>
-      <div className="flex min-h-0 flex-1 gap-1.5 overflow-x-auto px-2 py-2">
-        <BusStrips />
+      <div className="flex min-h-0 flex-1 gap-3 px-3 py-3">
         <div className="flex flex-col items-center gap-1">
           <Slider
             orientation="vertical"
@@ -104,13 +113,13 @@ export function MasterBus() {
             value={[gainToPos(level)]}
             onValueChange={([p]) => useEditor.setState({ masterLevel: posToGain(p) })}
             onDoubleClick={() => useEditor.setState({ masterLevel: 1 })}
-            className="min-h-0 flex-1"
+            className="min-h-0 flex-1 data-vertical:min-h-0"
             title="Двойной щелчок — 0 dB"
           />
         </div>
         <div className="relative flex min-h-0 flex-1 gap-1">
-          <canvas ref={canvasRef} className="h-full w-6" />
-          <div className="relative h-full w-5 text-[9px] text-muted-foreground">
+          <canvas ref={canvasRef} className="h-full min-w-5 flex-1 w-0" />
+          <div className="relative h-full w-5 text-[10px] text-muted-foreground">
             {SCALE.map((d) => (
               <span
                 key={d}
@@ -125,13 +134,13 @@ export function MasterBus() {
       </div>
       <div className="grid shrink-0 grid-cols-2 border-t text-center text-[10px] tabular">
         <span className={cn('py-1', db > 0 && 'text-amber-400')} title="Уровень фейдера, dB">
-          {Number.isFinite(db) ? db.toFixed(1) : '-Inf'}
+          {Number.isFinite(db) ? db.toFixed(1) : '−∞'}
         </span>
         <span ref={peakText} className="cursor-pointer border-l py-1" title="Пиковый уровень (щелчок — сброс)">
-          -Inf
+          −∞
         </span>
       </div>
-      <div className="h-7 shrink-0 border-t px-2 text-[11px] leading-7 text-muted-foreground">Мастер-шина</div>
+      <button className="flex h-8 shrink-0 items-center justify-center gap-1.5 border-t text-[11px] text-muted-foreground hover:bg-white/10 hover:text-white" onClick={()=>useEditor.setState({dockTab:'mixer'})}><SlidersVertical size={13}/>Микшер</button>
     </div>
   )
 }

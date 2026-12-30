@@ -1,8 +1,8 @@
 import { useState } from 'react'
 import { Plus, X } from 'lucide-react'
-import { Slider } from '@/components/ui/slider'
+import { HistorySlider } from '@/components/HistorySlider'
 import { cn } from '@/lib/utils'
-import { beginGesture, commit, endGesture, liveUpdate, uid, useEditor } from '@/store/editor'
+import { commit, liveUpdate, uid, useEditor } from '@/store/editor'
 import type { Bus, Doc } from '@/store/types'
 
 const posToGain = (p: number) => (p <= 0 ? 0 : 2 * p ** 3.8)
@@ -43,18 +43,20 @@ function Strip({ b, tracks }: { b: Bus; tracks: number }) {
   const [edit, setEdit] = useState(false)
   const fxOn = (b.afx ?? []).some((f) => !f.bypass)
   return (
-    <div className="flex w-14 flex-col items-center gap-1 rounded border-t-2 bg-background/40 px-0.5 py-1" style={{ borderTopColor: b.color }}>
+    <div className="flex w-[74px] flex-col items-center gap-1 rounded border-t-2 bg-background/40 px-0.5 py-1" style={{ borderTopColor: b.color }}>
       {edit ? (
         <input
           autoFocus
           defaultValue={b.name}
           className="w-full rounded-sm border border-primary bg-background px-0.5 text-[10px] outline-none"
           onBlur={(e) => {
-            setBuses((l) => l.map((x) => (x.id === b.id ? { ...x, name: e.target.value || x.name } : x)), 'Имя шины')
+            const name = e.target.value.trim()
+            if(name && name !== b.name) setBuses(l => l.map(x => x.id===b.id ? {...x,name} : x), 'Имя шины')
             setEdit(false)
           }}
           onKeyDown={(e) => {
             e.stopPropagation()
+            if(e.key==='Escape') e.currentTarget.value=b.name
             if (e.key === 'Enter' || e.key === 'Escape') (e.target as HTMLInputElement).blur()
           }}
         />
@@ -63,19 +65,18 @@ function Strip({ b, tracks }: { b: Bus; tracks: number }) {
           {b.name}
         </span>
       )}
-      <Slider
+      <HistorySlider
         orientation="vertical"
         min={0}
         max={1}
         step={0.001}
         value={[gainToPos(b.level)]}
-        onPointerDown={beginGesture}
         onValueChange={([p]) => setBuses((l) => l.map((x) => (x.id === b.id ? { ...x, level: posToGain(p) } : x)))}
-        onValueCommit={() => endGesture('Уровень шины')}
+        historyLabel={'Уровень шины'}
         onDoubleClick={() => setBuses((l) => l.map((x) => (x.id === b.id ? { ...x, level: 1 } : x)), 'Уровень шины 0 dB')}
-        className="min-h-0 flex-1"
+        className="min-h-0 flex-1 data-vertical:min-h-0"
       />
-      <span className="text-[9px] text-muted-foreground tabular">{fmtDb(b.level)}</span>
+      <span className="text-[11px] text-sky-200 tabular">{fmtDb(b.level)}</span>
       <div className="flex gap-0.5">
         <button
           title="Выключить шину"

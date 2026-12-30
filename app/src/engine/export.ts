@@ -6,27 +6,28 @@
 import {
   ALL_FORMATS,
   AudioBufferSource,
-  BlobSource,
   CanvasSource,
   Input,
   Mp4OutputFormat,
   MovOutputFormat,
   Output,
   StreamTarget,
-  UrlSource,
   VideoSampleSink,
   WebMOutputFormat,
   canEncodeAudio,
   canEncodeVideo,
   type VideoSample,
 } from 'mediabunny'
+import { audioBatches } from './audioBatch'
+import { mediaUrl, diskSource } from './mediaSource'
 import { envAt, hasMask, IDENTITY, isIdentity, motionAt } from '@/lib/automation'
 import { nativeOps, type NativeOp } from '@/lib/pixelfx'
 import { fxListAt, hasFxKeys } from '@/lib/fxkeys'
 import { karaokeAt, titleAnimProgress } from '@/lib/titles'
 import { ensureLut, missingLuts } from '@/lib/curves'
 import { gradeFilePath, prepareGradeFiles } from '@/lib/grade'
-import { effectiveFades, fadeProgress } from '@/lib/fades'
+import { effectiveFades, videoFade } from '@/lib/fades'
+import { eventsByTrack, eventsIn, frameInstant, trackEvents } from '@/lib/trackEvents'
 import { writeRender } from '@/lib/saveFile'
 import { flatDoc } from '@/lib/flatten'
 import { buildChain, chainLatency, effectTail, ensureWorklet } from '@/lib/audiofx'
@@ -34,11 +35,14 @@ import { rateOf, mediaById, projectEnd, srcSpan, srcTime, useEditor } from '@/st
 import type { Doc, Motion, ProjectSettings, TLEvent, Track } from '@/store/types'
 import { decodeWithWebCodecs, nativeAudio, pcmToBuffer, scheduleAudio } from './audio'
 import { player, type FrameSource } from './player'
+import { activeTracks, checkRenderInputs, renderEvents, renderGuard } from './renderInputs'
 
 export type ExportPreset = 'jurascodec' | 'h264' | 'hevc' | 'prores' | 'proreshq' | 'av1' | 'vp9'
 export type ExportQuality = 'low' | 'medium' | 'high' | 'very-high'
 
 export interface ExportOptions {
+  /** Пакет сохраняется без диалога подтверждения замены. */
+  exclusive?: boolean
   preset: ExportPreset
   quality: ExportQuality
   scale: number // 1, 0.5…
@@ -57,7 +61,7 @@ export interface ExportOptions {
 
 /** native — кодек нативного кодировщика (jcenc): запись сразу в файл, минуя движок окна. */
 export const PRESETS: Record<ExportPreset, { label: string; codec: 'avc' | 'hevc' | 'av1' | 'vp9'; ext: string; hw: boolean; native?: string; rateMode?: 'quality' | 'bitrate' }> = {
-  jurascodec: { label: 'MP4 — jurasCodec (бета): максимальное качество и скорость', codec: 'hevc', ext: 'mp4', hw: true, native: 'hevc' },
+  jurascodec: { label: 'MP4 — JurasCodec · HEVC с адаптивным качеством', codec: 'hevc', ext: 'mp4', hw: true, native: 'hevc' },
   prores: { label: 'MOV — Apple ProRes 422 (монтаж, обмен с другими программами)', codec: 'hevc', ext: 'mov', hw: true, native: 'prores' },
   proreshq: { label: 'MOV — Apple ProRes 422 HQ (мастер-копия)', codec: 'hevc', ext: 'mov', hw: true, native: 'prores-hq' },
   // H.264 и HEVC тоже идут через нативный кодировщик: умный рендер и запись прямо в файл
@@ -108,37 +112,39 @@ class EventFrames {
   private input: Input | null = null
   private rot: OffscreenCanvas | null = null
 
-  private e: TLEvent
+  readonly e: TLEvent
   private proxy: boolean
   constructor(e: TLEvent, proxy = false) {
     this.e = e
     this.proxy = proxy
   }
 
-  async open() {
+  async open(singleFrame = false, first=this.e.offset) {
     const m = mediaById(this.e.mediaId)
     if (!m?.url) return
     // кэш превью читает прокси (быстрее), рендер — всегда оригинал
     const url = this.proxy && m.proxyUrl ? m.proxyUrl : m.url
-    // файл с диска читается по частям (запросы диапазонов), а не целиком в память;
-    // при сбое — ещё одна попытка, затем чтение файла целиком, чтобы клип не пропал из кадра молча
+    // Оба пути ограничены по памяти. Прокси можно заменить оригиналом,
+    // удалённый или повреждённый файл не запрашиваем бесконечно.
     let track = null
-    for (let attempt = 0; attempt < 3 && !track; attempt++) {
+    const disk=m.path && m.size>0 ? m.path : null
+    const useDiskFirst=!!disk && m.size>128*1024*1024 && url===m.url
+    for (let attempt = 0; attempt < 2 && !track; attempt++) {
       try {
-        const source = m.path && attempt < 2 ? new UrlSource(url) : new BlobSource(await (await fetch(url)).blob())
+        const source = disk && (attempt===0)===useDiskFirst ? diskSource(disk,m.size) : mediaUrl(url)
         this.input = new Input({ source, formats: ALL_FORMATS })
         track = await this.input.getPrimaryVideoTrack()
         if (!track) this.input.dispose()
       } catch (e) {
         this.input?.dispose()
-        if (attempt === 2) throw e
+        if (attempt === 1) throw e
       }
     }
     if (!track) throw new Error(`видео «${m.name}» не читается`)
     const sink = new VideoSampleSink(track)
     // реверс читается произвольным доступом (кадры идут от конца к началу), остальное — подряд
-    if (this.e.reverse) this.sink = sink
-    else this.iter = sink.samples(this.e.offset, this.e.offset + srcSpan(this.e) + 1)
+    if (singleFrame || this.e.reverse) this.sink = sink
+    else this.iter = sink.samples(Math.max(0, first - 0.25), this.e.offset + srcSpan(this.e) + 1)
   }
   private sink: VideoSampleSink | null = null
 
@@ -188,7 +194,7 @@ class EventFrames {
   close() {
     this.cur?.close()
     this.next?.close()
-    void this.iter?.return?.()
+    void this.iter?.return?.().catch(()=>{})
     this.input?.dispose?.()
   }
 }
@@ -207,11 +213,16 @@ export async function mixAudioWindows(
   onWindow: (L: Float32Array, R: Float32Array) => Promise<void> | void,
   win = 30,
 ) {
-  const pre = prerollSeconds()
+  const s = useEditor.getState()
+  signal.throwIfAborted()
+  await checkRenderInputs(s.doc, start, end, false, true)
+  const pre = prerollSeconds(s.doc)
   for (let ws = start; ws < end - 1e-6; ws += win) {
+    signal.throwIfAborted()
+    if (useEditor.getState().sessionId !== s.sessionId) throw new Error('Проект сменился во время сведения')
     const we = Math.min(end, ws + win)
     const from = Math.max(start, ws - pre)
-    const buf = await mixAudio(from, we, sampleRate, signal)
+    const buf = await mixAudio(from, we, sampleRate, signal, s.doc, s)
     const off = Math.round((ws - from) * sampleRate)
     const n = Math.round((we - ws) * sampleRate)
     const L = buf ? buf.getChannelData(0).slice(off, off + n) : new Float32Array(n)
@@ -253,8 +264,10 @@ async function nativeAudioBatch(
   return out
 }
 
-export async function mixAudio(start: number, end: number, sampleRate: number, signal: AbortSignal, rawDoc?: Doc): Promise<AudioBuffer | null> {
-  const s = useEditor.getState()
+export async function mixAudio(start: number, end: number, sampleRate: number, signal: AbortSignal, rawDoc?: Doc, s = useEditor.getState()): Promise<AudioBuffer | null> {
+  signal.throwIfAborted()
+  if (s.sessionId !== useEditor.getState().sessionId) throw new Error('Проект сменился во время сведения')
+  if (s.masterMute) return null
   const doc = flatDoc(rawDoc ?? s.doc)
   const length = Math.ceil((end - start) * sampleRate)
   if (length <= 0) return null
@@ -267,7 +280,7 @@ export async function mixAudio(start: number, end: number, sampleRate: number, s
   const master = ctx.createGain()
   master.gain.value = s.masterMute ? 0 : s.masterLevel
   master.connect(ctx.destination)
-  const solo = doc.tracks.some((t) => t.kind === 'audio' && t.solo)
+  const live = activeTracks(doc)
   const cache = new Map<string, AudioBuffer | null>()
   let any = false
   const busNodes = new Map<string, AudioNode>()
@@ -275,9 +288,9 @@ export async function mixAudio(start: number, end: number, sampleRate: number, s
   // собираем все нужные куски файлов с диска и декодируем их одним пакетным вызовом jcenc
   const diskReq: { id: string; path: string; from: number; dur: number; rate: number }[] = []
   for (const tr of doc.tracks) {
-    if (tr.kind !== 'audio' || tr.mute || (solo && !tr.solo)) continue
-    for (const e of doc.events) {
-      if (e.trackId !== tr.id || e.mute) continue
+    if (tr.kind !== 'audio' || !live.has(tr.id)) continue
+    for (const e of eventsIn(trackEvents(doc.events,tr.id),start,end)) {
+      if (e.mute) continue
       const a = Math.max(e.start, start)
       const b = Math.min(e.start + e.length, end)
       if (b <= a) continue
@@ -290,14 +303,18 @@ export async function mixAudio(start: number, end: number, sampleRate: number, s
   }
   const diskBufs = new Map<string, AudioBuffer | null>()
   if (diskReq.length > 1) {
-    if (signal.aborted) throw new DOMException('Отменено', 'AbortError')
-    const batch = await nativeAudioBatch(ctx, diskReq)
-    if (batch) diskReq.forEach((r, i) => diskBufs.set(r.id, batch[i]))
+    for(const requests of audioBatches(diskReq)){
+      signal.throwIfAborted()
+      const batch=await nativeAudioBatch(ctx,requests.map(({path,dur,rate,from})=>({path,dur,rate,from})))
+      if(batch)requests.forEach((r,i)=>{
+        if(batch[i])for(const id of r.ids)diskBufs.set(id,batch[i])
+      })
+    }
   }
 
   for (const tr of doc.tracks) {
-    if (tr.kind !== 'audio' || tr.mute || (solo && !tr.solo)) continue
-    const evs = doc.events.filter((e) => e.trackId === tr.id)
+    if (tr.kind !== 'audio' || !live.has(tr.id)) continue
+    const evs = trackEvents(doc.events, tr.id)
     // шина дорожки с её эффектами — так же, как в превью
     const chain0 = buildChain(ctx, tr.afx)
     // выравнивание задержки: дорожки без шумоподавления (или с меньшим числом) ждут остальных
@@ -324,7 +341,7 @@ export async function mixAudio(start: number, end: number, sampleRate: number, s
       }
       chain.output.connect(bn)
     } else chain.output.connect(master)
-    for (const e of evs) {
+    for (const e of eventsIn(evs,start,end)) {
       if (signal.aborted) throw new DOMException('Отменено', 'AbortError')
       if (e.mute) continue
       const a = Math.max(e.start, start)
@@ -344,6 +361,10 @@ export async function mixAudio(start: number, end: number, sampleRate: number, s
         buf = diskBufs.has(e.id) ? (diskBufs.get(e.id) ?? null) : await nativeAudio(ctx, m.path, from, dur + 0.05, sampleRate)
         bufOffset = 0
       } else {
+        if (m.size>32*1024*1024 || !(m.size>0)) {
+          buf = await decodeWithWebCodecs(ctx,m.url,from,dur+.05)
+          bufOffset = 0
+        } else {
         if (!cache.has(m.id)) {
           try {
             cache.set(m.id, await ctx.decodeAudioData(await (await fetch(m.url)).arrayBuffer()))
@@ -352,9 +373,13 @@ export async function mixAudio(start: number, end: number, sampleRate: number, s
           }
         }
         buf = cache.get(m.id) ?? null
+        }
       }
       if (!buf && m.path) buf = await decodeWithWebCodecs(ctx, m.url, from, dur + 0.05)
-      if (!buf) continue
+      if (!buf) {
+        if (m.kind === 'audio' && from < m.duration - 0.001) throw new Error(`Не удалось прочитать звук «${m.name}»`)
+        continue
+      }
       const fades = effectiveFades(e, evs, s.autoCrossfade)
       if (scheduleAudio(ctx, chain.input, buf, e, tr, fades, a, b, a - start, bufOffset)) any = true
     }
@@ -371,15 +396,26 @@ export async function mixAudio(start: number, end: number, sampleRate: number, s
 // ---------------------------------------------------------------- экспорт
 
 /** Рендер через движок окна (VP9, WebM): файл пишется частями прямо на диск, звук сводится окнами. Возвращает размер. */
+function guardedRender<T>(o:ExportOptions,path:string,render:(options:ExportOptions,file:string)=>Promise<T>){
+  return writeRender(path,async file=>{
+    const verify=await renderGuard(o.doc??useEditor.getState().doc,o.range.start,o.range.end,true,o.audio)
+    o.signal.throwIfAborted()
+    const result=await render(o,file)
+    await verify()
+    return result
+  },o.signal,o.exclusive)
+}
+
 export function exportProject(o: ExportOptions, outPath: string) {
-  return writeRender(outPath, (temp) => renderWebFile(o, temp), o.signal)
+  return guardedRender(o,outPath,renderWebFile)
 }
 
 async function renderWebFile(o: ExportOptions, outPath: string): Promise<number> {
   const s = useEditor.getState()
   const rawDoc = o.doc ?? s.doc
   const project = o.project ?? s.project
-  await checkLuts(rawDoc)
+  const inputs = await checkRenderInputs(rawDoc, o.range.start, o.range.end, true, o.audio)
+  await checkLuts(inputs)
   const preset = PRESETS[o.preset]
   const W = even(project.width * o.scale)
   const H = even(project.height * o.scale)
@@ -418,8 +454,7 @@ async function renderWebFile(o: ExportOptions, outPath: string): Promise<number>
 
   // звук — окнами по 30 с вперемешку с кадрами: в памяти не больше одного окна
   let audio: AudioBufferSource | null = null
-  const flatNow = flatDoc(rawDoc)
-  const audible = flatNow.events.some((e) => e.kind === 'audio' && !e.mute && !!e.mediaId && e.start < end && e.start + e.length > start)
+  const audible = inputs.some((e) => e.kind === 'audio')
   if (o.audio && audible) {
     const codec = preset.ext === 'webm' ? 'opus' : (await canEncodeAudio('aac')) ? 'aac' : 'opus'
     audio = new AudioBufferSource({ codec, bitrate: AUDIO_BITRATE[codec] })
@@ -431,7 +466,7 @@ async function renderWebFile(o: ExportOptions, outPath: string): Promise<number>
     while (audio && audioUntil < Math.min(end, t + 1)) {
       const we = Math.min(end, audioUntil + AWIN)
       const from = Math.max(start, audioUntil - prerollSeconds(rawDoc))
-      const buf = await mixAudio(from, we, project.sampleRate, o.signal, rawDoc)
+      const buf = await mixAudio(from, we, project.sampleRate, o.signal, rawDoc, s)
       const off = Math.round((audioUntil - from) * project.sampleRate)
       const n = Math.round((we - audioUntil) * project.sampleRate)
       const part = new AudioBuffer({ numberOfChannels: 2, length: Math.max(1, n), sampleRate: project.sampleRate })
@@ -463,48 +498,96 @@ async function renderWebFile(o: ExportOptions, outPath: string): Promise<number>
   return size
 }
 
-/** Декодеры кадров для видеособытий диапазона (последовательное чтение исходников). */
-export async function openFrameSources(start: number, end: number, proxy = false, need?: Set<string>, rawDoc: Doc = useEditor.getState().doc) {
-  const frames = new Map<string, EventFrames>()
-  for (const e of flatDoc(rawDoc).events) {
-    if (need && !need.has(e.id)) continue
-    const m = mediaById(e.mediaId)
-    if (e.kind !== 'video' || m?.kind !== 'video' || e.start >= end || e.start + e.length <= start) continue
-    const f = new EventFrames(e, proxy)
-    try {
-      await f.open()
-      frames.set(e.id, f)
-    } catch (err) {
-      f.close()
-      // лучше остановить рендер с понятной ошибкой, чем молча выпустить ролик без клипа
-      for (const g of frames.values()) g.close()
-      throw err
+/** Открываем только декодеры видимых слоёв. Заранее не храним тысячи
+ * источников и их кэшей. При скачке через прямой сегмент начинаем с нового времени. */
+class FrameSources extends Map<string,EventFrames>{
+  private last=-Infinity
+  private proxy:boolean
+  private single:boolean
+  private allowed:Set<string>
+  constructor(allowed:Set<string>,proxy:boolean,single:boolean){
+    super()
+    this.allowed=allowed
+    this.proxy=proxy
+    this.single=single
+  }
+  async prepare(visible:TLEvent[],t:number) {
+    const ids=new Set(visible.map(e=>e.id))
+    for(const [id,f] of this){
+      if(!ids.has(id)||t<this.last||t-this.last>1){
+        f.close()
+        this.delete(id)
+      }
+    }
+    this.last=t
+    for(const e of visible){
+      if(!this.allowed.has(e.id)||this.has(e.id))continue
+      const f=new EventFrames(e,this.proxy)
+      this.set(e.id,f)
+      try {
+        await f.open(this.single,srcTime(e,Math.max(0,t-e.start)))
+      } catch(err) {
+        f.close()
+        this.delete(e.id)
+        throw err
+      }
     }
   }
-  return frames
+}
+
+export async function openFrameSources(start: number, end: number, proxy = false, need?: Set<string>, rawDoc: Doc = useEditor.getState().doc, singleFrame = false) {
+  const ids=new Set<string>()
+  for(const e of renderEvents(rawDoc,start,end,true,false)){
+    if((!need||need.has(e.id))&&mediaById(e.mediaId)?.kind==='video')ids.add(e.id)
+  }
+  return new FrameSources(ids,proxy,singleFrame)
+}
+
+/** Снимки не должны зависеть от готовности видео предпросмотра, масштаба или прокси. */
+export async function renderStill(s = useEditor.getState()) {
+  const {doc,project,cursor:t}=s
+  const end=t+Math.max(1e-8,t*Number.EPSILON)
+  if (s.sessionId!==useEditor.getState().sessionId || doc!==useEditor.getState().doc) throw new Error('Проект изменился')
+  const verify=await renderGuard(doc,t,end,true,false)
+  const inputs=await checkRenderInputs(doc,t,end,true,false)
+  await checkLuts(inputs)
+  const frames=await openFrameSources(t,end,false,undefined,doc,true)
+  try {
+    const canvas=document.createElement('canvas')
+    await renderFrame(canvas,frames,t,project.width,project.height,{doc,project})
+    const blob=await new Promise<Blob|null>(resolve=>canvas.toBlob(resolve,'image/png'))
+    if(!blob)throw new Error('Не удалось создать PNG')
+    await verify()
+    return blob
+  } finally {
+    for(const f of frames.values())f.close()
+  }
 }
 
 /** Отрисовать кадр таймлайна в момент t в canvas размера W×H. */
 export async function renderFrame(
   canvas: HTMLCanvasElement,
-  frames: Map<string, EventFrames>,
+  frames: FrameSources,
   t: number,
   W: number,
   H: number,
   extra: { transparent?: boolean; skip?: Set<string>; doc?: Doc; project?: ProjectSettings } = {},
 ) {
-  const events = flatDoc(extra.doc ?? useEditor.getState().doc).events
+  const doc = flatDoc(extra.doc ?? useEditor.getState().doc)
+  const active = activeTracks(doc)
   // LUT и фото в кадре должны быть загружены до рисования
-  for (const e of events)
-    if (t >= e.start && t < e.start + e.length) for (const f of e.fx) if (f.type === 'lut' && f.params?.file) await ensureLut(String(f.params.file))
-  for (const e of events)
-    if (e.kind === 'video' && t >= e.start && t < e.start + e.length && mediaById(e.mediaId)?.kind === 'image') await player.ensureImage(e.mediaId!)
+  const visible=eventsIn(doc.events,frameInstant(t)).filter(e=>e.kind==='video'&&!e.mute&&active.has(e.trackId)&&!extra.skip?.has(e.id))
+  await frames.prepare(visible,t)
+  for (const e of visible) {
+    for (const f of fxListAt(e.fx, t - e.start)) if (f.type === 'lut' && f.params?.file) await ensureLut(String(f.params.file))
+    if (mediaById(e.mediaId)?.kind === 'image') await player.ensureImage(e.mediaId!)
+  }
   const sources = new Map<string, FrameSource>()
   for (const [id, f] of frames) {
-    const e = events.find((x) => x.id === id)!
-    if (t < e.start || t >= e.start + e.length) continue
-    const fr = await f.frameAt(srcTime(e, t - e.start))
-    if (fr) sources.set(id, fr)
+    const e = f.e
+    const fr = await f.frameAt(srcTime(e, Math.max(0,t - e.start)))
+    if (!fr) throw new Error('Не удалось декодировать кадр · '+(e.name||id))
+    sources.set(id, fr)
   }
   player.render(canvas, { time: t, sources, size: { w: W, h: H }, ...extra })
 }
@@ -588,6 +671,8 @@ export async function planDirect(
   H: number,
   rawDoc?: Doc,
   proj?: ProjectSettings,
+  signal?: AbortSignal,
+  firstFrame=0,
 ): Promise<{ segs: DirectSeg[]; slowIds: Set<string> }> {
   const { invoke } = await import('@tauri-apps/api/core')
   const s = useEditor.getState()
@@ -598,9 +683,8 @@ export async function planDirect(
   const live = vtracks.filter((t) => !t.mute && (!solo || t.solo))
   const trackOf = new Map(live.map((t) => [t.id, t]))
   const order = new Map(live.map((t, i) => [t.id, i])) // 0 — верхняя дорожка
-  const vevents = doc.events.filter((e) => e.kind === 'video' && !e.mute && trackOf.has(e.trackId))
-  const byTrack = new Map<string, TLEvent[]>()
-  for (const e of doc.events) byTrack.set(e.trackId, [...(byTrack.get(e.trackId) ?? []), e])
+  const byTrack = eventsByTrack(doc.events)
+  const vevents = live.flatMap(tr => (byTrack.get(tr.id) ?? []).filter(e => !e.mute && e.kind === 'video'))
   const probes = new Map<string, Probe | null>()
   /** Размер и поворот кадра исходника, если он годится для прямого пути (не HDR). */
   const probe = async (mediaId: string) => {
@@ -681,7 +765,7 @@ export async function planDirect(
     }
     return { xf: [A.a, A.b, A.c, A.d, A.e, A.f], crop, plainFit, mask }
   }
-  const fadeOf = (e: TLEvent, t: number) => fadeProgress(e, effectiveFades(e, byTrack.get(e.trackId) ?? [], s.autoCrossfade), t)
+  const fadeOf = (e: TLEvent, t: number) => videoFade(e, byTrack.get(e.trackId) ?? [], s.autoCrossfade, t)
   /** Всё, от чего зависит картинка слоя поверх в момент t; совпадение ключей — слой можно не перерисовывать. */
   const layerKey = (e: TLEvent, t: number) => {
     const tr = trackOf.get(e.trackId)!
@@ -697,7 +781,7 @@ export async function planDirect(
   const asLayer = async (e: TLEvent, t: number) => {
     const tr = trackOf.get(e.trackId)!
     const m = mediaById(e.mediaId)
-    const src = srcTime(e, t - e.start)
+    const src = srcTime(e, Math.max(0,t - e.start))
     const [p, ftype] = fadeOf(e, t)
     const pc = motionAt(e.panCrop, t - e.start)
     const ok =
@@ -720,11 +804,18 @@ export async function planDirect(
   const segs: DirectSeg[] = []
   const slowIds = new Set<string>()
   let cur: DirectSeg | null = null
-  for (let i = 0; i < total; i++) {
+  let pauseAt=performance.now()+16
+  for (let i = firstFrame; i < firstFrame+total; i++) {
+    if(i%64===0 && performance.now()>=pauseAt){
+      await new Promise(resolve=>setTimeout(resolve,0))
+      pauseAt=performance.now()+16
+    }
+    signal?.throwIfAborted()
     const t = start + i / fps
-    const vis = vevents.filter((e) => t >= e.start && t < e.start + e.length)
+    const vis = eventsIn(vevents,frameInstant(t))
     let frame: { layers: NonNullable<Awaited<ReturnType<typeof asLayer>>>[]; overlay: string | null } | null = null
-    if (vis.length) {
+    // Коррекция должна видеть нижние дорожки. Прозрачный оверлей не содержит их пикселей.
+    if (vis.length && !vis.some(e=>e.adjustment)) {
       // нижняя дорожка кадра: её события в том же порядке, в каком их рисует окно (кроссфейд — два события)
       const bottom = vis.reduce((a, e) => (order.get(e.trackId)! > order.get(a.trackId)! ? e : a)).trackId
       const lows = vis.filter((e) => e.trackId === bottom)
@@ -787,7 +878,7 @@ export async function planDirect(
     if (short(g))
       for (let i = g.first; i < g.first + g.frames; i++) {
         const t = start + i / fps
-        for (const e of vevents) if (t >= e.start && t < e.start + e.length) slowIds.add(e.id)
+        for (const e of eventsIn(vevents,frameInstant(t))) slowIds.add(e.id)
       }
   return { segs: segs.filter((g) => !short(g)), slowIds }
 }
@@ -835,9 +926,10 @@ function gradeFiles(ops: NativeOp[] | null): NativeOp[] | null {
   return out
 }
 
-async function checkLuts(rawDoc: Doc = useEditor.getState().doc) {
-  await prepareGradeFiles(flatDoc(rawDoc).events)
-  const bad = await missingLuts(rawDoc)
+async function checkLuts(inputs: TLEvent[]) {
+  const events = inputs.filter((e) => e.kind === 'video')
+  await prepareGradeFiles(events)
+  const bad = await missingLuts({ events })
   if (bad.length) throw new Error(`не найдены файлы LUT: ${bad.map((p) => p.split('/').pop()).join(', ')} — выберите их заново в эффекте «LUT (.cube)»`)
 }
 
@@ -853,7 +945,7 @@ export let stillRenders = 0
 export const slowStats = { render: 0, read: 0, send: 0, n: 0 }
 
 export function exportJurasCodec(o: ExportOptions, outPath: string) {
-  return writeRender(outPath, (temp) => renderNativeFile(o, temp), o.signal)
+  return guardedRender(o,outPath,renderNativeFile)
 }
 
 async function renderNativeFile(o: ExportOptions, outPath: string): Promise<{ bytes: number; frames: number; mode: string }> {
@@ -861,7 +953,8 @@ async function renderNativeFile(o: ExportOptions, outPath: string): Promise<{ by
   const s = useEditor.getState()
   const rawDoc = o.doc ?? s.doc
   const project = o.project ?? s.project
-  await checkLuts(rawDoc)
+  const inputs = await checkRenderInputs(rawDoc, o.range.start, o.range.end, true, o.audio)
+  await checkLuts(inputs)
   const W = even(project.width * o.scale)
   const H = even(project.height * o.scale)
   const fps = project.fps
@@ -872,9 +965,7 @@ async function renderNativeFile(o: ExportOptions, outPath: string): Promise<{ by
   // звук сводится окнами по 30 с (с захлёстом 2 с для хвостов эффектов) — память не растёт с длиной проекта
   const sr = project.sampleRate
   const flatNow = flatDoc(rawDoc)
-  const audible = flatNow.events.some(
-    (e) => e.kind === 'audio' && !e.mute && !!e.mediaId && e.start < end && e.start + e.length > start && !flatNow.tracks.find((t) => t.id === e.trackId)?.mute,
-  )
+  const audible = inputs.some((e) => e.kind === 'audio')
   const channels = o.audio && audible ? 2 : 0
   const avg = videoBitrate(o.preset, o.quality, W, H, fps)
   // ключевые кадры — на монтажных склейках видео (начало/конец событий)
@@ -892,7 +983,10 @@ async function renderNativeFile(o: ExportOptions, outPath: string): Promise<{ by
   const queue: Promise<unknown>[] = []
   const send = async (type: number, data: Uint8Array, index: number, flags = 0) => {
     queue.push(invoke('jc_enc_write', data, { headers: { 'x-type': String(type), 'x-flags': String(flags), 'x-index': String(index), 'x-seq': String(seq++) } }))
-    while (queue.length >= 6) await queue.shift()
+    // До 48 МиБ пикселей в очереди. Отказ IPC обрабатываем сразу, пока ждём более раннюю запись.
+    void queue[queue.length-1].catch(()=>{})
+    const depth=Math.max(1,Math.min(6,Math.floor(48*1024*1024/(W*H*4))))
+    while (queue.length >= depth) await queue.shift()
   }
 
   // звук отправляется кусками по 1 с, чередуясь с кадрами — так кодировщику проще писать MP4
@@ -906,7 +1000,7 @@ async function renderNativeFile(o: ExportOptions, outPath: string): Promise<{ by
     const we = Math.min(end, ws + WIN)
     const from = Math.max(start, ws - PRE)
     const ta = performance.now()
-    const buf = await mixAudio(from, we, sr, o.signal, rawDoc)
+    const buf = await mixAudio(from, we, sr, o.signal, rawDoc, s)
     renderTimes.audio += performance.now() - ta
     const off = Math.round((ws - from) * sr)
     const n = Math.round((we - ws) * sr)
@@ -939,13 +1033,13 @@ async function renderNativeFile(o: ExportOptions, outPath: string): Promise<{ by
   canvas.height = H
   // холст на видеокарте: чтение кадра быстрее, чем у холста в памяти процессора (замер: 39 мс против 55 на 1080p)
   const ctx = canvas.getContext('2d', { willReadFrequently: false })!
-  const tPlan = performance.now()
-  const plan = o.direct === false ? null : await planDirect(start, total, fps, W, H, rawDoc, project)
-  renderTimes.plan = performance.now() - tPlan
+  // Документ может длиться часами. Покадровые матрицы и маски нужны только для текущей минуты.
+  const windowSize=Math.max(1,Math.round(fps*60))
+  const segAt=new Map<number,DirectSeg>()
+  renderTimes.plan = 0
   renderTimes.audio = 0
   const tAll = performance.now()
-  const segAt = new Map((plan?.segs ?? []).map((g) => [g.first, g]))
-  const frames = await openFrameSources(start, end, false, plan ? plan.slowIds : undefined, rawDoc)
+  const frames = await openFrameSources(start, end, false, undefined, rawDoc)
   directFrames = 0
   overlayRenders = 0
   stillRenders = 0
@@ -974,19 +1068,33 @@ async function renderNativeFile(o: ExportOptions, outPath: string): Promise<{ by
     started = true
     for (let i = 0; i < total; i++) {
       if (o.signal.aborted) throw new DOMException('Отменено', 'AbortError')
+      if(o.direct!==false && i%windowSize===0){
+        const tPlan=performance.now()
+        segAt.clear()
+        const plan=await planDirect(start,Math.min(total-i,windowSize),fps,W,H,rawDoc,project,o.signal,i)
+        for(const segment of plan.segs)segAt.set(segment.first,segment)
+        renderTimes.plan+=performance.now()-tPlan
+      }
       const seg = segAt.get(i)
       if (seg?.still) {
         // неизменный кадр: рисуется один раз, кодировщик повторяет его нужное число раз
-        await sendAudioUntil(Math.ceil(((i + seg.frames + fps) / fps) * project.sampleRate))
         await renderFrame(canvas, frames, start + i / fps, W, H, { doc: rawDoc, project })
         const px = new Uint8Array(4 + W * H * 4)
-        new DataView(px.buffer).setUint32(0, seg.frames, true)
         px.set(new Uint8Array(ctx.getImageData(0, 0, W, H).data.buffer), 4)
-        await send(7, px, i, cuts.has(i) ? 1 : 0)
+        // Длинная заставка не должна отправлять часы звука до первого видеокадра.
+        const chunk=Math.max(1,Math.round(fps*5))
+        for(let k=0;k<seg.frames;k+=chunk){
+          o.signal.throwIfAborted()
+          const n=Math.min(chunk,seg.frames-k)
+          await sendAudioUntil(Math.ceil(((i+k+n+fps)/fps)*sr))
+          const packet=n===chunk?px:px.slice()
+          new DataView(packet.buffer).setUint32(0,n,true)
+          await send(7,packet,i+k,cuts.has(i+k)?1:0)
+          o.onProgress((i+k+n)/total,i+k+n,total)
+        }
         directFrames += seg.frames
         stillRenders++
         i += seg.frames - 1
-        o.onProgress(i / total, i, total)
         continue
       }
       if (seg) {
